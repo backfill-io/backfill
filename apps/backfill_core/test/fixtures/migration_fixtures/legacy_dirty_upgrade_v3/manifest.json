@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "id": "legacy_dirty_upgrade_v3",
-  "declared_base": "e755b8c95b50865006be565db18093541d0940f3",
   "synthetic_only": true,
   "immutable_after_release": true,
   "cases": [

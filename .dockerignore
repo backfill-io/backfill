@@ -2,6 +2,7 @@
 **/deps
 **/node_modules
 **/.git
+**/.backfill
 .github/
 .claude/
 .codex/
@@ -18,7 +19,6 @@
 **/erl_crash.dump
 **/priv/static/uploads
 docs/
-internal/
 test/
 **/test/
 Dockerfile.dev

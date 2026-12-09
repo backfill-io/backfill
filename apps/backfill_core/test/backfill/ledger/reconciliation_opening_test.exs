@@ -40,6 +40,34 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     assert Decimal.equal?(statement.difference, -3)
   end
 
+  test "a valid USD ending cannot post a fractional-cent adjustment from a cleared entry", ctx do
+    actor = Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    opts = [tenant: ctx.tenant.id, actor: actor]
+    deposit = post!(ctx, ~D[2025-01-03], Decimal.new("0.996"))
+    statement = start_month!(%{ctx | actor: actor}, ~D[2025-01-01], 1)
+    statement = Banking.add_reconciled_transaction!(statement, deposit.id, opts)
+
+    assert {:ok, progress} = Reconciliation.progress(statement, ctx.account, actor)
+    assert Decimal.equal?(progress.difference, "0.004")
+
+    assert {:error, error} =
+             BalanceAdjustment.complete_reconciliation(
+               ctx.tenant,
+               ctx.account,
+               statement.id,
+               progress.difference,
+               actor: actor
+             )
+
+    assert Exception.message(error) =~ "USD"
+
+    assert %{status: "in_progress", adjustment_je_id: nil} =
+             Banking.get_bank_reconciliation!(statement.id, opts)
+
+    assert [%{id: entry_id}] = Ledger.list_journal_entries!(opts)
+    assert entry_id == deposit.id
+  end
+
   test "each new statement carries outstanding and gap entries until they clear", ctx do
     opts = [tenant: ctx.tenant.id]
     cleared = post!(ctx, ~D[2025-01-03], 40)

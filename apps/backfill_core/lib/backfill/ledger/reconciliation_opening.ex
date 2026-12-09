@@ -11,6 +11,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.{Explorer, UnresolvedCurrencyError}
   alias Backfill.Ledger.Reports.Reconciliation
+  alias Backfill.Ledger.Validations.GLStatementAmount
   alias Backfill.Money.Currency
   alias Backfill.Permissions
   alias Backfill.Resources.Finance.BankReconciliation
@@ -36,6 +37,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
 
     with true <- Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read"),
          :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
+         {:ok, statement_balance} <- GLStatementAmount.cast(statement_balance, currency),
          {:ok, previous} <- previous_statement(tenant_id, account_id, actor, start_date),
          {:ok, opening, carried_ids} <-
            opening(previous, tenant, account_id, actor, start_date),

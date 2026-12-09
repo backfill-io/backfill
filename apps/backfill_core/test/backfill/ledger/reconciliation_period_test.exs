@@ -9,8 +9,9 @@ defmodule Backfill.Ledger.ReconciliationPeriodTest do
   alias Backfill.Resources.Finance.BankReconciliation
   alias Backfill.TenantsFixtures
 
-  setup do
-    tenant = TenantsFixtures.tenant_fixture()
+  setup tags do
+    currency = Map.get(tags, :currency, "USD")
+    tenant = TenantsFixtures.tenant_fixture(%{functional_currency: currency})
 
     actor =
       Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
@@ -37,14 +38,116 @@ defmodule Backfill.Ledger.ReconciliationPeriodTest do
       statement_ending_balance: 10,
       beginning_balance: 0,
       ending_book_balance: 0,
-      statement_currency: "USD",
-      functional_currency: "USD",
+      statement_currency: currency,
+      functional_currency: currency,
       fx_rate: 1,
       functional_statement_ending_balance: 10,
       functional_ending_book_balance: 0
     }
 
     %{tenant: tenant, opts: opts, actor: actor, account: account, attrs: attrs}
+  end
+
+  test "GL creates and updates reject malformed, nonfinite and subcent USD statement amounts",
+       ctx do
+    for invalid <- ["100O.00", "NaN", "-Infinity", "1.004", "-10000000000000000"] do
+      assert {:error, error} =
+               Banking.create_gl_reconciliation(
+                 %{ctx.attrs | statement_ending_balance: invalid},
+                 ctx.opts
+               )
+
+      assert Enum.any?(error.errors, &(&1.field == :statement_ending_balance))
+    end
+
+    for field <- [
+          :functional_statement_ending_balance,
+          :functional_ending_book_balance,
+          :functional_difference
+        ] do
+      assert {:error, error} =
+               Banking.create_gl_reconciliation(Map.put(ctx.attrs, field, "1.004"), ctx.opts)
+
+      assert Enum.any?(error.errors, &(&1.field == field))
+    end
+
+    assert [] = Banking.list_bank_reconciliations!(ctx.opts)
+
+    attrs = %{
+      ctx.attrs
+      | statement_ending_balance: "-10.2300",
+        functional_statement_ending_balance: "-10.23"
+    }
+
+    assert {:ok, draft} = Banking.create_gl_reconciliation(attrs, ctx.opts)
+
+    for invalid <- ["100O.00", "1.004"] do
+      assert {:error, error} =
+               Banking.update_bank_reconciliation(
+                 draft,
+                 %{statement_ending_balance: invalid},
+                 ctx.opts
+               )
+
+      assert Enum.any?(error.errors, &(&1.field == :statement_ending_balance))
+    end
+
+    assert Decimal.equal?(
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts).statement_ending_balance,
+             "-10.23"
+           )
+  end
+
+  for {currency, valid, invalid} <- [{"JPY", "123", "123.1"}, {"KWD", "1.004", "1.0045"}] do
+    @tag currency: currency
+    test "GL actions enforce #{currency} minor units", ctx do
+      assert {:error, error} =
+               Banking.create_gl_reconciliation(
+                 %{ctx.attrs | statement_ending_balance: unquote(invalid)},
+                 ctx.opts
+               )
+
+      assert Enum.any?(error.errors, &(&1.field == :statement_ending_balance))
+
+      attrs = %{
+        ctx.attrs
+        | statement_ending_balance: unquote(valid),
+          functional_statement_ending_balance: unquote(valid)
+      }
+
+      assert {:ok, statement} = Banking.create_gl_reconciliation(attrs, ctx.opts)
+      assert Decimal.equal?(statement.statement_ending_balance, unquote(valid))
+    end
+  end
+
+  test "a legacy USD draft with a subcent ending cannot complete or post an adjustment", ctx do
+    statement = Banking.create_gl_reconciliation!(ctx.attrs, ctx.opts)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      from(r in BankReconciliation, where: r.id == ^statement.id)
+      |> Repo.update_all(
+        set: [statement_ending_balance: Decimal.new("1.004"), updated_at: DateTime.utc_now()]
+      )
+    end)
+
+    assert {:error, _stale} = Banking.complete_bank_reconciliation(statement, %{}, ctx.opts)
+    draft = Banking.get_bank_reconciliation!(statement.id, ctx.opts)
+    assert {:error, error} = Banking.complete_bank_reconciliation(draft, %{}, ctx.opts)
+    assert Enum.any?(error.errors, &(&1.field == :statement_ending_balance))
+
+    assert {:error, _reason} =
+             BalanceAdjustment.complete_reconciliation(
+               ctx.tenant,
+               ctx.account,
+               draft.id,
+               Decimal.new("1.004"),
+               actor: ctx.actor
+             )
+
+    assert %{status: "in_progress", adjustment_je_id: nil} =
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts)
+
+    assert [] = Ledger.list_journal_entries!(ctx.opts)
   end
 
   test "GL statements may end on their start date and reject an earlier date", ctx do

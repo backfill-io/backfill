@@ -15,6 +15,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
+  alias Backfill.Ledger.Validations.GLStatementAmount
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
   require Query
@@ -46,9 +47,9 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                  statement.statement_end_date
                ),
              {:ok, progress} <- Reconciliation.progress(statement, account, actor),
-             :ok <- check_difference(statement, progress, adjustment),
+             {:ok, checked_adjustment} <- check_difference(statement, progress, adjustment),
              {:ok, completed} <-
-               complete_statement(statement, tenant, account, adjustment, opts, read_opts) do
+               complete_statement(statement, tenant, account, checked_adjustment, opts, read_opts) do
           completed
         end
       end,
@@ -68,14 +69,22 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   def statement_balanced?(_statement, _progress), do: false
 
   defp check_difference(statement, progress, :without_adjustment) do
-    if statement_balanced?(statement, progress), do: :ok, else: {:balance_changed, statement}
+    if statement_balanced?(statement, progress),
+      do: {:ok, :without_adjustment},
+      else: {:balance_changed, statement}
   end
 
   defp check_difference(statement, %{difference: current}, reviewed) do
-    if Decimal.equal?(current, reviewed) and not Decimal.equal?(current, 0),
-      do: :ok,
-      else: {:balance_changed, statement}
+    with {:ok, amount} <- cast_adjustment(statement, reviewed) do
+      if Decimal.equal?(current, amount) and not Decimal.equal?(current, 0),
+        do: {:ok, current},
+        else: {:balance_changed, statement}
+    end
   end
+
+  @doc "Checks that a reconciliation difference can be posted exactly in the statement currency."
+  def cast_adjustment(statement, amount),
+    do: GLStatementAmount.cast(amount, statement.statement_currency, :adjustment_amount)
 
   defp complete_statement(statement, _tenant, _account, :without_adjustment, _opts, read_opts) do
     Banking.complete_bank_reconciliation(statement, %{}, read_opts)
@@ -123,7 +132,9 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                post_adjustment(tenant, target, offset, adjustment, as_of_date, post_opts) do
           entry
         end
-      end, tenant: tenant.id)
+      end,
+      tenant: tenant.id
+    )
   end
 
   defp post_adjustment(tenant, account, opening_balance_equity, adjustment, as_of_date, opts) do

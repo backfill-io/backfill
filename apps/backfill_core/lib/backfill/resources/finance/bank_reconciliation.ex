@@ -31,6 +31,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   alias Ash.Changeset
   alias Ash.Error.Changes.InvalidAttribute
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
+  alias Backfill.Ledger.Validations.GLStatementAmount
 
   @valid_statuses ~w(in_progress completed)
   @invalid_period_message "Statement end date must be on or after the start date"
@@ -107,6 +108,15 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   validations do
+    validate(GLStatementAmount,
+      where: [
+        action_is([:create_for_gl_account, :update, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id)
+      ],
+      only_when_valid?: true
+    )
+
     validate(compare(:statement_end_date, greater_than_or_equal_to: :statement_start_date),
       where: [action_is([:create_for_gl_account, :complete]), absent(:bank_account_id)],
       message: @invalid_period_message
@@ -131,7 +141,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       end,
       on: [:update],
       where: [
-        action_is([:add_reconciled_transaction, :remove_reconciled_transaction]),
+        action_is([:add_reconciled_transaction, :remove_reconciled_transaction, :complete]),
         present(:gl_account_id),
         absent(:bank_account_id)
       ]

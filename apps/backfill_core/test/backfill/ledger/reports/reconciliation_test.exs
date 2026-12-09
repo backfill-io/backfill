@@ -6,6 +6,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.BalanceAdjustment
+  alias Backfill.Ledger.JournalEntryReversal
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.TenantsFixtures
@@ -45,10 +46,11 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     for date <- [~D[2024-12-31], ~D[2025-02-01]], do: entry!(ctx, date, credit_lines)
 
-    for status <- [:draft, :reversed, :pending_reversal],
+    for status <- [:draft, :pending_reversal],
         do: entry!(ctx, ~D[2025-01-15], credit_lines, %{status: status})
 
-    entry!(ctx, ~D[2025-01-15], credit_lines, %{reverses_entry_id: batch.id})
+    cancelled = entry!(ctx, ~D[2025-01-15], credit_lines)
+    reverse!(ctx, cancelled, ~D[2025-01-15])
 
     reconciliation =
       Banking.update_bank_reconciliation!(
@@ -87,6 +89,57 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert progress.total_count == 3
     assert Decimal.equal?(progress.cleared_balance, 6)
     assert Decimal.equal?(progress.difference, 214)
+  end
+
+  test "the report and register use the effective side of a reversal in each month's statement",
+       ctx do
+    lines = [
+      %{account_id: ctx.cash.id, debit_amount: 25},
+      %{account_id: ctx.offset_account.id, credit_amount: 25}
+    ]
+
+    december = entry!(ctx, ~D[2024-12-31], lines)
+    january_reversal = reverse!(ctx, december, ~D[2025-01-01])
+    cancelled = entry!(ctx, ~D[2025-01-02], lines)
+    same_month_reversal = reverse!(ctx, cancelled, ~D[2025-01-30])
+    january_charge = entry!(ctx, ~D[2025-01-31], lines)
+    opts = [tenant: ctx.tenant.id]
+
+    statement =
+      ctx.reconciliation
+      |> Banking.add_reconciled_transaction!(january_charge.id, opts)
+      |> Banking.complete_bank_reconciliation!(opts)
+
+    assert {:ok, original_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
+    february_reversal = reverse!(ctx, january_charge, ~D[2025-02-01])
+    assert {:ok, ^original_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
+
+    assert [%{entry_id: charge_id, amount: charge_amount}] = original_report.cleared
+    assert charge_id == january_charge.id
+    assert Decimal.equal?(charge_amount, 25)
+    assert [%{entry_id: reversal_id, amount: reversed_amount}] = original_report.outstanding
+    assert reversal_id == january_reversal.id
+    assert Decimal.equal?(reversed_amount, -25)
+
+    assert {:ok, progress} = Reconciliation.progress(statement, ctx.cash, ctx.actor)
+    assert progress.cleared_count == 1
+    assert progress.total_count == 2
+    assert Decimal.equal?(progress.cleared_balance, 35)
+    assert Decimal.equal?(progress.difference, original_report.difference)
+
+    page = [
+      december,
+      january_reversal,
+      cancelled,
+      same_month_reversal,
+      january_charge,
+      february_reversal
+    ]
+
+    assert {:ok, ids} =
+             Reconciliation.eligible_ids_on_page(statement, Enum.map(page, & &1.id), ctx.actor)
+
+    assert ids == MapSet.new([january_reversal.id, january_charge.id])
   end
 
   test "a credit card payment reduces the balance and its completion adjustment clears once",
@@ -315,7 +368,17 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
         }
       )
 
-    entry!(ctx, ~D[2025-01-31], selected_lines, %{reverses_entry_id: selected.id, currency: "EUR"})
+    cancelled = entry!(ctx, ~D[2025-01-30], selected_lines, %{currency: "EUR", status: :reversed})
+
+    entry!(
+      ctx,
+      ~D[2025-01-31],
+      [
+        %{account_id: ctx.cash.id, credit_amount: 10},
+        %{account_id: ctx.offset_account.id, debit_amount: 10}
+      ],
+      %{currency: "EUR", reverses_entry_id: cancelled.id}
+    )
 
     assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
     assert [%{entry_id: id, amount: amount}] = report.outstanding
@@ -350,6 +413,22 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     assert {:error, :unresolved_currency} =
              Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
+  end
+
+  defp reverse!(ctx, entry, date) do
+    opts = [tenant: ctx.tenant.id]
+
+    reversal =
+      entry
+      |> Ash.load!(:lines, opts)
+      |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
+        entry_date: date,
+        steer_to_open_period?: false
+      )
+      |> Ledger.create_journal_entry!(opts)
+
+    Ledger.mark_reversed_journal_entry!(entry, opts)
+    reversal
   end
 
   defp reconciliation!(tenant, account, opening, ending) do

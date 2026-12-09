@@ -54,6 +54,25 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
   def progress(_reconciliation, _account, _actor), do: {:error, :missing_gl_account}
 
+  @doc "Returns the entries on a register page that can be cleared on this GL statement."
+  def eligible_ids_on_page(%BankReconciliation{} = statement, entry_ids, actor) do
+    query =
+      statement_query(statement)
+      |> Query.filter(id in ^entry_ids)
+      |> Query.select([:id])
+
+    with :ok <- validate_statement(statement.tenant_id, actor, statement),
+         {:ok, entries} <-
+           Ledger.list_journal_entries(
+             tenant: statement.tenant_id,
+             actor: actor,
+             authorize?: true,
+             query: query
+           ) do
+      {:ok, MapSet.new(entries, & &1.id)}
+    end
+  end
+
   defp validate_statement(tenant_id, actor, reconciliation) do
     cond do
       reconciliation.tenant_id != tenant_id or
@@ -72,10 +91,19 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   end
 
   defp eligible_entry(reconciliation) do
+    start_date = reconciliation.statement_start_date
+    end_date = reconciliation.statement_end_date
+    posted_reversal = expr(status in [:posted, :pending_reversal, :reversed])
+
+    # A later-dated reversal must not erase the original from an earlier statement.
+    # If both sides fall within this statement, their amounts already cancel.
     expr(
-      status == :posted and is_nil(reverses_entry_id) and
-        entry_date >= ^reconciliation.statement_start_date and
-        entry_date <= ^reconciliation.statement_end_date
+      entry_date >= ^start_date and entry_date <= ^end_date and
+        (is_nil(reverses_entry_id) or exists(reverses_entry, entry_date < ^start_date)) and
+        not exists(reversal_entries, ^posted_reversal and entry_date <= ^end_date) and
+        (status == :posted or
+           (status == :reversed and
+              exists(reversal_entries, ^posted_reversal and entry_date > ^end_date)))
     )
   end
 
@@ -126,17 +154,21 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     )
   end
 
-  defp statement_entries(reconciliation, actor) do
+  defp statement_query(reconciliation) do
     account_id = reconciliation.gl_account_id
     entry = eligible_entry(reconciliation)
 
+    Query.filter(JournalEntry, ^entry and exists(lines, account_id == ^account_id))
+  end
+
+  defp statement_entries(reconciliation, actor) do
     query =
-      JournalEntry
-      |> Query.filter(^entry and exists(lines, account_id == ^account_id))
+      reconciliation
+      |> statement_query()
       |> Query.select([:entry_date, :memo])
       |> Query.calculate(:currency_resolved?, :boolean, resolved_entry_currency())
       |> Query.sort([:entry_date, :inserted_at, :id])
-      |> Query.load(lines: account_lines(account_id))
+      |> Query.load(lines: account_lines(reconciliation.gl_account_id))
 
     with {:ok, entries} <-
            Ledger.list_journal_entries(

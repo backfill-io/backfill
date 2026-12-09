@@ -311,7 +311,19 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
         description: "Completed statement used to calculate the opening"
       )
 
+      argument(:opening_read_at, :utc_datetime_usec)
+
       change(EnsureGLStatementOrder)
+
+      change(
+        after_action(fn changeset, statement, context ->
+          Backfill.Ledger.Reports.Reconciliation.verify_opening(
+            statement,
+            Changeset.get_argument(changeset, :opening_read_at),
+            Ash.Scope.to_opts(context)
+          )
+        end)
+      )
 
       accept([
         :tenant_id,

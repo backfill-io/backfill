@@ -4,8 +4,10 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
   use Backfill.DataCase, async: true
 
   alias Backfill.Actor
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.{Banking, Ledger}
-  alias Backfill.Ledger.ReconciliationOpening
+  alias Backfill.Ledger.{BalanceAdjustment, ReconciliationOpening}
+  alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Resources.Finance.BankReconciliation
   alias Backfill.TenantsFixtures
 
@@ -68,6 +70,20 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     assert Enum.sort(march.carried_forward_entry_ids) == Enum.sort([gap.id, february_entry.id])
   end
 
+  test "a deposit posted between the opening read and saving the first draft is counted once",
+       ctx do
+    {:ok, attrs} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-28], 25)
+    post!(ctx, ~D[2025-01-27], 25)
+    assert {:error, error} = Banking.create_gl_reconciliation(attrs, tenant: ctx.tenant.id)
+    assert Exception.message(error) =~ "earlier posting changed"
+    assert [] = Banking.list_bank_reconciliations!(tenant: ctx.tenant.id)
+
+    {:ok, refreshed} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-28], 25)
+    statement = Banking.create_gl_reconciliation!(refreshed, tenant: ctx.tenant.id)
+    assert Decimal.equal?(statement.beginning_balance, 25)
+    assert {:ok, %{total_count: 0}} = Reconciliation.progress(statement, ctx.account, ctx.actor)
+  end
+
   test "opening ignores legacy inverted periods, unfinished statements and overlapping endings",
        ctx do
     opts = [tenant: ctx.tenant.id]
@@ -89,6 +105,62 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     Banking.complete_bank_reconciliation!(draft, opts)
     assert {:ok, overlapping} = snapshot(ctx, ~D[2025-02-04], ~D[2025-02-28], 65)
     assert Decimal.equal?(overlapping.beginning_balance, 45)
+  end
+
+  test "a January deposit posted after February opens can clear in February exactly once", ctx do
+    {ctx, february, deposit} =
+      late_january_deposit(ctx, 125, fn -> post!(ctx, ~D[2025-01-27], 25) end)
+
+    assert {:ok, %{entries: [carried], more?: false}} =
+             Reconciliation.carried_entries(february, ctx.account, ctx.actor, 1, 10)
+
+    assert carried.entry_id == deposit.id
+    assert Decimal.equal?(carried.amount, 25)
+
+    february = Banking.add_reconciled_transaction!(february, deposit.id, ctx.opts)
+    assert {:ok, progress} = Reconciliation.progress(february, ctx.account, ctx.actor)
+    assert progress.cleared_count == 1
+    assert progress.total_count == 1
+    assert Decimal.equal?(progress.cleared_balance, 125)
+    assert Decimal.equal?(progress.difference, 0)
+
+    february = finish!(ctx, february)
+    assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, february.id)
+    assert Enum.map(report.cleared_transactions, & &1.entry_id) == [deposit.id]
+    assert report.outstanding_transactions == []
+    assert Decimal.equal?(report.cleared_total, 25)
+
+    march = start_month!(ctx, ~D[2025-03-01], 125)
+    assert Decimal.equal?(march.beginning_balance, 125)
+    assert {:ok, %{total_count: 0}} = Reconciliation.progress(march, ctx.account, ctx.actor)
+  end
+
+  test "a January deposit left outstanding in February can clear in March", ctx do
+    draft = entry!(ctx, ~D[2025-01-27], 25, :draft)
+
+    {ctx, february, deposit} =
+      late_january_deposit(ctx, 100, fn ->
+        Ledger.post_journal_entry!(draft, tenant: ctx.tenant.id)
+      end)
+
+    february = finish!(ctx, february)
+    assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, february.id)
+    assert report.cleared_transactions == []
+    assert Enum.map(report.outstanding_transactions, & &1.entry_id) == [deposit.id]
+
+    march = start_month!(ctx, ~D[2025-03-01], 125)
+    assert Decimal.equal?(march.beginning_balance, 100)
+
+    assert {:ok, %{entries: [carried]}} =
+             Reconciliation.carried_entries(march, ctx.account, ctx.actor, 1, 10)
+
+    assert carried.entry_id == deposit.id
+    march = Banking.add_reconciled_transaction!(march, deposit.id, ctx.opts)
+    march = finish!(ctx, march)
+    assert {:ok, march_report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, march.id)
+    assert Enum.map(march_report.cleared_transactions, & &1.entry_id) == [deposit.id]
+    assert Decimal.equal?(march_report.difference, 0)
+    assert {:ok, ^report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, february.id)
   end
 
   test "opening reads require finance permission for the account's tenant", ctx do
@@ -170,6 +242,52 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     )
   end
 
+  defp late_january_deposit(ctx, february_ending, post_deposit) do
+    actor = Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    ctx = Map.merge(ctx, %{actor: actor, opts: [actor: actor, tenant: ctx.tenant.id]})
+    post!(ctx, ~D[2024-12-31], 60)
+    cleared = post!(ctx, ~D[2025-01-08], 40)
+    january = start_month!(ctx, ~D[2025-01-01], 100)
+    january = Banking.add_reconciled_transaction!(january, cleared.id, ctx.opts)
+    january = finish!(ctx, january)
+    assert {:ok, january_report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, january.id)
+
+    february = start_month!(ctx, ~D[2025-02-01], february_ending)
+    deposit = post_deposit.()
+
+    assert {:ok, ^january_report} =
+             ReconciliationReport.read(ctx.tenant.id, ctx.actor, january.id)
+
+    {ctx, february, deposit}
+  end
+
+  defp start_month!(ctx, start_date, ending) do
+    assert {:ok, statement} =
+             ReconciliationOpening.start_statement(
+               ctx.tenant,
+               ctx.account,
+               ctx.actor,
+               start_date,
+               Date.end_of_month(start_date),
+               Decimal.new(ending)
+             )
+
+    statement
+  end
+
+  defp finish!(ctx, statement) do
+    assert {:ok, %{status: "completed", adjustment_je_id: nil} = completed} =
+             BalanceAdjustment.complete_reconciliation(
+               ctx.tenant,
+               ctx.account,
+               statement.id,
+               :without_adjustment,
+               actor: ctx.actor
+             )
+
+    completed
+  end
+
   defp account!(tenant, name, type) do
     Ledger.create_canonical_account!(
       %{tenant_id: tenant.id, source_system: "test", source_id: name, name: name, type: type},
@@ -177,11 +295,13 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     )
   end
 
-  defp post!(%{tenant: %{id: tenant_id}, account: account, offset: offset}, date, amount) do
+  defp post!(ctx, date, amount), do: entry!(ctx, date, amount, :posted)
+
+  defp entry!(%{tenant: %{id: tenant_id}, account: account, offset: offset}, date, amount, status) do
     Ledger.create_journal_entry!(
       %{
         tenant_id: tenant_id,
-        status: :posted,
+        status: status,
         entry_date: date,
         lines: [
           %{tenant_id: tenant_id, line_number: 1, account_id: account.id, debit_amount: amount},

@@ -32,6 +32,8 @@ defmodule Backfill.Ledger.ReconciliationOpening do
         end_date,
         statement_balance
       ) do
+    opening_read_at = DateTime.utc_now()
+
     with true <- Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read"),
          :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
          {:ok, previous} <- previous_statement(tenant_id, account_id, actor, start_date),
@@ -54,6 +56,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
           tenant_id: tenant_id,
           gl_account_id: account_id,
           previous_statement_id: previous && previous.id,
+          opening_read_at: opening_read_at,
           statement_start_date: start_date,
           statement_end_date: end_date,
           beginning_balance: opening,
@@ -83,6 +86,9 @@ defmodule Backfill.Ledger.ReconciliationOpening do
         :bank_account_id,
         :statement_start_date,
         :statement_end_date,
+        :inserted_at,
+        :completed_at,
+        :status,
         :statement_currency,
         :statement_ending_balance,
         :functional_currency,

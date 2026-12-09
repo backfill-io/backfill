@@ -21,8 +21,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       tenant: tenant,
       actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
       cash: cash,
-      offset_account: offset_account,
-      reconciliation: reconciliation!(tenant, cash, 10, 220)
+      offset_account: offset_account
     }
   end
 
@@ -55,7 +54,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     reconciliation =
       Banking.update_bank_reconciliation!(
-        ctx.reconciliation,
+        reconciliation!(ctx),
         %{reconciled_transaction_ids: [batch.id, credit.id]},
         tenant: ctx.tenant.id
       )
@@ -107,7 +106,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     opts = [tenant: ctx.tenant.id]
 
     statement =
-      ctx.reconciliation
+      reconciliation!(ctx)
       |> Banking.add_reconciled_transaction!(january_charge.id, opts)
       |> Banking.complete_bank_reconciliation!(opts)
 
@@ -143,6 +142,53 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert ids == MapSet.new([january_reversal.id, january_charge.id])
   end
 
+  test "a backdated reversal of a cleared January deposit is available in February", ctx do
+    opts = [tenant: ctx.tenant.id]
+
+    deposit =
+      entry!(ctx, ~D[2025-01-15], [
+        %{account_id: ctx.cash.id, debit_amount: 25},
+        %{account_id: ctx.offset_account.id, credit_amount: 25}
+      ])
+
+    january =
+      ctx.tenant
+      |> reconciliation!(ctx.cash, 0, 25)
+      |> Banking.add_reconciled_transaction!(deposit.id, opts)
+      |> Banking.complete_bank_reconciliation!(opts)
+
+    assert {:ok, january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+    assert Enum.map(january_report.cleared, & &1.entry_id) == [deposit.id]
+    assert Decimal.equal?(january_report.difference, 0)
+
+    {:ok, attrs} =
+      ReconciliationOpening.snapshot(
+        ctx.tenant,
+        ctx.cash,
+        ctx.actor,
+        ~D[2025-02-01],
+        ~D[2025-02-28],
+        Decimal.new(0)
+      )
+
+    february = Banking.create_gl_reconciliation!(attrs, opts)
+    reversal = reverse!(ctx, deposit, ~D[2025-01-31])
+
+    assert {:ok, ^january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+
+    assert {:ok, ids} =
+             Reconciliation.eligible_ids_on_page(february, [deposit.id, reversal.id], ctx.actor)
+
+    assert ids == MapSet.new([reversal.id])
+
+    february = Banking.add_reconciled_transaction!(february, reversal.id, opts)
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, february)
+    assert [%{entry_id: id, amount: amount}] = report.cleared
+    assert id == reversal.id
+    assert Decimal.equal?(amount, -25)
+    assert Decimal.equal?(report.difference, 0)
+  end
+
   test "a later draft reversal preserves a January outstanding entry when February opens", ctx do
     opts = [tenant: ctx.tenant.id]
 
@@ -153,15 +199,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       ])
 
     january =
-      ctx.reconciliation
-      |> Banking.update_bank_reconciliation!(
-        %{
-          beginning_balance: 0,
-          statement_ending_balance: 0,
-          functional_statement_ending_balance: 0
-        },
-        opts
-      )
+      ctx.tenant
+      |> reconciliation!(ctx.cash, 0, 0)
       |> Banking.complete_bank_reconciliation!(opts)
 
     assert {:ok, january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
@@ -203,6 +242,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   end
 
   test "a same-period draft reversal cancels its original only when posted", ctx do
+    statement = reconciliation!(ctx)
+
     original =
       entry!(ctx, ~D[2025-01-03], [
         %{account_id: ctx.cash.id, debit_amount: 12},
@@ -211,14 +252,14 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     draft = reversal_entry!(ctx, original, ~D[2025-01-20], :draft)
     pending = Ledger.mark_pending_reversal_journal_entry!(original, tenant: ctx.tenant.id)
-    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
     assert Enum.map(report.outstanding, & &1.entry_id) == [original.id]
 
     Ledger.post_journal_entry!(draft, tenant: ctx.tenant.id)
     Ledger.mark_reversed_journal_entry!(pending, tenant: ctx.tenant.id)
 
     assert {:ok, %{outstanding: []}} =
-             Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+             Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
   end
 
   test "a credit card payment reduces the balance and its completion adjustment clears once",
@@ -276,7 +317,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   end
 
   test "confirming a stale adjustment leaves the statement open and the ledger unchanged", ctx do
-    %{tenant: tenant, cash: cash, reconciliation: statement} = ctx
+    %{tenant: tenant, cash: cash} = ctx
+    statement = reconciliation!(ctx)
 
     actor =
       Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
@@ -315,7 +357,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
   test "completion without an adjustment rechecks the cleared balance and posts no journal",
        ctx do
-    %{tenant: tenant, cash: cash, reconciliation: statement} = ctx
+    %{tenant: tenant, cash: cash} = ctx
+    statement = reconciliation!(ctx)
     actor = Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write"])
     opts = [tenant: tenant.id, actor: actor]
 
@@ -349,7 +392,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
   test "refuses a foreign reconciliation, an unauthorized actor, or a bank-feed reconciliation",
        ctx do
-    %{tenant: tenant, reconciliation: reconciliation} = ctx
+    %{tenant: tenant} = ctx
+    reconciliation = reconciliation!(ctx)
     other = TenantsFixtures.tenant_fixture()
 
     for actor <- [
@@ -379,6 +423,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   end
 
   test "an unresolved eligible entry prevents a report for the requested dates", ctx do
+    statement = reconciliation!(ctx)
+
     entry!(
       ctx,
       ~D[2025-01-05],
@@ -391,16 +437,16 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     error =
       assert_raise UnresolvedCurrencyError, fn ->
-        Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+        Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
       end
 
     assert error.entry_count == 1
 
     assert {:error, :unresolved_currency} =
-             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
+             Reconciliation.progress(statement, ctx.cash, ctx.actor)
 
-    assert error.start_date == ctx.reconciliation.statement_start_date
-    assert error.end_date == ctx.reconciliation.statement_end_date
+    assert error.start_date == statement.statement_start_date
+    assert error.end_date == statement.statement_end_date
   end
 
   test "only the selected account's eligible lines affect the currency guard", ctx do
@@ -412,6 +458,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     for date <- [~D[2024-12-31], ~D[2025-02-01]] do
       entry!(ctx, date, selected_lines, %{currency: "EUR"})
     end
+
+    statement = reconciliation!(ctx)
 
     for status <- [:draft, :pending_reversal, :reversed] do
       entry!(ctx, ~D[2025-01-15], selected_lines, %{status: status, currency: "EUR"})
@@ -462,16 +510,18 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       %{currency: "EUR", reverses_entry_id: cancelled.id}
     )
 
-    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
     assert [%{entry_id: id, amount: amount}] = report.outstanding
     assert id == selected.id
     assert Decimal.equal?(amount, "10")
 
     assert {:ok, %{cleared_count: 0, total_count: 1}} =
-             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
+             Reconciliation.progress(statement, ctx.cash, ctx.actor)
   end
 
   test "a resolved entry header cannot hide an incomplete selected line", ctx do
+    statement = reconciliation!(ctx)
+
     header = %{
       functional_currency: "USD",
       currency_schema_version: 1,
@@ -488,13 +538,13 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     error =
       assert_raise UnresolvedCurrencyError, fn ->
-        Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+        Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
       end
 
     assert error.entry_count == 3
 
     assert {:error, :unresolved_currency} =
-             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
+             Reconciliation.progress(statement, ctx.cash, ctx.actor)
   end
 
   defp reverse!(ctx, entry, date) do
@@ -515,6 +565,8 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     )
     |> Ledger.create_journal_entry!(tenant: ctx.tenant.id)
   end
+
+  defp reconciliation!(ctx), do: reconciliation!(ctx.tenant, ctx.cash, 10, 220)
 
   defp reconciliation!(tenant, account, opening, ending) do
     Banking.create_gl_reconciliation!(

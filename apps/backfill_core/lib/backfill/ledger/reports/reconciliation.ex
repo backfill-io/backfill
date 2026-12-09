@@ -84,36 +84,98 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   end
 
   defp eligible_entry(reconciliation) do
-    period = period_entry(reconciliation.statement_start_date, reconciliation.statement_end_date)
+    visible = visible_at_completion(reconciliation)
+
+    period =
+      period_entry(
+        reconciliation.statement_start_date,
+        reconciliation.statement_end_date,
+        visible
+      )
+
     carried = carried_entry(reconciliation)
     expr(^period or ^carried)
   end
 
   defp carried_entry(statement) do
+    late = recorded_after(statement.inserted_at)
+    visible = visible_at_completion(statement)
+
     expr(
-      id in ^statement.carried_forward_entry_ids and entry_date < ^statement.statement_start_date and
-        status in [:posted, :pending_reversal, :reversed]
+      (id in ^statement.carried_forward_entry_ids or ^late) and
+        entry_date < ^statement.statement_start_date and
+        status in [:posted, :pending_reversal, :reversed] and ^visible
     )
   end
 
-  defp period_entry(start_date, end_date) do
+  # A posted import can carry an old posted_at; a draft can be posted long after insertion.
+  defp recorded_after(nil), do: false
+
+  defp recorded_after(time),
+    do: expr(inserted_at > ^time or (not is_nil(posted_at) and posted_at > ^time))
+
+  @doc "Checks for postings between reading the opening and saving the draft in its create transaction."
+  def verify_opening(statement, nil, _opts), do: {:ok, statement}
+
+  def verify_opening(statement, read_at, opts) do
+    after_read = recorded_after(read_at)
+    after_open = recorded_after(statement.inserted_at)
+
+    query =
+      Query.filter(
+        JournalEntry,
+        entry_date < ^statement.statement_start_date and
+          status in [:posted, :pending_reversal, :reversed] and
+          ^after_read and not (^after_open) and
+          exists(lines, account_id == ^statement.gl_account_id)
+      )
+
+    case Ash.exists(query, Keyword.put(opts, :tenant, statement.tenant_id)) do
+      {:ok, false} ->
+        {:ok, statement}
+
+      {:ok, true} ->
+        {:error,
+         Ash.Error.Changes.InvalidAttribute.exception(
+           field: :statement_start_date,
+           message:
+             "An earlier posting changed while the statement was opening. Start again to refresh the opening."
+         )}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp visible_at_completion(%{status: "completed", completed_at: %DateTime{} = time} = statement) do
+    late = recorded_after(time)
+    # The completion action can post its own journal immediately after stamping completed_at.
+    expr(not (^late) or id in ^cleared_entry_ids(statement))
+  end
+
+  defp visible_at_completion(_statement), do: true
+
+  defp period_entry(start_date, end_date, visible) do
     posted_reversal = expr(status in [:posted, :pending_reversal, :reversed])
-    posted = posted_at_period_end(end_date, posted_reversal)
+    posted = posted_at_period_end(end_date, posted_reversal, visible)
 
     # If both sides fall within this statement, their amounts already cancel.
     expr(
-      ^posted and entry_date >= ^start_date and entry_date <= ^end_date and
+      ^visible and ^posted and entry_date >= ^start_date and entry_date <= ^end_date and
         (is_nil(reverses_entry_id) or exists(reverses_entry, entry_date < ^start_date)) and
-        not exists(reversal_entries, ^posted_reversal and entry_date <= ^end_date)
+        not exists(reversal_entries, ^posted_reversal and ^visible and entry_date <= ^end_date)
     )
   end
 
-  defp posted_at_period_end(end_date, posted_reversal) do
+  defp posted_at_period_end(end_date, posted_reversal, visible) do
     # A later-dated reversal must not erase the original from an earlier statement.
     expr(
       status == :posted or
         (status in [:reversed, :pending_reversal] and
-           exists(reversal_entries, ^posted_reversal and entry_date > ^end_date)) or
+           exists(
+             reversal_entries,
+             ^posted_reversal and (entry_date > ^end_date or not (^visible))
+           )) or
         (status == :pending_reversal and exists(reversal_entries, status == :draft))
     )
   end
@@ -121,14 +183,23 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   @doc "Returns the prior statement's outstanding entries and activity in any intervening gap."
   def outstanding_entry_ids_for_next(previous, next_start, actor) do
     prior = eligible_entry(previous)
-    gap = period_entry(Date.add(previous.statement_end_date, 1), Date.add(next_start, -1))
+    after_close = recorded_after(previous.completed_at)
+
+    backdated =
+      expr(
+        ^after_close and entry_date <= ^previous.statement_end_date and
+          status in [:posted, :pending_reversal, :reversed]
+      )
+
+    gap = period_entry(Date.add(previous.statement_end_date, 1), Date.add(next_start, -1), true)
     cleared_ids = cleared_entry_ids(previous)
     account_id = previous.gl_account_id
 
     query =
       JournalEntry
       |> Query.filter(
-        (^prior or ^gap) and id not in ^cleared_ids and exists(lines, account_id == ^account_id)
+        (^prior or ^backdated or ^gap) and id not in ^cleared_ids and
+          exists(lines, account_id == ^account_id)
       )
       |> Query.select(:id)
       |> Query.sort(:id)

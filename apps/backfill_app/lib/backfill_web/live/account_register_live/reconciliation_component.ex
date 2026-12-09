@@ -22,13 +22,9 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   """
   use BackfillWeb, :live_component
 
-  alias Ash.Resource.Info
-  alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.BalanceAdjustment
-  alias Backfill.Ledger.Explorer
-  alias Backfill.Ledger.UnresolvedCurrencyError
-  alias Backfill.Resources.Finance.BankReconciliation
+  alias Backfill.Ledger.ReconciliationOpening
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
@@ -122,48 +118,38 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
-         :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
          {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         {opening, closing} = statement_balances(start_date, end_date, socket.assigns),
-         {:ok, snapshot} <-
-           CurrencyReconciliation.snapshot(
-             tenant.id,
-             tenant.functional_currency,
-             tenant.functional_currency,
+         {:ok, attrs} <-
+           ReconciliationOpening.snapshot(
+             tenant,
+             account,
+             socket.assigns.actor,
+             start_date,
              end_date,
-             statement_balance,
-             closing
+             statement_balance
            ),
          {:ok, reconciliation} <-
-           Banking.create_gl_reconciliation(
-             snapshot
-             |> Map.take(Info.action(BankReconciliation, :create_for_gl_account).accept)
-             |> Map.merge(%{
-               tenant_id: tenant.id,
-               gl_account_id: account.id,
-               statement_start_date: start_date,
-               statement_end_date: end_date,
-               beginning_balance: opening
-             }),
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Banking.create_gl_reconciliation(attrs, tenant: tenant.id, actor: socket.assigns.actor) do
       send(
         self(),
         {:reconciliation_started,
          %{reconciliation: reconciliation, date_from: start_date, date_to: end_date}}
       )
 
-      send(
-        self(),
-        {:put_flash, :info,
-         "Reconciliation started. Difference: #{format_currency(snapshot.difference, snapshot.statement_currency)}"}
-      )
+      send(self(), {:put_flash, :info, "Reconciliation started"})
 
       {:noreply, assign(socket, :reconciling, false)}
     else
       {:error, %Ash.Error.Changes.InvalidAttribute{field: :statement_end_date, message: message}} ->
         send(self(), {:put_flash, :error, message})
+        {:noreply, socket}
+
+      {:error, :unresolved_currency} ->
+        send(
+          self(),
+          {:put_flash, :error, "Ledger currency is unresolved for the statement balances"}
+        )
+
         {:noreply, socket}
 
       {:error, reason} ->
@@ -174,14 +160,6 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         send(self(), {:put_flash, :error, "Invalid date or balance format"})
         {:noreply, socket}
     end
-  rescue
-    UnresolvedCurrencyError ->
-      send(
-        self(),
-        {:put_flash, :error, "Ledger currency is unresolved for the statement balances"}
-      )
-
-      {:noreply, socket}
   end
 
   @impl true
@@ -578,16 +556,6 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # ===========================================================================
   # Private Helpers
   # ===========================================================================
-
-  defp statement_balances(start_date, end_date, %{
-         tenant: tenant,
-         actor: actor,
-         account: account
-       }) do
-    opening = Explorer.balance(tenant.id, actor, account.id, Date.add(start_date, -1))
-    closing = Explorer.balance(tenant.id, actor, account.id, end_date)
-    {opening.balance, closing.balance}
-  end
 
   defp default_reconcile_form do
     %{

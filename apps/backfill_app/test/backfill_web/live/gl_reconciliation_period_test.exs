@@ -6,7 +6,9 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
   import BackfillWeb.ReconciliationFixtures
   import Phoenix.LiveViewTest
 
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.JournalEntryReversal
 
   setup [:register_and_log_in_user]
 
@@ -46,6 +48,64 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
     assert Banking.list_gl_reconciliations_for_account!(ctx.cash.id, tenant: ctx.tenant.id) == []
   end
 
+  test "clear a cross-period reversal and an earlier outstanding entry on its second page", ctx do
+    %{cash: cash, tenant: tenant, conn: conn} = ctx
+
+    outstanding =
+      for day <- 1..11 do
+        deposit!(ctx, Date.new!(2025, 1, day), 1)
+      end
+
+    original = deposit!(ctx, ~D[2025-01-15], 50)
+    opts = [tenant: tenant.id]
+
+    reversal =
+      original
+      |> Ash.load!(:lines, opts)
+      |> JournalEntryReversal.build_reversal_attrs(tenant.id, entry_date: ~D[2025-02-14])
+      |> Ledger.create_journal_entry!(opts)
+
+    Ledger.mark_reversed_journal_entry!(original, opts)
+
+    {:ok, view, _} = live(conn, ~p"/ledger/accounts/#{cash.id}")
+    begin_statement(view, "2025-01-01", "2025-01-31", "50")
+
+    view |> element(checkbox(original)) |> render_click()
+    view |> element("button[phx-click='complete_reconciliation']") |> render_click()
+    assert render(view) =~ "Reconciliation completed successfully!"
+
+    begin_statement(view, "2025-02-01", "2025-02-28", "1")
+    view |> element(checkbox(reversal)) |> render_click()
+    assert has_element?(view, "#earlier-outstanding nav", "Page 1")
+    view |> element("#earlier-outstanding button[phx-value-direction='next']") |> render_click()
+    assert has_element?(view, "#earlier-outstanding nav", "Page 2")
+
+    [entry] =
+      Enum.filter(outstanding, &has_element?(view, "#earlier-outstanding " <> checkbox(&1)))
+
+    view |> element("#earlier-outstanding " <> checkbox(entry)) |> render_click()
+    assert has_element?(view, "span", "2 of 12 cleared")
+
+    render_patch(view, ~p"/ledger/accounts/#{cash.id}?start_date=2025-01-01&end_date=2025-02-28")
+    assert has_element?(view, "table " <> checkbox(original) <> "[disabled]")
+    assert has_element?(view, "table " <> checkbox(reversal) <> "[checked]")
+    assert has_element?(view, "#earlier-outstanding " <> checkbox(entry) <> "[checked]")
+    refute has_element?(view, "table " <> checkbox(entry))
+
+    view |> element("button[phx-click='complete_reconciliation']") |> render_click()
+    [february, _january] = Banking.list_gl_reconciliations_for_account!(cash.id, opts)
+    assert february.status == "completed"
+    assert is_nil(february.adjustment_je_id)
+    assert {:ok, report} = ReconciliationReport.read(tenant.id, conn.assigns.actor, february.id)
+    assert report.balanced?
+    assert Decimal.equal?(report.difference, 0)
+    assert Enum.map(report.cleared_transactions, & &1.entry_id) == [entry.id, reversal.id]
+    assert length(report.outstanding_transactions) == 10
+    assert MapSet.new(february.reconciled_transaction_ids) == MapSet.new([entry.id, reversal.id])
+  end
+
+  defp checkbox(entry), do: "input[phx-click='toggle_cleared'][phx-value-id='#{entry.id}']"
+
   defp begin_statement(view, start_date, end_date, balance) do
     view |> element("button[phx-click='start_reconciliation']") |> render_click()
 
@@ -66,6 +126,7 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
         tenant_id: ctx.tenant.id,
         status: :posted,
         entry_date: date,
+        memo: "Deposit #{date}",
         lines: [
           %{
             tenant_id: ctx.tenant.id,

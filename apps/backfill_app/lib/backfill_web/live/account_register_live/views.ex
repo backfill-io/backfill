@@ -195,6 +195,35 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
 
         <%!-- Transactions Table --%>
         <div class="flex-1 overflow-auto">
+          <section
+            :if={@reconciliation && (@carried_page.entries != [] or @carried_page.number > 1)}
+            id="earlier-outstanding"
+            aria-labelledby="earlier-outstanding-heading"
+            class="border-b border-neutral bg-base-100 px-6 py-4"
+          >
+            <h2 id="earlier-outstanding-heading" class="font-semibold">Earlier outstanding items</h2>
+            <ul class="mt-2 divide-y divide-neutral">
+              <li :for={entry <- @carried_page.entries}>
+                <label class="flex items-center gap-4 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={entry.entry_id in @cleared_ids}
+                    phx-click="toggle_cleared"
+                    phx-value-id={entry.entry_id}
+                    class="checkbox checkbox-sm checkbox-success"
+                  />
+                  <span>{format_date(entry.entry_date)}</span>
+                  <span>{entry.line_memo || entry.entry_memo || Formatting.truncate_id(entry.entry_id)}</span>
+                  <span class="ml-auto font-mono">{Formatting.format_currency(entry.amount, @tenant.functional_currency)}</span>
+                </label>
+              </li>
+            </ul>
+            <nav :if={@carried_page.number > 1 or @carried_page.more?} aria-label="Earlier outstanding pages" class="mt-3 flex items-center gap-3">
+              <button type="button" class="btn btn-sm" phx-click="carried_page" phx-value-direction="previous" disabled={@carried_page.number == 1}>Previous</button>
+              <span class="text-sm">Page {@carried_page.number}</span>
+              <button type="button" class="btn btn-sm" phx-click="carried_page" phx-value-direction="next" disabled={not @carried_page.more?}>Next</button>
+            </nav>
+          </section>
           <%= if length(@register.transactions) == 0 do %>
             <div class="flex flex-col items-center justify-center h-64 text-base-content/50">
               <.icon name="hero-document-text" class="size-12 mb-3 opacity-50" />
@@ -256,6 +285,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                         show_balance={@show_balance}
                         reconciliation={@reconciliation}
                         cleared_ids={@cleared_ids}
+                        eligible_ids={@eligible_ids}
+                        carried_page_ids={@carried_page.ids}
                         previously_reconciled_ids={@previously_reconciled_ids}
                         books_closed_through={@books_closed_through}
                         functional_currency={@tenant.functional_currency}
@@ -464,6 +495,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   attr(:show_balance, :boolean, required: true)
   attr(:reconciliation, :any, default: nil)
   attr(:cleared_ids, :any, required: true)
+  attr(:eligible_ids, :any, required: true)
+  attr(:carried_page_ids, :any, required: true)
   attr(:previously_reconciled_ids, :any, required: true)
   attr(:books_closed_through, :any, default: nil)
   attr(:functional_currency, :string, required: true)
@@ -492,13 +525,15 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
       <%= if @reconciliation do %>
         <td class="px-3 py-3 text-center" phx-click-stop>
           <input
+            :if={@txn.entry_id not in @carried_page_ids}
             type="checkbox"
             checked={@is_cleared}
-            disabled={not @is_cleared and not Data.clearable_entry?(@reconciliation, @txn)}
+            disabled={not @is_cleared and @txn.entry_id not in @eligible_ids}
             phx-click="toggle_cleared"
             phx-value-id={@txn.entry_id}
             class="checkbox checkbox-sm checkbox-success"
           />
+          <span :if={@txn.entry_id in @carried_page_ids} class="text-base-content/60" title="Select in Earlier outstanding items">—</span>
         </td>
       <% end %>
       <td class="px-6 py-3 text-sm text-base-content">

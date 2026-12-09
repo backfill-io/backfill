@@ -136,8 +136,10 @@ defmodule BackfillWeb.AccountRegisterLive do
     {:noreply,
      socket
      |> Data.assign_reconciliation(reconciliation)
+     |> Data.load_carried_entries(1)
      |> assign(:start_date, date_from)
      |> assign(:end_date, date_to)
+     |> assign(:page, 1)
      |> Data.load_transactions()}
   end
 
@@ -153,7 +155,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_info({:reconciliation_cancelled}, socket) do
-    {:noreply, Data.assign_reconciliation(socket, nil)}
+    {:noreply, socket |> Data.assign_reconciliation(nil) |> Data.load_transactions()}
   end
 
   @impl true
@@ -241,6 +243,9 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("next_page", _, socket), do: Data.handle_next_page(socket)
+
+  @impl true
+  def handle_event("carried_page", params, socket), do: Data.handle_carried_page(params, socket)
 
   @impl true
   def handle_event("select_entry", params, socket), do: Data.handle_select_entry(params, socket)

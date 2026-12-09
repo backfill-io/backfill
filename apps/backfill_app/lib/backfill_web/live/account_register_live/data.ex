@@ -27,6 +27,9 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
 
+  @carried_page_size 10
+  @empty_carried_page %{number: 1, entries: [], ids: MapSet.new(), more?: false}
+
   # ============================================================================
   # Data Loading (socket → socket)
   # ============================================================================
@@ -77,15 +80,39 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
           sort_order: socket.assigns.sort_order
         )
 
+      socket = load_eligible_ids(socket, register.transactions)
+
       grouped =
         register.transactions
-        |> group_reversed_transactions()
+        |> group_reversed_transactions(
+          MapSet.union(socket.assigns.eligible_ids, socket.assigns.cleared_ids)
+        )
         |> filter_by_status(socket.assigns.status_filter)
 
       socket
       |> assign(:register, register)
       |> assign(:grouped_transactions, grouped)
       |> load_previously_reconciled_ids()
+    end
+  end
+
+  defp load_eligible_ids(%{assigns: %{reconciliation: nil}} = socket, _transactions), do: socket
+
+  defp load_eligible_ids(socket, transactions) do
+    ids = Enum.map(transactions, & &1.entry_id)
+
+    case Reconciliation.eligible_ids_on_page(
+           socket.assigns.reconciliation,
+           ids,
+           socket.assigns.actor
+         ) do
+      {:ok, eligible_ids} ->
+        assign(socket, :eligible_ids, eligible_ids)
+
+      {:error, _reason} ->
+        socket
+        |> assign(:eligible_ids, MapSet.new())
+        |> put_flash(:error, "Could not load eligible statement entries")
     end
   end
 
@@ -121,37 +148,36 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
 
   # Group transactions: pair reversed entries with their reversals into
   # collapsed groups, leave active entries as standalone.
-  defp group_reversed_transactions(transactions) do
-    # Build lookup: entry_id -> reversal txn
-    reversal_lookup =
+  defp group_reversed_transactions(transactions, selectable_ids) do
+    reversed_original_ids =
+      for txn <- transactions,
+          txn.entry_status in [:reversed, :pending_reversal],
+          into: MapSet.new(),
+          do: txn.entry_id
+
+    reversals =
       transactions
-      |> Enum.filter(& &1.reverses_entry_id)
+      |> Enum.filter(&(&1.reverses_entry_id in reversed_original_ids))
       |> Map.new(&{&1.reverses_entry_id, &1})
 
-    # IDs of reversal txns (so we skip them in the main loop)
-    reversal_entry_ids =
-      MapSet.new(reversal_lookup, fn {_k, v} -> v.entry_id end)
+    grouped_reversal_ids = MapSet.new(reversals, fn {_id, txn} -> txn.entry_id end)
 
     Enum.flat_map(transactions, fn txn ->
+      reversal = reversals[txn.entry_id]
+
       cond do
-        # This is a reversal row — skip it, it's shown under its parent
-        txn.entry_id in reversal_entry_ids and txn.reverses_entry_id != nil ->
-          []
-
-        # This entry was reversed — collapse it with its reversal
-        txn.entry_status in [:reversed, :pending_reversal] and
-            Map.has_key?(reversal_lookup, txn.entry_id) ->
-          [{:reversed_group, txn, reversal_lookup[txn.entry_id]}]
-
-        # Standalone reversed without a matching reversal on this page
-        txn.entry_status in [:reversed] ->
-          [{:reversed_group, txn, nil}]
-
-        # Active entry
-        true ->
-          [{:active, txn}]
+        selectable_pair_member?(txn, reversal, selectable_ids) -> [{:active, txn}]
+        txn.entry_id in grouped_reversal_ids -> []
+        reversal -> [{:reversed_group, txn, reversal}]
+        txn.entry_status == :reversed -> [{:reversed_group, txn, nil}]
+        true -> [{:active, txn}]
       end
     end)
+  end
+
+  defp selectable_pair_member?(txn, reversal, ids) do
+    txn.entry_id in ids or txn.reverses_entry_id in ids or
+      (reversal != nil and reversal.entry_id in ids)
   end
 
   defp filter_by_status(grouped, ""), do: grouped
@@ -159,7 +185,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   defp filter_by_status(grouped, "reversed") do
     Enum.filter(grouped, fn
       {:reversed_group, _, _} -> true
-      _ -> false
+      {:active, txn} -> txn.entry_status == :reversed or not is_nil(txn.reverses_entry_id)
     end)
   end
 
@@ -573,11 +599,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         MapSet.member?(assigns.cleared_ids, entry_id) ->
           Banking.remove_reconciled_transaction(reconciliation, entry_id, opts)
 
-        Enum.any?(
-          assigns.register.transactions,
-          &(&1.entry_id == entry_id and clearable_entry?(reconciliation, &1))
-        ) ->
-          Banking.add_reconciled_transaction(reconciliation, entry_id, opts)
+        entry_id in assigns.eligible_ids or entry_id in assigns.carried_page.ids ->
+          with {:ok, ids} <-
+                 Reconciliation.eligible_ids_on_page(reconciliation, [entry_id], assigns.actor),
+               true <- MapSet.member?(ids, entry_id) do
+            Banking.add_reconciled_transaction(reconciliation, entry_id, opts)
+          else
+            _ -> {:error, :ineligible_entry}
+          end
 
         true ->
           {:error, :ineligible_entry}
@@ -592,14 +621,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
-  def clearable_entry?(statement, txn) do
-    txn.entry_status == :posted and is_nil(txn.reverses_entry_id) and
-      Date.compare(txn.entry_date, statement.statement_start_date) != :lt and
-      Date.compare(txn.entry_date, statement.statement_end_date) != :gt
-  end
-
   def assign_reconciliation(socket, nil) do
-    assign(socket, reconciliation: nil, cleared_ids: MapSet.new(), reconciliation_progress: nil)
+    assign(socket,
+      reconciliation: nil,
+      cleared_ids: MapSet.new(),
+      eligible_ids: MapSet.new(),
+      carried_page: @empty_carried_page,
+      reconciliation_progress: nil
+    )
   end
 
   def assign_reconciliation(socket, reconciliation) do
@@ -617,6 +646,53 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         socket
         |> assign(:reconciliation_progress, nil)
         |> put_flash(:error, "Could not calculate the statement's cleared balance")
+    end
+  end
+
+  def handle_carried_page(%{"direction" => direction}, socket) do
+    page = socket.assigns.carried_page
+
+    case direction do
+      "previous" when page.number > 1 ->
+        {:noreply, load_carried_entries(socket, page.number - 1)}
+
+      "next" when page.more? ->
+        {:noreply, load_carried_entries(socket, page.number + 1)}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def load_carried_entries(
+        %{assigns: %{reconciliation: %{carried_forward_entry_ids: []}}} = socket,
+        _
+      ) do
+    assign(socket, :carried_page, @empty_carried_page)
+  end
+
+  def load_carried_entries(socket, page) do
+    statement = socket.assigns.reconciliation
+
+    case Reconciliation.carried_entries(
+           statement,
+           socket.assigns.account,
+           socket.assigns.actor,
+           page,
+           @carried_page_size
+         ) do
+      {:ok, %{entries: entries, more?: more?}} ->
+        assign(socket, :carried_page, %{
+          number: page,
+          entries: entries,
+          ids: MapSet.new(entries, & &1.entry_id),
+          more?: more?
+        })
+
+      {:error, _} ->
+        socket
+        |> assign(:carried_page, %{@empty_carried_page | number: page})
+        |> put_flash(:error, "Could not load earlier outstanding entries")
     end
   end
 

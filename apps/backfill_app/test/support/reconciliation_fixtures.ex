@@ -60,7 +60,18 @@ defmodule BackfillWeb.ReconciliationFixtures do
     end
   end
 
-  def completed_reconciliation!(tenant, account, attrs \\ %{}) do
+  def completed_reconciliation!(tenant, account, attrs \\ %{})
+
+  def completed_reconciliation!(tenant, %Account{} = account, attrs) do
+    actor = Backfill.Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write"])
+    attrs = Map.put_new(attrs, :beginning_balance, Map.get(attrs, :statement_ending_balance, 100))
+
+    tenant
+    |> reconciliation!(account, attrs)
+    |> Banking.complete_bank_reconciliation!(tenant: tenant.id, actor: actor)
+  end
+
+  def completed_reconciliation!(tenant, %BankAccount{} = account, attrs) do
     tenant
     |> reconciliation!(account, attrs)
     |> Banking.complete_bank_reconciliation!(tenant: tenant.id)

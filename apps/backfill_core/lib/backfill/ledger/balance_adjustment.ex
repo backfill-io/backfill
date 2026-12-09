@@ -57,6 +57,55 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     )
   end
 
+  @doc "Validates the persisted clearing and adjustment in the GL completion transaction."
+  def verify_completed_statement(statement, actor) do
+    opts = [tenant: statement.tenant_id, actor: actor, authorize?: true]
+
+    with {:ok, account} <- Ledger.get_canonical_account(statement.gl_account_id, opts),
+         :ok <- check_adjustment_entry(statement, actor),
+         {:ok, progress} <- Reconciliation.progress(statement, account, actor) do
+      if statement_balanced?(statement, progress) do
+        {:ok, statement}
+      else
+        {:error,
+         InvalidAttribute.exception(
+           field: :difference,
+           message:
+             "The cleared balance differs from the statement. Review the difference before completing."
+         )}
+      end
+    else
+      {:error, :unresolved_currency} ->
+        {:error,
+         InvalidAttribute.exception(
+           field: :functional_currency,
+           message: "Ledger currency is unresolved for the statement balances."
+         )}
+
+      {:error, :forbidden} ->
+        {:error, Ash.Error.Forbidden.exception([])}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp check_adjustment_entry(%{adjustment_je_id: nil}, _actor), do: :ok
+
+  defp check_adjustment_entry(%{adjustment_je_id: id} = statement, actor) do
+    with {:ok, eligible} <- Reconciliation.eligible_ids_on_page(statement, [id], actor) do
+      if MapSet.member?(eligible, id) do
+        :ok
+      else
+        {:error,
+         InvalidAttribute.exception(
+           field: :adjustment_je_id,
+           message: "The adjustment must be a journal for this account and statement period."
+         )}
+      end
+    end
+  end
+
   @doc "Checks the cleared difference against this GL statement's currency tolerances."
   def statement_balanced?(%BankReconciliation{} = statement, %{difference: difference}) do
     CurrencyReconciliation.balanced?(%{

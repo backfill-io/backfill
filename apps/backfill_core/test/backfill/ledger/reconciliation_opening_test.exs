@@ -69,7 +69,11 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
   end
 
   test "each new statement carries outstanding and gap entries until they clear", ctx do
-    opts = [tenant: ctx.tenant.id]
+    opts = [
+      tenant: ctx.tenant.id,
+      actor: Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    ]
+
     cleared = post!(ctx, ~D[2025-01-03], 40)
     outstanding = post!(ctx, ~D[2025-01-20], 20)
     adjustment = post!(ctx, ~D[2025-01-31], 5)
@@ -158,14 +162,21 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
 
   test "opening ignores legacy inverted periods, unfinished statements and overlapping endings",
        ctx do
-    opts = [tenant: ctx.tenant.id]
+    opts = [
+      tenant: ctx.tenant.id,
+      actor: Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    ]
+
+    post!(ctx, ~D[2024-12-31], 45)
     {:ok, attrs} = snapshot(ctx, ~D[2025-01-01], ~D[2025-01-31], 45)
     Banking.create_gl_reconciliation!(attrs, opts) |> Banking.complete_bank_reconciliation!(opts)
 
+    deposit = post!(ctx, ~D[2025-02-01], 155)
     {:ok, attrs} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-04], 200)
 
     invalid =
       Banking.create_gl_reconciliation!(attrs, opts)
+      |> Banking.add_reconciled_transaction!(deposit.id, opts)
       |> Banking.complete_bank_reconciliation!(opts)
 
     update_legacy_snapshot(invalid, statement_start_date: ~D[2025-02-10])
@@ -174,7 +185,10 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     assert {:ok, february} = snapshot(ctx, ~D[2025-02-05], ~D[2025-02-28], 65)
     assert Decimal.equal?(february.beginning_balance, 45)
 
-    Banking.complete_bank_reconciliation!(draft, opts)
+    draft
+    |> Banking.add_reconciled_transaction!(deposit.id, opts)
+    |> Banking.complete_bank_reconciliation!(opts)
+
     assert {:ok, overlapping} = snapshot(ctx, ~D[2025-02-04], ~D[2025-02-28], 65)
     assert Decimal.equal?(overlapping.beginning_balance, 45)
   end
@@ -255,7 +269,12 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
   end
 
   test "legacy rollovers use a recorded ending in the current functional currency", ctx do
-    opts = [tenant: ctx.tenant.id]
+    opts = [
+      tenant: ctx.tenant.id,
+      actor: Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    ]
+
+    post!(ctx, ~D[2024-12-31], 100)
     {:ok, attrs} = snapshot(ctx, ~D[2025-01-01], ~D[2025-01-31], 100)
 
     previous =

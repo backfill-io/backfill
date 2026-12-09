@@ -74,7 +74,7 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       |> Banking.update_bank_reconciliation!(%{reconciled_transaction_ids: [late.id]},
         tenant: tenant.id
       )
-      |> Banking.complete_bank_reconciliation!(tenant: tenant.id)
+      |> Banking.complete_bank_reconciliation!(tenant: tenant.id, actor: conn.assigns.actor)
 
     {:ok, view, _html} = live(conn, ~p"/reports/reconciliation/#{reconciliation.id}")
     assert has_element?(view, "h3", "Cleared Transactions (1)")
@@ -147,7 +147,8 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       |> Banking.add_reconciled_transaction!(charge.id, tenant: tenant.id)
       |> Banking.add_reconciled_transaction!(payment.id, tenant: tenant.id)
       |> Banking.complete_bank_reconciliation!(%{adjustment_je_id: adjustment.id},
-        tenant: tenant.id
+        tenant: tenant.id,
+        actor: conn.assigns.actor
       )
 
     {:ok, view, _html} = live(conn, ~p"/reports/reconciliation/#{statement.id}")

@@ -184,6 +184,35 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     assert id == january.id
   end
 
+  test "direct GL completion verifies the actual cleared difference", ctx do
+    draft =
+      Banking.create_gl_reconciliation!(
+        statement_attrs(ctx, ~D[2026-01-01], ~D[2026-01-31]),
+        ctx.opts
+      )
+
+    assert {:error, error} = Banking.complete_bank_reconciliation(draft, %{}, ctx.opts)
+    assert Exception.message(error) =~ "cleared balance differs"
+
+    assert %{status: "in_progress", completed_at: nil} =
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts)
+
+    assert {:ok, entry} =
+             BalanceAdjustment.create_balance_adjustment(
+               ctx.tenant,
+               ctx.account,
+               Decimal.new(10),
+               ~D[2026-02-01], actor: ctx.actor)
+
+    assert {:error, error} =
+             Banking.complete_bank_reconciliation(draft, %{adjustment_je_id: entry.id}, ctx.opts)
+
+    assert Exception.message(error) =~ "journal for this account and statement period"
+
+    assert %{status: "in_progress", adjustment_je_id: nil} =
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts)
+  end
+
   test "a resumed draft rejects stale selection changes and edits after completion", ctx do
     draft =
       Banking.create_gl_reconciliation!(
@@ -200,7 +229,25 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     assert [^first_id] =
              Banking.get_bank_reconciliation!(draft.id, ctx.opts).reconciled_transaction_ids
 
-    completed = Banking.complete_bank_reconciliation!(updated, ctx.opts)
+    assert {:error, _} =
+             Banking.update_bank_reconciliation(
+               draft,
+               %{reconciled_transaction_ids: []},
+               ctx.opts
+             )
+
+    assert {:ok, completed} = complete(ctx, updated)
+    edits = %{statement_ending_balance: 99, reconciled_transaction_ids: []}
+
+    for copy <- [updated, completed] do
+      assert {:error, _} = Banking.update_bank_reconciliation(copy, edits, ctx.opts)
+    end
+
+    assert Decimal.equal?(
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts).statement_ending_balance,
+             10
+           )
+
     assert {:error, _} = Banking.remove_reconciled_transaction(completed, first_id, ctx.opts)
 
     assert [^first_id] =

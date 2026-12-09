@@ -141,7 +141,12 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       end,
       on: [:update],
       where: [
-        action_is([:add_reconciled_transaction, :remove_reconciled_transaction, :complete]),
+        action_is([
+          :update,
+          :add_reconciled_transaction,
+          :remove_reconciled_transaction,
+          :complete
+        ]),
         present(:gl_account_id),
         absent(:bank_account_id)
       ]
@@ -320,6 +325,13 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
           end
         end)
       end)
+
+      change(
+        after_action(fn _changeset, statement, context ->
+          Backfill.Ledger.BalanceAdjustment.verify_completed_statement(statement, context.actor)
+        end),
+        where: [present(:gl_account_id), absent(:bank_account_id)]
+      )
     end
 
     create :create_for_gl_account do

@@ -104,10 +104,11 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     cancelled = entry!(ctx, ~D[2025-01-02], lines)
     same_month_reversal = reverse!(ctx, cancelled, ~D[2025-01-30])
     january_charge = entry!(ctx, ~D[2025-01-31], lines)
-    opts = [tenant: ctx.tenant.id]
+    opts = writer_opts(ctx)
 
     statement =
-      reconciliation!(ctx)
+      ctx.tenant
+      |> reconciliation!(ctx.cash, 10, 35)
       |> Banking.add_reconciled_transaction!(january_charge.id, opts)
       |> Banking.complete_bank_reconciliation!(opts)
 
@@ -144,7 +145,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   end
 
   test "a backdated reversal of a cleared January deposit is available in February", ctx do
-    opts = [tenant: ctx.tenant.id]
+    opts = writer_opts(ctx)
 
     deposit =
       entry!(ctx, ~D[2025-01-15], [
@@ -191,7 +192,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   end
 
   test "a later draft reversal preserves a January outstanding entry when February opens", ctx do
-    opts = [tenant: ctx.tenant.id]
+    opts = writer_opts(ctx)
 
     original =
       entry!(ctx, ~D[2025-01-31], [
@@ -292,8 +293,9 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
         %{reconciled_transaction_ids: [charge.id, payment.id]},
         tenant: ctx.tenant.id
       )
-      |> Banking.complete_bank_reconciliation!(%{adjustment_je_id: adjustment.id},
-        tenant: ctx.tenant.id
+      |> Banking.complete_bank_reconciliation!(
+        %{adjustment_je_id: adjustment.id},
+        writer_opts(ctx)
       )
 
     # Older statements may contain their adjustment in both persisted fields.
@@ -594,6 +596,16 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
     assert {:error, :unresolved_currency} =
              Reconciliation.progress(statement, ctx.cash, ctx.actor)
+  end
+
+  defp writer_opts(ctx) do
+    [
+      tenant: ctx.tenant.id,
+      actor:
+        Actor.for_api_client(ctx.tenant,
+          scopes: ["finance:read", "finance:write", "ledger:write"]
+        )
+    ]
   end
 
   defp reverse!(ctx, entry, date) do

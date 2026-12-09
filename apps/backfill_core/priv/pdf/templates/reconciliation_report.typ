@@ -18,7 +18,7 @@
   align: (left, right),
   [
     <%= @company_name_markup %>
-    #block(above: 15pt, below: 15pt, text(size: 18pt, weight: "bold", fill: rgb("#111827"))[Reconciliation Report])
+    #block(above: 15pt, below: 15pt, text(size: 18pt, weight: "bold", fill: rgb("#111827"))[<%= @title %>])
     #block(above: 8pt, below: 8pt, text(size: 10pt, fill: rgb("#6b7280"))[<%= @account_name %>])
     #block(text(size: 10pt, fill: rgb("#6b7280"))[<%= @date_range %>])
   ],

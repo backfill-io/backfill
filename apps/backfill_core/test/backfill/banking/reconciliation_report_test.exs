@@ -48,7 +48,7 @@ defmodule Backfill.Banking.ReconciliationReportTest do
     assert Decimal.equal?(last.amount, "-3.50")
     assert Decimal.equal?(report.cleared_total, "16.50")
     assert report.outstanding_transactions == nil
-    assert {"Book Balance", book} = List.keyfind(report.summary, "Book Balance", 0)
+    assert {"Book Balance", book, "USD"} = List.keyfind(report.summary, "Book Balance", 0)
     assert Decimal.equal?(book, "100")
     assert Decimal.equal?(report.statement_balance, "109")
     assert Decimal.equal?(report.difference, "8")

@@ -74,7 +74,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
                   <th class="px-6 py-3">Account</th>
                   <th class="px-6 py-3">Statement Period</th>
                   <th class="px-6 py-3 text-right">Statement Balance</th>
-                  <th class="px-6 py-3 text-center">Items</th>
+                  <th class="px-6 py-3 text-center">Saved selections</th>
                   <th class="px-6 py-3">Completed</th>
                   <th class="px-6 py-3"></th>
                 </tr>
@@ -99,7 +99,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
                       {format_currency(recon.statement_ending_balance, recon.statement_currency)}
                     </td>
                     <td class="px-6 py-3 text-center">
-                      {recon.transaction_count || length(recon.reconciled_transaction_ids || [])}
+                      {recon.calculations.saved_selections}
                     </td>
                     <td class="px-6 py-3 text-base-content/70">
                       {format_datetime(recon.completed_at)}

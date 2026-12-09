@@ -45,6 +45,38 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
   defp isolate_pdf_exports(_context), do: :ok
 
   @tag :tmp_dir
+  test "a draft and its completed report use the GL statement tolerances", ctx do
+    statement =
+      reconciliation!(ctx.tenant, ctx.cash, %{
+        statement_ending_balance: "0.01",
+        functional_statement_ending_balance: "0.01",
+        functional_ending_book_balance: 0,
+        statement_tolerance: "0.01",
+        functional_tolerance: "0.01"
+      })
+
+    {:ok, view, _} = live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
+    assert has_element?(view, "h2", "Draft Reconciliation Report")
+    assert has_element?(view, ".text-success", "$0.01")
+    view |> element("button[phx-click='export_pdf']") |> render_click()
+    assert_push_event(view, "download_url", %{url: url})
+    assert "%PDF-" <> _ = ctx.conn |> recycle() |> get(url) |> response(200)
+
+    assert {:ok, _} =
+             BalanceAdjustment.complete_reconciliation(
+               ctx.tenant,
+               ctx.cash,
+               statement.id,
+               :without_adjustment,
+               actor: ctx.conn.assigns.actor
+             )
+
+    {:ok, completed, _} = live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
+    refute has_element?(completed, "h2", "Draft")
+    assert has_element?(completed, ".text-success", "$0.01")
+  end
+
+  @tag :tmp_dir
   test "shows and exports the cleared item beyond the first 200 lines", %{
     conn: conn,
     tenant: tenant,
@@ -76,9 +108,13 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       )
       |> Banking.complete_bank_reconciliation!(tenant: tenant.id, actor: conn.assigns.actor)
 
+    {:ok, history, _} = live(conn, ~p"/reports/reconciliation")
+    assert has_element?(history, "th", "Saved selections")
+    assert has_element?(history, ~s|tr[phx-click*="#{reconciliation.id}"] td:nth-child(4)|, "1")
+
     {:ok, view, _html} = live(conn, ~p"/reports/reconciliation/#{reconciliation.id}")
-    assert has_element?(view, "h3", "Cleared Transactions (1)")
-    assert has_element?(view, "h3", "Outstanding Items (200)")
+    assert has_element?(view, "h3", "Cleared Journal Lines (1)")
+    assert has_element?(view, "h3", "Outstanding Journal Lines (200)")
     assert has_element?(view, "tbody tr", "Late cleared deposit")
     assert has_element?(view, "tbody tr", "Outstanding line 200")
     assert has_element?(view, "tfoot tr", "$73.00")
@@ -152,8 +188,8 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       )
 
     {:ok, view, _html} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
-    assert has_element?(view, "h3", "Cleared Transactions (3)")
-    assert has_element?(view, "h3", "Outstanding Items (0)")
+    assert has_element?(view, "h3", "Cleared Journal Lines (3)")
+    assert has_element?(view, "h3", "Outstanding Journal Lines (0)")
 
     text =
       view

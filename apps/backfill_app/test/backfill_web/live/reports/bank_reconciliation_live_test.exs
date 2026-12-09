@@ -76,6 +76,61 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
     assert "%PDF-" <> _ = conn |> get(url) |> response(200)
   end
 
+  test "functional difference and FX residual explain an unbalanced feed statement", ctx do
+    statement =
+      completed_reconciliation!(ctx.tenant, ctx.bank, %{
+        ending_book_balance: "100",
+        difference: "0",
+        functional_currency: "EUR",
+        fx_rate: "0.9",
+        functional_statement_ending_balance: "90.01",
+        functional_ending_book_balance: "90",
+        functional_difference: "0.01",
+        fx_residual: "0.01"
+      })
+
+    {:ok, view, html} = live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
+
+    text =
+      html
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#reconciliation-report")
+      |> LazyHTML.text()
+
+    assert text =~ ~r/Functional Difference \(EUR\)\s*€0\.01/
+    assert text =~ ~r/FX Residual \(EUR\)\s*€0\.01/
+
+    view |> element("button[phx-click=export_pdf]") |> render_click()
+    assert_push_event(view, "download_url", %{url: url})
+    export_id = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+    path = Export.pdf_file_path_for_export(ctx.tenant.id, export_id)
+    on_exit(fn -> File.rm(path) end)
+    assert "%PDF-" <> _ = File.read!(path)
+  end
+
+  test "missing feed currency makes both the detail and an already-open export unavailable",
+       ctx do
+    statement = completed_reconciliation!(ctx.tenant, ctx.bank)
+    {:ok, view, _} = live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
+
+    # The old table allowed missing currency metadata before Ash required it on creation.
+    Backfill.Repo.with_tenant(ctx.tenant.id, fn ->
+      statement |> Ecto.Changeset.change(statement_currency: nil) |> Backfill.Repo.update!()
+    end)
+
+    render_click(element(view, "button[phx-click=export_pdf]"))
+
+    assert %{"error" => "Valuation is unavailable for this bank statement"} =
+             assert_redirect(view, ~p"/reports/reconciliation")
+
+    refute_push_event(view, "download_url", _)
+
+    assert {:error, {:live_redirect, %{flash: %{"error" => message}}}} =
+             live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
+
+    assert message == "Valuation is unavailable for this bank statement"
+  end
+
   test "finance and banking access are both required to open a feed report and export a previously loaded one",
        %{tenant: tenant, bank: bank} do
     statement = completed_reconciliation!(tenant, bank)

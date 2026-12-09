@@ -30,6 +30,7 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
       Map.get_lazy(data, :balanced?, fn -> data.difference && Decimal.eq?(data.difference, 0) end)
 
     %{
+      title: if(data[:draft?], do: "Draft Reconciliation Report", else: "Reconciliation Report"),
       company_name_markup: company_name_markup(company_name),
       account_name: escape(data.account_name),
       date_range:
@@ -38,7 +39,7 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
       statement_balance: Helpers.format_amount(data.statement_balance, currency),
       cleared_section:
         render_transaction_section(
-          "Cleared Transactions",
+          if(data[:gl?], do: "Cleared Journal Lines", else: "Cleared Transactions"),
           data.cleared_transactions,
           data.cleared_total,
           currency,
@@ -46,14 +47,14 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
         ),
       outstanding_section:
         render_transaction_section(
-          "Outstanding Items",
+          if(data[:gl?], do: "Outstanding Journal Lines", else: "Outstanding Items"),
           data.outstanding_transactions,
           nil,
           currency
         ),
       summary_rows:
-        Enum.map_join(summary(data), "\n", fn {label, amount} ->
-          "[#{escape(label)}], [#align(right)[#text(font: (\"IBM Plex Mono\", \"Courier New\"))[#{Helpers.format_amount(amount, currency)}]]],"
+        Enum.map_join(summary(data), "\n", fn {label, amount, row_currency} ->
+          "[#{escape(label)}], [#align(right)[#text(font: (\"IBM Plex Mono\", \"Courier New\"))[#{Helpers.format_amount(amount, row_currency)}]]],"
         end),
       feed_note:
         if(is_nil(data.outstanding_transactions) and data.cleared_transactions != [],
@@ -72,14 +73,19 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
     }
   end
 
-  defp summary(%{summary: rows}), do: rows
+  defp summary(%{summary: rows, statement_currency: currency}) do
+    Enum.map(rows, fn
+      {label, amount} -> {label, amount, currency}
+      {_, _, _} = row -> row
+    end)
+  end
 
   defp summary(data) do
     [
-      {"Opening Balance", data.opening_balance},
-      {"+ Cleared Items", data.cleared_total},
-      {"= Cleared Balance", data.cleared_balance},
-      {"Statement Balance", data.statement_balance}
+      {"Opening Balance", data.opening_balance, data.statement_currency},
+      {"+ Cleared Items", data.cleared_total, data.statement_currency},
+      {"= Cleared Balance", data.cleared_balance, data.statement_currency},
+      {"Statement Balance", data.statement_balance, data.statement_currency}
     ]
   end
 

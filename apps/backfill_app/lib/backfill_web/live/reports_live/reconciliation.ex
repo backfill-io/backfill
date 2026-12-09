@@ -43,9 +43,11 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
   defp unavailable(socket, reason) do
     message =
-      if reason == :unresolved_currency,
-        do: "Ledger currency is unresolved for this statement period",
-        else: "Reconciliation not found"
+      case reason do
+        :unresolved_currency -> "Ledger currency is unresolved for this statement period"
+        :missing_feed_valuation -> "Valuation is unavailable for this bank statement"
+        _ -> "Reconciliation not found"
+      end
 
     socket
     |> assign(report: nil, page_title: "Reconciliation Report")
@@ -116,7 +118,7 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
             <%!-- Report Header --%>
             <div class="px-6 py-4 border-b border-neutral relative">
               <div class="text-center">
-                <h2 class="text-lg font-bold text-base-content">Reconciliation Report</h2>
+                <h2 class="text-lg font-bold text-base-content">{if @report.draft?, do: "Draft Reconciliation Report", else: "Reconciliation Report"}</h2>
                 <p class="text-sm text-base-content/70 mt-0.5">
                   {@report.account_name}
                 </p>
@@ -148,7 +150,7 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
                 Cleared items show the current details of the bank transactions saved with this reconciliation.
               </p>
               <.statement_lines
-                title="Cleared Transactions"
+                title={if @report.gl?, do: "Cleared Journal Lines", else: "Cleared Transactions"}
                 rows={@report.cleared_transactions}
                 currency={@report.statement_currency}
                 total={@report.cleared_total}
@@ -156,7 +158,7 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
                 empty_text="No cleared transactions"
               />
               <.statement_lines
-                title="Outstanding Items"
+                title={if @report.gl?, do: "Outstanding Journal Lines", else: "Outstanding Items"}
                 rows={@report.outstanding_transactions}
                 currency={@report.statement_currency}
                 empty_text="No outstanding items"
@@ -164,9 +166,9 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
               <div class="border border-neutral/30 rounded-lg p-4 space-y-2">
                 <h3 class="text-sm font-semibold text-base-content/70 mb-3">Summary</h3>
-                <div :for={{label, amount} <- @report.summary} class="flex justify-between text-sm">
+                <div :for={{label, amount, currency} <- @report.summary} class="flex justify-between text-sm">
                   <span class="text-base-content/60">{label}</span>
-                  <span class="font-mono">{format_currency(amount, @report.statement_currency)}</span>
+                  <span class="font-mono">{format_currency(amount, currency)}</span>
                 </div>
                 <div class="flex justify-between text-sm border-t border-neutral/30 pt-2">
                   <span class="font-medium">Difference</span>

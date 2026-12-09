@@ -349,7 +349,9 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           module={ReconciliationComponent}
           id="register-reconciliation"
           tenant={@tenant}
-          actor={assigns[:actor]}
+          actor={@actor}
+          user_token={@user_token}
+          impersonation_token={@impersonation_token}
           account={@account}
           register={@register}
           reconciliation={@reconciliation}

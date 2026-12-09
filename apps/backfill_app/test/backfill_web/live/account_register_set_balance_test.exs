@@ -9,7 +9,7 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
   alias Backfill.Domains.Ledger
   alias Backfill.Ledger.Explorer
 
-  setup [:register_and_log_in_user]
+  setup context, do: register_and_log_in_user(context, native_session: true)
 
   for {type, sub_type} <- [{"revenue", "income"}, {"equity", "owner_equity"}] do
     test "Set Balance increases and decreases #{type} to the requested amounts", ctx do

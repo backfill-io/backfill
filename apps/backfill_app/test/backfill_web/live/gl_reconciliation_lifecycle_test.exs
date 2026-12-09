@@ -12,7 +12,7 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
   alias Backfill.Ledger.Explorer
   alias Backfill.Tenants
 
-  setup [:register_and_log_in_user]
+  setup context, do: register_and_log_in_user(context, native_session: true)
 
   setup %{tenant: tenant, conn: conn} do
     Backfill.Repo.put_tenant(tenant.id)
@@ -172,7 +172,7 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     tenant = close_january!(ctx, :password)
     {:ok, tenant} = Tenants.set_closing_date_password(tenant, password, ctx.opts)
     {user, membership} = AccountsFixtures.add_user_to_tenant(tenant, role: :member)
-    conn = log_in_user(build_conn(), user, tenant, membership)
+    conn = log_in_user(build_conn(), user, tenant, membership, native_session: true)
 
     view = open_register(%{ctx | conn: conn})
     preview_january_adjustment(view)

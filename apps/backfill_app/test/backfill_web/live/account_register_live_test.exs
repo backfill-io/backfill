@@ -8,7 +8,7 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
   alias Backfill.Domains.{Banking, Ledger}
   alias BackfillWeb.ReconciliationFixtures
 
-  setup [:register_and_log_in_user]
+  setup context, do: register_and_log_in_user(context, native_session: true)
 
   setup %{tenant: tenant} do
     Backfill.Repo.put_tenant(tenant.id)

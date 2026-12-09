@@ -19,6 +19,7 @@ defmodule BackfillWeb.AccountRegisterLive do
   alias BackfillWeb.AccountRegisterLive.Data
   alias BackfillWeb.AccountRegisterLive.RegisterSavedViews
   alias BackfillWeb.AccountRegisterLive.Views
+  import BackfillWeb.Live.UserAuthHooks, only: [with_fresh_actor: 2]
 
   @default_days 90
 
@@ -172,6 +173,10 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_info({:create_adjustment_and_complete, params}, socket) do
+    with_fresh_actor(socket, &complete_with_adjustment(params, &1))
+  end
+
+  defp complete_with_adjustment(params, socket) do
     tenant = socket.assigns.tenant
     account = socket.assigns.account
 
@@ -268,7 +273,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("save_set_balance", params, socket),
-    do: Data.handle_save_set_balance(params, socket)
+    do: with_fresh_actor(socket, &Data.handle_save_set_balance(params, &1))
 
   @impl true
   def handle_event("start_reconciliation", _, socket),
@@ -292,7 +297,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("toggle_cleared", params, socket),
-    do: Data.handle_toggle_cleared(params, socket)
+    do: with_fresh_actor(socket, &Data.handle_toggle_cleared(params, &1))
 
   @impl true
   def handle_event("export_csv", _, socket),

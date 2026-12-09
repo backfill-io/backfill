@@ -27,6 +27,7 @@ defmodule BackfillWeb.Live.UserAuthHooks do
   alias Backfill.Actor
   alias Backfill.TokenSalts
   alias BackfillWeb.AuthReturnTo
+  alias BackfillWeb.BrowserApi
   alias BackfillWeb.Plugs.UserAuth
   alias BackfillWeb.TenantResolver
 
@@ -136,6 +137,26 @@ defmodule BackfillWeb.Live.UserAuthHooks do
 
       :error ->
         {:cont, socket}
+    end
+  end
+
+  @doc "Runs a LiveView or component event with the current session and tenant membership."
+  def with_fresh_actor(socket, handle_event) do
+    assigns = socket.assigns
+
+    case BrowserApi.refresh_actor(
+           assigns[:actor],
+           assigns[:user_token],
+           assigns[:impersonation_token]
+         ) do
+      {:ok, actor} ->
+        handle_event.(assign(socket, :actor, actor))
+
+      {:error, :forbidden} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "Your access has changed. Please sign in again.")
+         |> redirect(to: "/log-in")}
     end
   end
 

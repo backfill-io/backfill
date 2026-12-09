@@ -27,6 +27,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   alias Backfill.Ledger.{BalanceAdjustment, PeriodLock, ReconciliationOpening}
   alias BackfillWeb.AccountRegisterLive.Data
 
+  import BackfillWeb.Live.UserAuthHooks, only: [with_fresh_actor: 2]
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
   import BackfillWeb.Helpers.Formatting, only: [format_currency: 2, format_date: 1]
@@ -73,6 +74,8 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         Map.take(assigns, [
           :tenant,
           :actor,
+          :user_token,
+          :impersonation_token,
           :account,
           :register,
           :reconciliation,
@@ -100,20 +103,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
       do: {:noreply, socket}
 
   def handle_event("discard_reconciliation", _params, socket) do
-    case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
-      :ok ->
-        send(self(), {:reconciliation_discarded})
-        {:noreply, assign(socket, reconciliation: nil, adjustment_period: nil)}
-
-      {:error, _reason} ->
-        send(
-          self(),
-          {:put_flash, :error,
-           "Could not discard the draft. Reload the register to check its current status."}
-        )
-
-        {:noreply, socket}
-    end
+    with_fresh_actor(socket, &discard_reconciliation/1)
   end
 
   @impl true
@@ -123,76 +113,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   @impl true
   def handle_event("begin_reconciliation", params, socket) do
-    socket = update_reconcile_form(socket, params)
-    tenant = socket.assigns.tenant
-    account = socket.assigns.account
-    form = socket.assigns.reconcile_form
-
-    with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
-         {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
-         {:ok, reconciliation} <-
-           ReconciliationOpening.start_statement(
-             tenant,
-             account,
-             socket.assigns.actor,
-             start_date,
-             end_date,
-             unformat_balance(form["statement_ending_balance"])
-           ) do
-      send(self(), {:reconciliation_started, reconciliation})
-      send(self(), {:put_flash, :info, "Reconciliation started"})
-
-      {:noreply, assign(socket, :reconciling, false)}
-    else
-      {:error, reason} ->
-        send(
-          self(),
-          {:put_flash, :error,
-           Data.register_error_message(reason, "Could not start the reconciliation.")}
-        )
-
-        {:noreply, socket}
-    end
+    with_fresh_actor(socket, &begin_reconciliation(params, &1))
   end
 
   @impl true
   def handle_event("complete_reconciliation", _params, socket) do
-    tenant = socket.assigns.tenant
-    reconciliation = socket.assigns.reconciliation
-
-    if BalanceAdjustment.statement_balanced?(reconciliation, socket.assigns.progress) do
-      case BalanceAdjustment.complete_reconciliation(
-             tenant,
-             socket.assigns.account,
-             reconciliation.id,
-             :without_adjustment,
-             actor: socket.assigns[:actor]
-           ) do
-        {:ok, {:balance_changed, current}} ->
-          send(self(), {:reconciliation_balance_changed, current})
-          {:noreply, socket}
-
-        {:ok, completed} ->
-          send(self(), {:reconciliation_completed, completed})
-          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
-
-          {:noreply,
-           socket
-           |> assign(:reconciling, false)
-           |> assign(:reconciliation, nil)}
-
-        {:error, reason} ->
-          send(
-            self(),
-            {:put_flash, :error,
-             Data.register_error_message(reason, "Could not complete the reconciliation.")}
-          )
-
-          {:noreply, socket}
-      end
-    else
-      {:noreply, socket}
-    end
+    with_fresh_actor(socket, &complete_reconciliation/1)
   end
 
   @impl true
@@ -580,6 +506,95 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # ===========================================================================
   # Private Helpers
   # ===========================================================================
+
+  defp discard_reconciliation(socket) do
+    case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
+      :ok ->
+        send(self(), {:reconciliation_discarded})
+        {:noreply, assign(socket, reconciliation: nil, adjustment_period: nil)}
+
+      {:error, _reason} ->
+        send(
+          self(),
+          {:put_flash, :error,
+           "Could not discard the draft. Reload the register to check its current status."}
+        )
+
+        {:noreply, socket}
+    end
+  end
+
+  defp begin_reconciliation(params, socket) do
+    socket = update_reconcile_form(socket, params)
+    tenant = socket.assigns.tenant
+    account = socket.assigns.account
+    form = socket.assigns.reconcile_form
+
+    with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
+         {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
+         {:ok, reconciliation} <-
+           ReconciliationOpening.start_statement(
+             tenant,
+             account,
+             socket.assigns.actor,
+             start_date,
+             end_date,
+             unformat_balance(form["statement_ending_balance"])
+           ) do
+      send(self(), {:reconciliation_started, reconciliation})
+      send(self(), {:put_flash, :info, "Reconciliation started"})
+
+      {:noreply, assign(socket, :reconciling, false)}
+    else
+      {:error, reason} ->
+        send(
+          self(),
+          {:put_flash, :error,
+           Data.register_error_message(reason, "Could not start the reconciliation.")}
+        )
+
+        {:noreply, socket}
+    end
+  end
+
+  defp complete_reconciliation(socket) do
+    tenant = socket.assigns.tenant
+    reconciliation = socket.assigns.reconciliation
+
+    if BalanceAdjustment.statement_balanced?(reconciliation, socket.assigns.progress) do
+      case BalanceAdjustment.complete_reconciliation(
+             tenant,
+             socket.assigns.account,
+             reconciliation.id,
+             :without_adjustment,
+             actor: socket.assigns[:actor]
+           ) do
+        {:ok, {:balance_changed, current}} ->
+          send(self(), {:reconciliation_balance_changed, current})
+          {:noreply, socket}
+
+        {:ok, completed} ->
+          send(self(), {:reconciliation_completed, completed})
+          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+
+          {:noreply,
+           socket
+           |> assign(:reconciling, false)
+           |> assign(:reconciliation, nil)}
+
+        {:error, reason} ->
+          send(
+            self(),
+            {:put_flash, :error,
+             Data.register_error_message(reason, "Could not complete the reconciliation.")}
+          )
+
+          {:noreply, socket}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
 
   defp default_reconcile_form do
     %{

@@ -11,6 +11,7 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
   alias Backfill.Banking.ReconciliationReport
   alias Backfill.Ledger.Reports.Export, as: ReportExport
+  alias BackfillWeb.BrowserApi
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
   alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
@@ -59,10 +60,15 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
   def handle_event("export_pdf", _, socket) do
     %{tenant: tenant, report: %{id: id}} = socket.assigns
 
-    case ReconciliationReport.read(tenant.id, socket.assigns[:actor], id) do
-      {:ok, report} ->
-        export_pdf(assign(socket, :report, report), tenant, report)
-
+    with {:ok, actor} <-
+           BrowserApi.refresh_actor(
+             socket.assigns[:actor],
+             socket.assigns[:user_token],
+             socket.assigns[:impersonation_token]
+           ),
+         {:ok, report} <- ReconciliationReport.read(tenant.id, actor, id) do
+      export_pdf(assign(socket, actor: actor, report: report), tenant, report)
+    else
       {:error, reason} ->
         {:noreply, unavailable(socket, reason)}
     end

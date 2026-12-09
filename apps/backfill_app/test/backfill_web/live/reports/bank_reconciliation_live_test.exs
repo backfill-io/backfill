@@ -6,6 +6,7 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
   import BackfillWeb.ReconciliationFixtures
   import Phoenix.LiveViewTest
 
+  alias Backfill.Accounts.Authentication
   alias Backfill.Actor
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.Reports.Export
@@ -14,9 +15,15 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
 
   setup [:register_and_log_in_user]
 
-  setup %{tenant: tenant} do
+  setup %{conn: conn, user: user, tenant: tenant} do
     Backfill.Repo.put_tenant(tenant.id)
-    %{bank: bank_account!(tenant)}
+
+    conn =
+      conn
+      |> delete_session(:current_user_id)
+      |> put_session(:user_token, Authentication.generate_session_token(user))
+
+    %{conn: conn, bank: bank_account!(tenant)}
   end
 
   test "a feed statement without a GL account shows saved balances, selected rows and a downloadable PDF",

@@ -46,18 +46,54 @@ defmodule BackfillWeb.BrowserApi do
   Verifies a browser API token and returns user, tenant, tenant_user, and actor.
   """
   def verify(token) when is_binary(token) do
-    with {:ok,
-          %{
-            "user_id" => user_id,
-            "tenant_id" => tenant_id,
-            "tenant_user_id" => tenant_user_id,
-            "session_token" => session_token
-          } = claims} <-
-           Phoenix.Token.decrypt(BackfillWeb.Endpoint, token_salt(), token, max_age: @max_age),
-         %{deactivated_at: nil} = session_user <-
+    case Phoenix.Token.decrypt(BackfillWeb.Endpoint, token_salt(), token, max_age: @max_age) do
+      {:ok,
+       %{
+         "user_id" => user_id,
+         "tenant_id" => tenant_id,
+         "tenant_user_id" => tenant_user_id,
+         "session_token" => session_token
+       } = claims} ->
+        session_context(
+          user_id,
+          tenant_id,
+          tenant_user_id,
+          session_token,
+          claims["impersonation_token"]
+        )
+
+      _ ->
+        :error
+    end
+  end
+
+  def verify(_token), do: :error
+
+  @doc "Refreshes a mounted browser actor against its native session and original impersonation grant."
+  def refresh_actor(
+        %Actor{
+          user: %{id: user_id},
+          tenant: %{id: tenant_id},
+          tenant_user: %{id: membership_id},
+          ip_address: ip
+        },
+        session_token,
+        impersonation_token
+      )
+      when is_binary(session_token) do
+    case session_context(user_id, tenant_id, membership_id, session_token, impersonation_token) do
+      {:ok, %{actor: actor}} -> {:ok, %{actor | ip_address: ip}}
+      :error -> {:error, :forbidden}
+    end
+  end
+
+  def refresh_actor(_actor, _session_token, _impersonation_token), do: {:error, :forbidden}
+
+  defp session_context(user_id, tenant_id, tenant_user_id, session_token, impersonation_token) do
+    with %{deactivated_at: nil} = session_user <-
            Authentication.get_user_by_session_token(session_token),
          {:ok, user, impersonator} <-
-           resolve_user(session_user, user_id, tenant_id, claims["impersonation_token"]),
+           resolve_user(session_user, user_id, tenant_id, impersonation_token),
          {:ok, tenant_user} <- Accounts.get_tenant_user_for_user_and_tenant(user_id, tenant_id),
          true <- tenant_user.id == tenant_user_id,
          true <- tenant_user.invite_status == :accepted,
@@ -74,8 +110,6 @@ defmodule BackfillWeb.BrowserApi do
       _ -> :error
     end
   end
-
-  def verify(_token), do: :error
 
   defp resolve_user(%{id: user_id} = user, user_id, _tenant_id, nil),
     do: {:ok, user, nil}

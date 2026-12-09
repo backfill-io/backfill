@@ -183,7 +183,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       )
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, start_date, end_date)
+      CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, start_date, end_date)
 
       statuses =
         if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
@@ -260,7 +260,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   def balance_as_of_by_id(tenant_id, account_id, %Date{} = as_of_date, opts \\ [])
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, nil, as_of_date)
+      CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, nil, as_of_date)
 
       statuses =
         if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
@@ -333,7 +333,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       )
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, nil, end_date)
+      CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, nil, end_date)
 
       page = max(1, opts[:page] || 1)
       page_size = min(opts[:page_size] || @default_page_size, @max_page_size)

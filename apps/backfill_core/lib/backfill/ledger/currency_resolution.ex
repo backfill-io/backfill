@@ -14,7 +14,13 @@ defmodule Backfill.Ledger.CurrencyResolution do
   @spec ensure_resolved!(Ecto.UUID.t(), Date.t() | nil, Date.t()) :: :ok
   def ensure_resolved!(tenant_id, start_date \\ nil, end_date) do
     Repo.with_tenant(tenant_id, fn ->
-      ensure_resolved_in_context!(tenant_id, start_date, end_date)
+      ensure_resolved_in_context!(tenant_id, start_date, end_date, nil)
+    end)
+  end
+
+  def ensure_account_resolved!(tenant_id, account_id, start_date, end_date) do
+    Repo.with_tenant(tenant_id, fn ->
+      ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id)
     end)
   end
 
@@ -33,7 +39,7 @@ defmodule Backfill.Ledger.CurrencyResolution do
     raise UnresolvedCurrencyError, details
   end
 
-  defp ensure_resolved_in_context!(tenant_id, start_date, end_date) do
+  defp ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id) do
     query =
       from(e in JournalEntry,
         join: l in JournalEntryLine,
@@ -67,6 +73,9 @@ defmodule Backfill.Ledger.CurrencyResolution do
       else
         query
       end
+
+    query =
+      if account_id, do: from([_, l] in query, where: l.account_id == ^account_id), else: query
 
     if Repo.exists?(query) do
       count_query = Ecto.Query.exclude(query, :select)

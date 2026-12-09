@@ -44,20 +44,47 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
         tenant: tenant.id
       )
 
-    Ledger.create_canonical_account!(
+    expense =
+      Ledger.create_canonical_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "manual",
+          source_id: "expense",
+          code: "5000",
+          name: "Rent Expense",
+          type: "expense",
+          active: true
+        },
+        tenant: tenant.id
+      )
+
+    %{tenant: tenant, cash_id: cash.id, revenue_id: revenue.id, expense_id: expense.id}
+  end
+
+  test "unresolved currency blocks only the affected account in the register", ctx do
+    Ledger.create_journal_entry!(
       %{
-        tenant_id: tenant.id,
-        source_system: "manual",
-        source_id: "expense",
-        code: "5000",
-        name: "Rent Expense",
-        type: "expense",
-        active: true
+        tenant_id: ctx.tenant.id,
+        entry_date: ~D[2025-01-12],
+        status: :posted,
+        currency: "EUR",
+        lines: [
+          %{line_number: 1, account_id: ctx.expense_id, debit_amount: 10},
+          %{line_number: 2, account_id: ctx.revenue_id, credit_amount: 10}
+        ]
       },
-      tenant: tenant.id
+      tenant: ctx.tenant.id
     )
 
-    %{tenant: tenant, cash_id: cash.id, revenue_id: revenue.id}
+    for read <- [
+          &AccountBalance.balance_as_of_by_id(ctx.tenant.id, &1, ~D[2025-01-31]),
+          &AccountBalance.transactions_by_id(ctx.tenant.id, &1, ~D[2025-01-01], ~D[2025-01-31]),
+          &AccountBalance.period_activity_by_id(ctx.tenant.id, &1, ~D[2025-01-01], ~D[2025-01-31])
+        ] do
+      assert %{account_id: id} = read.(ctx.cash_id)
+      assert id == ctx.cash_id
+      assert_raise Backfill.Ledger.UnresolvedCurrencyError, fn -> read.(ctx.revenue_id) end
+    end
   end
 
   describe "balance_as_of/4" do

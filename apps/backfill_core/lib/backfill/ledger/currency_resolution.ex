@@ -18,6 +18,21 @@ defmodule Backfill.Ledger.CurrencyResolution do
     end)
   end
 
+  @doc "Enforces the currency guard for a reader's count of unresolved journal entries."
+  def ensure_resolved_count!(_tenant_id, _start_date, _end_date, 0), do: :ok
+
+  def ensure_resolved_count!(tenant_id, start_date, end_date, entry_count) when entry_count > 0 do
+    details = [
+      tenant_id: tenant_id,
+      start_date: start_date,
+      end_date: end_date,
+      entry_count: entry_count
+    ]
+
+    Backfill.Telemetry.currency_event(:legacy_unresolved_journal_entry, Map.new(details))
+    raise UnresolvedCurrencyError, details
+  end
+
   defp ensure_resolved_in_context!(tenant_id, start_date, end_date) do
     query =
       from(e in JournalEntry,
@@ -57,18 +72,7 @@ defmodule Backfill.Ledger.CurrencyResolution do
       count_query = Ecto.Query.exclude(query, :select)
       entry_count = Repo.one(from(e in count_query, select: count(e.id, :distinct)))
 
-      Backfill.Telemetry.currency_event(:legacy_unresolved_journal_entry, %{
-        tenant_id: tenant_id,
-        start_date: start_date,
-        end_date: end_date,
-        entry_count: entry_count
-      })
-
-      raise UnresolvedCurrencyError,
-        tenant_id: tenant_id,
-        start_date: start_date,
-        end_date: end_date,
-        entry_count: entry_count
+      ensure_resolved_count!(tenant_id, start_date, end_date, entry_count)
     else
       :ok
     end

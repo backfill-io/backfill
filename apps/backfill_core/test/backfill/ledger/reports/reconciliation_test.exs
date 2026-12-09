@@ -120,7 +120,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
              Reconciliation.generate(tenant.id, ctx.actor, %{reconciliation | gl_account_id: nil})
   end
 
-  test "preserves the guard against unresolved functional amounts", ctx do
+  test "an unresolved eligible entry prevents a report for the requested dates", ctx do
     entry!(
       ctx,
       ~D[2025-01-05],
@@ -131,9 +131,92 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       %{currency: "EUR"}
     )
 
-    assert_raise UnresolvedCurrencyError, fn ->
-      Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    error =
+      assert_raise UnresolvedCurrencyError, fn ->
+        Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+      end
+
+    assert error.entry_count == 1
+    assert error.start_date == ctx.reconciliation.statement_start_date
+    assert error.end_date == ctx.reconciliation.statement_end_date
+  end
+
+  test "only the selected account's eligible lines affect the currency guard", ctx do
+    selected_lines = [
+      %{account_id: ctx.cash.id, debit_amount: 10},
+      %{account_id: ctx.offset_account.id, credit_amount: 10}
+    ]
+
+    for date <- [~D[2024-12-31], ~D[2025-02-01]] do
+      entry!(ctx, date, selected_lines, %{currency: "EUR"})
     end
+
+    for status <- [:draft, :pending_reversal, :reversed] do
+      entry!(ctx, ~D[2025-01-15], selected_lines, %{status: status, currency: "EUR"})
+    end
+
+    other_account = account!(ctx.tenant, "Other bank", "asset")
+
+    entry!(
+      ctx,
+      ~D[2025-01-15],
+      [
+        %{account_id: other_account.id, debit_amount: 10},
+        %{account_id: ctx.offset_account.id, credit_amount: 10}
+      ],
+      %{currency: "EUR"}
+    )
+
+    # The other side of this eligible entry has no functional valuation.
+    selected =
+      entry!(
+        ctx,
+        ~D[2025-01-31],
+        [
+          %{
+            account_id: ctx.cash.id,
+            debit_amount: 10,
+            functional_debit_amount: 10,
+            functional_currency: "USD"
+          },
+          %{account_id: ctx.offset_account.id, credit_amount: 10}
+        ],
+        %{
+          functional_currency: "USD",
+          currency_schema_version: 1,
+          currency_conversion_status: :complete
+        }
+      )
+
+    entry!(ctx, ~D[2025-01-31], selected_lines, %{reverses_entry_id: selected.id, currency: "EUR"})
+
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    assert [%{entry_id: id, amount: amount}] = report.outstanding
+    assert id == selected.id
+    assert Decimal.equal?(amount, "10")
+  end
+
+  test "a resolved entry header cannot hide an incomplete selected line", ctx do
+    header = %{
+      functional_currency: "USD",
+      currency_schema_version: 1,
+      currency_conversion_status: :complete
+    }
+
+    for line <- [
+          %{debit_amount: 2, functional_currency: "USD"},
+          %{credit_amount: 2, functional_currency: "USD"},
+          %{debit_amount: 2, functional_debit_amount: 2}
+        ] do
+      entry!(ctx, ~D[2025-01-01], [Map.put(line, :account_id, ctx.cash.id)], header)
+    end
+
+    error =
+      assert_raise UnresolvedCurrencyError, fn ->
+        Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+      end
+
+    assert error.entry_count == 3
   end
 
   defp account!(tenant, name, type) do

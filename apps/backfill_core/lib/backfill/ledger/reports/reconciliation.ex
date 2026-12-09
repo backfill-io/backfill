@@ -9,6 +9,8 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   alias Backfill.Permissions
   alias Backfill.Resources.Finance.{BankReconciliation, JournalEntry, JournalEntryLine}
 
+  import Ash.Expr, only: [expr: 1]
+
   require Query
 
   def generate(tenant_id, actor, %BankReconciliation{} = reconciliation) do
@@ -24,8 +26,6 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
         {:error, :missing_gl_account}
 
       true ->
-        CurrencyResolution.ensure_resolved!(tenant_id, nil, reconciliation.statement_end_date)
-
         with {:ok, entries} <- statement_entries(reconciliation, actor) do
           {:ok, summarize(reconciliation, entries)}
         end
@@ -34,12 +34,6 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
   defp statement_entries(reconciliation, actor) do
     account_id = reconciliation.gl_account_id
-
-    lines =
-      JournalEntryLine
-      |> Query.filter(account_id == ^account_id)
-      |> Query.select([:memo, :functional_debit_amount, :functional_credit_amount])
-      |> Query.sort([:line_number, :id])
 
     query =
       JournalEntry
@@ -50,16 +44,57 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
           exists(lines, account_id == ^account_id)
       )
       |> Query.select([:entry_date, :memo])
+      |> Query.calculate(
+        :currency_resolved?,
+        :boolean,
+        expr(
+          not is_nil(functional_currency) and
+            currency_conversion_status in [:complete, :not_required]
+        )
+      )
       |> Query.sort([:entry_date, :inserted_at, :id])
-      |> Query.load(lines: lines)
+      |> Query.load(lines: account_lines(account_id))
 
-    Ledger.list_journal_entries(
-      tenant: reconciliation.tenant_id,
-      actor: actor,
-      authorize?: true,
-      query: query
-    )
+    with {:ok, entries} <-
+           Ledger.list_journal_entries(
+             tenant: reconciliation.tenant_id,
+             actor: actor,
+             authorize?: true,
+             query: query
+           ) do
+      unresolved_count =
+        Enum.count(entries, fn entry ->
+          unresolved_currency?(entry) or Enum.any?(entry.lines, &unresolved_currency?/1)
+        end)
+
+      CurrencyResolution.ensure_resolved_count!(
+        reconciliation.tenant_id,
+        reconciliation.statement_start_date,
+        reconciliation.statement_end_date,
+        unresolved_count
+      )
+
+      {:ok, entries}
+    end
   end
+
+  defp account_lines(account_id) do
+    JournalEntryLine
+    |> Query.filter(account_id == ^account_id)
+    |> Query.select([:memo, :functional_debit_amount, :functional_credit_amount])
+    |> Query.calculate(
+      :currency_resolved?,
+      :boolean,
+      expr(
+        not is_nil(functional_currency) and
+          (is_nil(debit_amount) or not is_nil(functional_debit_amount)) and
+          (is_nil(credit_amount) or not is_nil(functional_credit_amount))
+      )
+    )
+    |> Query.sort([:line_number, :id])
+  end
+
+  defp unresolved_currency?(record), do: record.calculations.currency_resolved? != true
 
   defp statement_line(entry, line) do
     %{

@@ -35,6 +35,11 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                  reconciliation_id,
                  Keyword.put(read_opts, :query, query)
                ),
+             :ok <-
+               BankReconciliation.validate_statement_period(
+                 statement.statement_start_date,
+                 statement.statement_end_date
+               ),
              {:ok, progress} <- Reconciliation.progress(statement, account, actor),
              :ok <- check_difference(statement, progress, adjustment),
              {:ok, params} <-

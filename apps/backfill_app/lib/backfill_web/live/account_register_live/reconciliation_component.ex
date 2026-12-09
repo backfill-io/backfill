@@ -118,13 +118,13 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   def handle_event("begin_reconciliation", _params, socket) do
     tenant = socket.assigns.tenant
     account = socket.assigns.account
-    register = socket.assigns.register
     form = socket.assigns.reconcile_form
 
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
+         :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
          {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         {opening, closing} = statement_balances(register, start_date, end_date, socket.assigns),
+         {opening, closing} = statement_balances(start_date, end_date, socket.assigns),
          {:ok, snapshot} <-
            CurrencyReconciliation.snapshot(
              tenant.id,
@@ -162,6 +162,10 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
       {:noreply, assign(socket, :reconciling, false)}
     else
+      {:error, %Ash.Error.Changes.InvalidAttribute{field: :statement_end_date, message: message}} ->
+        send(self(), {:put_flash, :error, message})
+        {:noreply, socket}
+
       {:error, reason} ->
         send(self(), {:put_flash, :error, "Failed to start reconciliation: #{inspect(reason)}"})
         {:noreply, socket}
@@ -575,15 +579,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # Private Helpers
   # ===========================================================================
 
-  defp statement_balances(
-         %{start_date: start_date, end_date: end_date} = register,
-         start_date,
-         end_date,
-         _assigns
-       ),
-       do: {register.opening_balance, register.closing_balance}
-
-  defp statement_balances(_register, start_date, end_date, %{
+  defp statement_balances(start_date, end_date, %{
          tenant: tenant,
          actor: actor,
          account: account

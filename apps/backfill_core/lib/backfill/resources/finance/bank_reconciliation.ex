@@ -29,8 +29,10 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Ash.Error.Changes.InvalidAttribute
 
   @valid_statuses ~w(in_progress completed)
+  @invalid_period_message "Statement end date must be on or after the start date"
 
   postgres do
     table("finance_bank_reconciliations")
@@ -92,6 +94,22 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   def valid_statuses, do: @valid_statuses
+
+  def validate_statement_period(%Date{} = start_date, %Date{} = end_date) do
+    if Date.compare(end_date, start_date) == :lt do
+      {:error,
+       InvalidAttribute.exception(field: :statement_end_date, message: @invalid_period_message)}
+    else
+      :ok
+    end
+  end
+
+  validations do
+    validate(compare(:statement_end_date, greater_than_or_equal_to: :statement_start_date),
+      where: [action_is([:create_for_gl_account, :complete]), absent(:bank_account_id)],
+      message: @invalid_period_message
+    )
+  end
 
   relationships do
     belongs_to(:tenant, Backfill.Resources.Tenant,

@@ -27,18 +27,19 @@ defmodule Backfill.Finance.BankAccountService do
 
   @doc "Lists active bank/credit-card GL accounts not linked to a bank account UUID."
   def list_unlinked_gl_accounts(tenant_id, bank_accounts, opts) do
-    linked_ids = bank_accounts |> Enum.map(& &1.gl_account_id) |> MapSet.new()
+    linked_ids = for %{gl_account_id: id} <- bank_accounts, not is_nil(id), do: id
 
     query =
       Account
       |> Ash.Query.filter(
-        active == true and
+        active == true and id not in ^linked_ids and
           (slot in ["bank", "credit_card"] or sub_type in ["bank", "credit_card"])
       )
 
-    Ledger.list_canonical_accounts!(Keyword.merge(opts, tenant: tenant_id, query: query))
-    |> Enum.reject(&MapSet.member?(linked_ids, &1.id))
-    |> Enum.sort_by(fn account -> String.downcase(account.name || "") end)
+    with {:ok, accounts} <-
+           Ledger.list_canonical_accounts(Keyword.merge(opts, tenant: tenant_id, query: query)) do
+      {:ok, Enum.sort_by(accounts, fn account -> String.downcase(account.name || "") end)}
+    end
   end
 
   @doc """

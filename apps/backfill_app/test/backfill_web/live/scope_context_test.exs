@@ -129,7 +129,12 @@ defmodule BackfillWeb.Live.ScopeContextTest do
 
     {:ok, view, _html} = live(conn, "/ledger")
     render_async(view, 5_000)
-    page_accounts = Data.load_unlinked_gl_accounts(tenant, [bank], conn.assigns.actor)
+
+    banking_socket = %Socket{
+      assigns: %{__changed__: %{}, tenant: tenant, actor: conn.assigns.actor}
+    }
+
+    page_accounts = Data.load_bank_accounts(banking_socket).assigns.unlinked_gl_accounts
 
     assert Enum.map(page_accounts, & &1.id) == [manual.id, uncoded.id]
 

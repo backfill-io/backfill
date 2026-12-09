@@ -38,36 +38,31 @@ defmodule BackfillWeb.BankAccountsLive.Data do
             (account.name || account.institution_name || "") |> String.downcase()
           end)
 
-        # Load unlinked GL accounts (bank/credit_card slots not tied to a BankAccount)
-        unlinked_gl_accounts =
-          case load_unlinked_gl_accounts(tenant, sorted_accounts, actor) do
-            [] when sorted_accounts == [] ->
-              socket.assigns[:unlinked_gl_accounts] || []
-
-            accounts ->
-              accounts
-          end
-
-        socket
-        |> Phoenix.Component.assign(:bank_accounts, sorted_accounts)
-        |> Phoenix.Component.assign(:unlinked_gl_accounts, unlinked_gl_accounts)
+        Phoenix.Component.assign(socket,
+          bank_accounts: sorted_accounts,
+          unlinked_gl_accounts: overview_gl_accounts(socket, sorted_accounts)
+        )
 
       {:error, _reason} ->
-        socket
-        |> Phoenix.Component.assign(:bank_accounts, socket.assigns[:bank_accounts] || [])
-        |> Phoenix.Component.assign(
-          :unlinked_gl_accounts,
-          socket.assigns[:unlinked_gl_accounts] || []
-        )
+        Phoenix.Component.assign(socket, bank_accounts: [], unlinked_gl_accounts: [])
     end
   end
 
-  @doc """
-  Loads GL accounts with bank/credit_card slots or sub_types that are not linked to a BankAccount.
-  These represent "non-linked" accounts that can be used for manual expense/sales receipt tracking.
-  """
-  def load_unlinked_gl_accounts(tenant, existing_bank_accounts, actor \\ nil) do
-    BankAccountService.list_unlinked_gl_accounts(tenant.id, existing_bank_accounts, actor: actor)
+  defp overview_gl_accounts(socket, bank_accounts) do
+    %{tenant: tenant, actor: actor} = socket.assigns
+
+    case BankAccountService.list_unlinked_gl_accounts(tenant.id, bank_accounts, actor: actor) do
+      {:ok, []} when bank_accounts == [] and actor.tenant.id == tenant.id ->
+        Enum.filter(socket.assigns[:unlinked_gl_accounts] || [], fn account ->
+          Map.get(account, :tenant_id) == tenant.id
+        end)
+
+      {:ok, accounts} ->
+        accounts
+
+      {:error, _reason} ->
+        []
+    end
   end
 
   @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}

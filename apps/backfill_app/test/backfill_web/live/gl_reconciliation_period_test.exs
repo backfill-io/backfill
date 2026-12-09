@@ -82,9 +82,9 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
       ~p"/ledger/accounts/#{ctx.cash.id}?start_date=2026-02-01&end_date=2026-02-28"
     )
 
-    assert has_element?(view, "span", "0 of 1 cleared")
+    assert has_element?(view, "span", "0 of 1 journal entry cleared")
     view |> element("#earlier-outstanding " <> checkbox(deposit)) |> render_click()
-    assert has_element?(view, "span", "1 of 1 cleared")
+    assert has_element?(view, "span", "1 of 1 journal entry cleared")
 
     view |> element("button[phx-click='complete_reconciliation']") |> render_click()
     assert render(view) =~ "Reconciliation completed successfully!"
@@ -139,7 +139,7 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
       Enum.filter(outstanding, &has_element?(view, "#earlier-outstanding " <> checkbox(&1)))
 
     view |> element("#earlier-outstanding " <> checkbox(entry)) |> render_click()
-    assert has_element?(view, "span", "2 of 12 cleared")
+    assert has_element?(view, "span", "2 of 12 journal entries cleared")
 
     render_patch(view, ~p"/ledger/accounts/#{cash.id}?start_date=2025-01-01&end_date=2025-02-28")
     assert has_element?(view, "table " <> checkbox(original) <> "[disabled]")
@@ -157,6 +157,9 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
     assert Enum.map(report.cleared_transactions, & &1.entry_id) == [entry.id, reversal.id]
     assert length(report.outstanding_transactions) == 10
     assert MapSet.new(february.reconciled_transaction_ids) == MapSet.new([entry.id, reversal.id])
+
+    assert has_element?(view, "#rev-detail-#{original.id} [title=Reconciled]")
+    assert has_element?(view, "tr:has(+ #rev-detail-#{original.id}) [title=Reconciled]")
   end
 
   defp checkbox(entry), do: "input[phx-click='toggle_cleared'][phx-value-id='#{entry.id}']"

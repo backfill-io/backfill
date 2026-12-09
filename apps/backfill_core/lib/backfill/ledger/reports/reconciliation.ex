@@ -428,7 +428,8 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     }
   end
 
-  defp cleared_entry_ids(reconciliation) do
+  @doc "Journal entries cleared by a GL statement, including its adjustment."
+  def cleared_entry_ids(reconciliation) do
     List.wrap(reconciliation.adjustment_je_id) ++
       (reconciliation.reconciled_transaction_ids || [])
   end

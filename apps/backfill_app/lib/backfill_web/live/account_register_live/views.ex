@@ -50,7 +50,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             </div>
             <%= if @register do %>
               <p class="text-sm text-base-content/60 mt-1">
-                {@register.total_count} transactions
+                {@register.total_count} journal {if @register.total_count == 1, do: "line", else: "lines"}
                 <%= if @show_balance do %>
                   • Opening: {Formatting.format_currency(@register.opening_balance, @tenant.functional_currency)}
                   • Closing: {Formatting.format_currency(@register.closing_balance, @tenant.functional_currency)}
@@ -227,7 +227,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           <%= if length(@register.transactions) == 0 do %>
             <div class="flex flex-col items-center justify-center h-64 text-base-content/50">
               <.icon name="hero-document-text" class="size-12 mb-3 opacity-50" />
-              <p class="text-sm">No transactions in this date range</p>
+              <p class="text-sm">No journal lines in this date range</p>
             </div>
           <% else %>
             <table class="w-full">
@@ -295,6 +295,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                       <.reversed_row
                         txn={txn}
                         reversal={reversal}
+                        previously_reconciled_ids={@previously_reconciled_ids}
                         show_balance={@show_balance}
                         reconciliation={@reconciliation}
                         books_closed_through={@books_closed_through}
@@ -330,7 +331,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             total_pages={@register.total_pages}
             per_page={@register.page_size}
             total_count={@register.total_count}
-            record_name="transactions"
+            record_name="journal lines"
           />
         <% end %>
       <% else %>
@@ -506,13 +507,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
     is_cleared =
       assigns.reconciliation && MapSet.member?(assigns.cleared_ids, assigns.txn.entry_id)
 
-    is_previously_reconciled =
-      MapSet.member?(assigns.previously_reconciled_ids, assigns.txn.entry_id)
-
-    assigns =
-      assigns
-      |> assign(:is_cleared, is_cleared)
-      |> assign(:is_previously_reconciled, is_previously_reconciled)
+    assigns = assign(assigns, :is_cleared, is_cleared)
 
     ~H"""
     <tr
@@ -554,11 +549,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           <span class={["px-2 py-0.5 text-xs font-medium rounded", status_badge_class(@txn.entry_status)]}>
             {@txn.entry_status}
           </span>
-          <%= if @is_previously_reconciled do %>
-            <span class="px-1.5 py-0.5 text-xs font-medium rounded bg-success/15 text-success" title="Reconciled">
-              R
-            </span>
-          <% end %>
+          <.reconciled_badge :if={@txn.entry_id in @previously_reconciled_ids} />
         </div>
       </td>
       <td class="px-6 py-3 text-sm text-base-content text-right font-mono">
@@ -582,6 +573,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
 
   attr(:txn, :map, required: true)
   attr(:reversal, :map, default: nil)
+  attr(:previously_reconciled_ids, :any, required: true)
   attr(:show_balance, :boolean, required: true)
   attr(:reconciliation, :any, default: nil)
   attr(:books_closed_through, :any, default: nil)
@@ -622,6 +614,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         <span class="px-2 py-0.5 text-xs font-medium rounded bg-base-300 text-base-content/50 line-through">
           {@txn.entry_status}
         </span>
+        <.reconciled_badge :if={@txn.entry_id in @previously_reconciled_ids} />
       </td>
       <td class="px-6 py-2 text-sm text-base-content/50 text-right font-mono line-through">
         <%= if @txn.debit_amount do %>
@@ -660,6 +653,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             <div class="flex items-center gap-4">
               <span class="font-medium text-base-content/60">Reversal:</span>
               <span class="font-mono">{@reversal.entry_number || Formatting.truncate_id(@reversal.entry_id)}</span>
+              <.reconciled_badge :if={@reversal.entry_id in @previously_reconciled_ids} />
               <span>
                 DR {if @reversal.debit_amount, do: Formatting.format_currency(@reversal.debit_amount, @functional_currency), else: "—"}
                 / CR {if @reversal.credit_amount, do: Formatting.format_currency(@reversal.credit_amount, @functional_currency), else: "—"}
@@ -676,6 +670,14 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
       </td>
     </tr>
+    """
+  end
+
+  defp reconciled_badge(assigns) do
+    ~H"""
+    <span class="px-1.5 py-0.5 text-xs font-medium rounded bg-success/15 text-success" title="Reconciled">
+      R
+    </span>
     """
   end
 

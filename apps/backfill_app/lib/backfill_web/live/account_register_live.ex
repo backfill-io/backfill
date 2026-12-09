@@ -50,7 +50,6 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> assign(:set_balance_current, Decimal.new(0))
       |> Data.assign_reconciliation(nil)
       |> assign(:previously_reconciled_ids, MapSet.new())
-      |> assign(:completed_reconciliations, [])
       |> assign(:last_completed_reconciliation_id, nil)
       |> assign(:account, nil)
       |> assign(:show_balance, false)

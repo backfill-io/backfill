@@ -341,7 +341,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
           <div class="flex items-center gap-4">
             <span class="text-sm text-base-content/60">
-              <span class="font-medium">{@progress.cleared_count}</span> of {@progress.total_count} cleared
+              <span class="font-medium">{@progress.cleared_count}</span> of {@progress.total_count} journal {if @progress.total_count == 1, do: "entry", else: "entries"} cleared
             </span>
             <%= if @is_balanced do %>
               <span class="badge badge-success gap-1">

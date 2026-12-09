@@ -209,7 +209,7 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
 
     prior = card_entry!(tenant, card, cash, ~D[2024-12-15], [7])
     earlier = card_entry!(tenant, card, cash, ~D[2025-01-08], [19])
-    card_entry!(tenant, card, cash, ~D[2025-01-15], List.duplicate(1, 49))
+    outstanding = card_entry!(tenant, card, cash, ~D[2025-01-15], List.duplicate(1, 49))
     later = card_entry!(tenant, card, cash, ~D[2025-01-28], [25])
 
     {:ok, view, _html} =
@@ -229,15 +229,15 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
 
     later_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{later.id}']"
     earlier_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{earlier.id}']"
-    assert has_element?(view, "#list-page-pagination", "1–50 of 51 transactions")
+    assert has_element?(view, "#list-page-pagination", "1–50 of 51 journal lines")
     refute has_element?(view, earlier_checkbox)
     view |> element(later_checkbox) |> render_click()
 
     view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
-    assert has_element?(view, "#list-page-pagination", "51–51 of 51 transactions")
+    assert has_element?(view, "#list-page-pagination", "51–51 of 51 journal lines")
     refute has_element?(view, later_checkbox)
     view |> element(earlier_checkbox) |> render_click()
-    assert has_element?(view, "span", "2 of 3 cleared")
+    assert has_element?(view, "span", "2 of 3 journal entries cleared")
 
     render_patch(
       view,
@@ -264,6 +264,18 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
         tenant: tenant.id,
         load: [:lines]
       )
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{card.id}?start_date=2025-01-01&end_date=2025-01-31&page=1"
+    )
+
+    for id <- [later.id, adjustment.id] do
+      assert has_element?(view, "tr[phx-value-entry-id='#{id}'] [title=Reconciled]")
+    end
+
+    assert has_element?(view, "tr[phx-value-entry-id='#{outstanding.id}']")
+    refute has_element?(view, "tr[phx-value-entry-id='#{outstanding.id}'] [title=Reconciled]")
 
     line = Enum.find(adjustment.lines, &(&1.account_id == card.id))
     assert Decimal.equal?(line.credit_amount, 10)

@@ -131,23 +131,20 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     account = socket.assigns.account
 
     if is_cash_account?(account) do
-      tenant_id = socket.assigns.tenant.id
+      opts = [
+        tenant: socket.assigns.tenant.id,
+        actor: socket.assigns.actor,
+        authorize?: true,
+        query: [
+          filter: [status: "completed", bank_account_id: [is_nil: true]],
+          select: [:reconciled_transaction_ids, :adjustment_je_id]
+        ]
+      ]
 
-      case Banking.list_gl_reconciliations_for_account(account.id,
-             tenant: tenant_id,
-             actor: socket.assigns[:actor]
-           ) do
-        {:ok, reconciliations} ->
-          completed = Enum.filter(reconciliations, &(&1.status == :completed))
-
-          ids =
-            completed
-            |> Enum.flat_map(& &1.reconciled_transaction_ids)
-            |> MapSet.new()
-
-          socket
-          |> assign(:previously_reconciled_ids, ids)
-          |> assign(:completed_reconciliations, completed)
+      case Banking.list_gl_reconciliations_for_account(account.id, opts) do
+        {:ok, statements} ->
+          ids = statements |> Enum.flat_map(&Reconciliation.cleared_entry_ids/1) |> MapSet.new()
+          assign(socket, :previously_reconciled_ids, ids)
 
         {:error, _} ->
           socket

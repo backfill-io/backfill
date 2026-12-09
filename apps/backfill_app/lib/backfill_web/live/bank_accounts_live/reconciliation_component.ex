@@ -284,8 +284,6 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
       <%= if @reconciliation do %>
         <.reconciliation_status_bar
           reconciliation={@reconciliation}
-          reconciled_count={@reconciliation.transaction_count}
-          transactions={@transactions}
           myself={@myself}
         />
       <% end %>
@@ -381,20 +379,16 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   end
 
   attr(:reconciliation, :map, required: true)
-  attr(:reconciled_count, :integer, required: true)
-  attr(:transactions, :list, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_status_bar(assigns) do
     difference = assigns.reconciliation.difference || Decimal.new(0)
     is_balanced = CurrencyReconciliation.balanced?(assigns.reconciliation)
-    total_transactions = length(assigns.transactions)
 
     assigns =
       assigns
       |> assign(:difference, difference)
       |> assign(:is_balanced, is_balanced)
-      |> assign(:total_transactions, total_transactions)
 
     ~H"""
     <div class="fixed bottom-0 left-0 right-0 z-40 bg-base-200 border-t border-neutral shadow-lg">
@@ -445,7 +439,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
 
           <div class="flex items-center gap-4">
             <span class="text-sm text-base-content/60">
-              <span class="font-medium">{@reconciled_count}</span> of {@total_transactions} reconciled
+              <span class="font-medium">{@reconciliation.transaction_count}</span> bank transactions selected
             </span>
             <%= if @is_balanced do %>
               <span class="badge badge-success gap-1">

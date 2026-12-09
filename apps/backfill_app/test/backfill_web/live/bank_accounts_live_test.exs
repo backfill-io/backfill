@@ -1359,8 +1359,8 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       transaction.("100", ~U[2025-12-31 23:59:59Z], "reconciled")
       first = transaction.("25", ~U[2026-01-01 00:00:00Z], "posted")
       last = transaction.("-5", ~U[2026-01-31 23:59:59.999999Z], "posted")
-      transaction.("20", ~U[2026-02-01 00:00:00Z], "posted")
-      transaction.("50", ~U[2026-01-15 00:00:00Z], "pending")
+      february = transaction.("20", ~U[2026-02-01 00:00:00Z], "posted")
+      pending = transaction.("50", ~U[2026-01-15 00:00:00Z], "pending")
 
       {:ok, view, _} = live_account(conn, account)
       view |> element("[phx-click=start_reconciliation]") |> render_click()
@@ -1381,6 +1381,12 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert Decimal.equal?(statement.ending_book_balance, 120)
 
       check = fn id -> "#transactions-table-row-#{id} input[type=checkbox]" end
+
+      assert has_element?(view, check.(pending.id) <> "[disabled]")
+      refute has_element?(view, check.(february.id))
+      view |> element("#txn-date-range button[phx-click=toggle]") |> render_click()
+      view |> element("#txn-date-range button[phx-click=clear]") |> render_click()
+      assert has_element?(view, check.(february.id) <> "[disabled]")
 
       for txn <- [first, last] do
         view |> element(check.(txn.id)) |> render_click()

@@ -2054,6 +2054,73 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
     assert attempts(context.tenant.id, transaction.id) == []
   end
 
+  test "a feed statement accepts only its period and can undo only its own selections", ctx do
+    opts = [tenant: ctx.tenant.id, actor: ctx.actor]
+    july = feed_statement!(ctx, ~D[2026-07-01], ~D[2026-07-31])
+    june = feed_statement!(ctx, ~D[2026-06-01], ~D[2026-06-30])
+    transaction = legacy_posted_bank_transaction!(ctx)
+
+    assert {:error, :bank_transaction_successor_reconciliation_invalid} =
+             SuccessorService.reconcile(
+               transaction,
+               ctx.tenant,
+               command(ctx, "wrong-period", reconciliation: june)
+             )
+
+    assert [] == successor_attempts(ctx.tenant.id, transaction.id)
+    assert [] == Banking.get_bank_reconciliation!(june.id, opts).reconciled_transaction_ids
+
+    assert {:ok, reconciled} =
+             SuccessorService.reconcile(
+               transaction,
+               ctx.tenant,
+               command(ctx, "on-period-end", reconciliation: july)
+             )
+
+    assert {:error, :bank_transaction_successor_reconciliation_invalid} =
+             SuccessorService.unreconcile(
+               reconciled,
+               ctx.tenant,
+               command(ctx, "wrong-statement", reconciliation: june)
+             )
+
+    assert TenantRecords.get!(ctx.tenant.id, BankTransaction, transaction.id).status ==
+             :reconciled
+
+    assert [transaction.id] ==
+             Banking.get_bank_reconciliation!(july.id, opts).reconciled_transaction_ids
+
+    # An existing selection stored before period validation remains undoable.
+    legacy = legacy_posted_bank_transaction!(ctx)
+    {:ok, legacy} = SuccessorService.reconcile(legacy, ctx.tenant, command(ctx, "legacy-cleared"))
+    june = Banking.add_reconciled_transaction!(june, legacy.id, opts)
+
+    assert {:ok, %{status: :posted}} =
+             SuccessorService.unreconcile(
+               legacy,
+               ctx.tenant,
+               command(ctx, "legacy-undo", reconciliation: june)
+             )
+
+    assert [] == Banking.get_bank_reconciliation!(june.id, opts).reconciled_transaction_ids
+  end
+
+  defp feed_statement!(ctx, start_date, end_date) do
+    Banking.create_bank_reconciliation!(
+      %{
+        tenant_id: ctx.tenant.id,
+        bank_account_id: ctx.bank_account.id,
+        statement_start_date: start_date,
+        statement_end_date: end_date,
+        statement_ending_balance: 0,
+        statement_currency: "USD",
+        functional_currency: "USD",
+        fx_rate: 1,
+        functional_statement_ending_balance: 0,
+        functional_ending_book_balance: 0
+      }, tenant: ctx.tenant.id, actor: ctx.actor)
+  end
+
   test "legacy posted row records one unattributed baseline and chains authenticated successors",
        context do
     transaction = legacy_posted_bank_transaction!(context)

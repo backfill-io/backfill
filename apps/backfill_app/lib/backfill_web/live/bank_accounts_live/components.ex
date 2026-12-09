@@ -12,7 +12,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   """
   use Phoenix.Component
 
-  alias Phoenix.LiveView.JS
   use Phoenix.VerifiedRoutes, endpoint: BackfillWeb.Endpoint, router: BackfillWeb.Router
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
@@ -22,12 +21,14 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   import BackfillWeb.Components.CategorizeFormFields
   import BackfillWeb.Components.ListPage.DetailPane, only: [detail_pane: 1]
 
+  alias Backfill.Resources.Finance.BankReconciliation
   alias BackfillWeb.Components.DateRangePicker
   alias BackfillWeb.Components.FilterPanel
   alias BackfillWeb.Components.ListPage.DataTable
   alias BackfillWeb.Components.RecordPage
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.AccountOptions
+  alias Phoenix.LiveView.JS
 
   # ===========================================================================
   # Public Helpers
@@ -311,6 +312,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       sort_dir={@sort_dir}
       toggle_select_event={if @reconciliation, do: JS.push("toggle_reconciled", target: "#bank-reconciliation-component"), else: "toggle_select"}
       select_all_event={unless @reconciliation, do: "select_all"}
+      row_selectable?={@reconciliation && (&BankReconciliation.eligible_feed_selection?(@reconciliation, &1))}
       empty_icon="hero-banknotes"
       empty_title="No transactions found"
       empty_subtitle="Try adjusting your filters or sync your bank account"

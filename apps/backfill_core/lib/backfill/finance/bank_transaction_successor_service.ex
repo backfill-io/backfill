@@ -506,8 +506,7 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
           |> Repo.one()
 
         with %BankReconciliation{} <- reconciliation,
-             true <- reconciliation.bank_account_id == transaction.bank_account_id,
-             true <- reconciliation.status == "in_progress",
+             true <- BankReconciliation.eligible_feed_selection?(reconciliation, transaction),
              true <- reconciliation_head(reconciliation) == reconciliation_head(expected) do
           {:ok, reconciliation, reconciliation_head(reconciliation)}
         else

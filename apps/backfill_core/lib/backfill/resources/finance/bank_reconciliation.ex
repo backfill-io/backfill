@@ -98,6 +98,31 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
   def valid_statuses, do: @valid_statuses
 
+  @doc "Whether a posted feed transaction can be cleared or an existing selection undone."
+  def eligible_feed_selection?(
+        %{status: "in_progress", bank_account_id: account_id} = statement,
+        %{bank_account_id: account_id, status: status, id: id, posted_at: posted_at}
+      )
+      when is_binary(account_id) do
+    selected? = id in (statement.reconciled_transaction_ids || [])
+
+    case status do
+      :posted ->
+        date = DateTime.to_date(posted_at)
+
+        not selected? and Date.compare(date, statement.statement_start_date) != :lt and
+          Date.compare(date, statement.statement_end_date) != :gt
+
+      :reconciled ->
+        selected?
+
+      _ ->
+        false
+    end
+  end
+
+  def eligible_feed_selection?(_statement, _transaction), do: false
+
   def validate_statement_period(%Date{} = start_date, %Date{} = end_date) do
     if Date.compare(end_date, start_date) == :lt do
       {:error,

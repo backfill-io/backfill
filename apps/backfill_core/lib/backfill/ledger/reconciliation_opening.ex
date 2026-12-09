@@ -8,11 +8,21 @@ defmodule Backfill.Ledger.ReconciliationOpening do
   alias Ash.Query
   alias Ash.Resource.Info
   alias Backfill.Banking.CurrencyReconciliation
+  alias Backfill.Domains.Banking
   alias Backfill.Ledger.{Explorer, UnresolvedCurrencyError}
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Money.Currency
   alias Backfill.Permissions
   alias Backfill.Resources.Finance.BankReconciliation
+
+  @doc "Starts a GL statement if the completed statement used for its opening is still current."
+  def start_statement(tenant, account, actor, start_date, end_date, statement_balance) do
+    opts = [tenant: tenant.id, actor: actor, authorize?: true]
+
+    with {:ok, attrs} <- snapshot(tenant, account, actor, start_date, end_date, statement_balance) do
+      Banking.create_gl_reconciliation(attrs, opts)
+    end
+  end
 
   def snapshot(
         %{id: tenant_id, functional_currency: currency} = tenant,
@@ -43,6 +53,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
         |> Map.merge(%{
           tenant_id: tenant_id,
           gl_account_id: account_id,
+          previous_statement_id: previous && previous.id,
           statement_start_date: start_date,
           statement_end_date: end_date,
           beginning_balance: opening,
@@ -62,28 +73,31 @@ defmodule Backfill.Ledger.ReconciliationOpening do
     do: {:error, :forbidden}
 
   defp previous_statement(tenant_id, account_id, actor, start_date) do
-    BankReconciliation
-    |> Query.filter(
-      gl_account_id == ^account_id and is_nil(bank_account_id) and status == "completed" and
-        statement_start_date <= statement_end_date and statement_end_date < ^start_date
+    query =
+      BankReconciliation
+      |> Query.filter(statement_end_date < ^start_date)
+      |> Query.select([
+        :id,
+        :tenant_id,
+        :gl_account_id,
+        :bank_account_id,
+        :statement_start_date,
+        :statement_end_date,
+        :statement_currency,
+        :statement_ending_balance,
+        :functional_currency,
+        :functional_statement_ending_balance,
+        :carried_forward_entry_ids,
+        :reconciled_transaction_ids,
+        :adjustment_je_id
+      ])
+
+    Banking.last_completed_gl_reconciliation(account_id,
+      query: query,
+      tenant: tenant_id,
+      actor: actor,
+      authorize?: true
     )
-    |> Query.sort(statement_end_date: :desc, completed_at: :desc_nils_last, id: :asc)
-    |> Query.limit(1)
-    |> Query.select([
-      :tenant_id,
-      :gl_account_id,
-      :bank_account_id,
-      :statement_start_date,
-      :statement_end_date,
-      :statement_currency,
-      :statement_ending_balance,
-      :functional_currency,
-      :functional_statement_ending_balance,
-      :carried_forward_entry_ids,
-      :reconciled_transaction_ids,
-      :adjustment_je_id
-    ])
-    |> Ash.read_one(tenant: tenant_id, actor: actor, authorize?: true)
   end
 
   defp opening(nil, %{id: tenant_id}, account_id, actor, start_date) do
@@ -98,7 +112,8 @@ defmodule Backfill.Ledger.ReconciliationOpening do
     end
   end
 
-  defp previous_ending_balance(previous, currency) do
+  @doc "Returns the previous statement's ending balance in the opening currency."
+  def previous_ending_balance(previous, currency) do
     cond do
       not is_nil(previous.functional_statement_ending_balance) and
           Currency.normalize_code(previous.functional_currency) == {:ok, currency} ->

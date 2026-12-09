@@ -30,6 +30,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
   alias Ash.Changeset
   alias Ash.Error.Changes.InvalidAttribute
+  alias Backfill.Ledger.Changes.EnsureGLStatementOrder
 
   @valid_statuses ~w(in_progress completed)
   @invalid_period_message "Statement end date must be on or after the start date"
@@ -112,6 +113,23 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
     )
   end
 
+  changes do
+    change(
+      fn changeset, _context ->
+        Changeset.filter(
+          changeset,
+          expr(status == "in_progress" and updated_at == ^changeset.data.updated_at)
+        )
+      end,
+      on: [:update],
+      where: [
+        action_is([:add_reconciled_transaction, :remove_reconciled_transaction]),
+        present(:gl_account_id),
+        absent(:bank_account_id)
+      ]
+    )
+  end
+
   relationships do
     belongs_to(:tenant, Backfill.Resources.Tenant,
       attribute_type: :uuid,
@@ -135,7 +153,25 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   actions do
-    defaults([:read, :destroy])
+    defaults([:read])
+
+    destroy :destroy do
+      primary?(true)
+
+      change(
+        filter(
+          expr(is_nil(gl_account_id) or not is_nil(bank_account_id) or status == "in_progress")
+        )
+      )
+    end
+
+    destroy :discard_gl_draft do
+      change(
+        filter(
+          expr(not is_nil(gl_account_id) and is_nil(bank_account_id) and status == "in_progress")
+        )
+      )
+    end
 
     create :create do
       primary?(true)
@@ -248,12 +284,16 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       accept([])
       argument(:adjustment_je_id, :uuid)
 
+      change(EnsureGLStatementOrder, where: [present(:gl_account_id), absent(:bank_account_id)])
+
       change(fn changeset, _ctx ->
         adjustment_id = Changeset.get_argument(changeset, :adjustment_je_id)
 
         changeset
         |> Changeset.force_change_attribute(:status, :completed)
-        |> Changeset.force_change_attribute(:completed_at, DateTime.utc_now())
+        |> Changeset.before_action(fn cs ->
+          Changeset.force_change_attribute(cs, :completed_at, DateTime.utc_now())
+        end)
         |> then(fn cs ->
           if adjustment_id do
             Changeset.force_change_attribute(cs, :adjustment_je_id, adjustment_id)
@@ -265,6 +305,14 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
     end
 
     create :create_for_gl_account do
+      require_attributes([:gl_account_id])
+
+      argument(:previous_statement_id, :uuid,
+        description: "Completed statement used to calculate the opening"
+      )
+
+      change(EnsureGLStatementOrder)
+
       accept([
         :tenant_id,
         :gl_account_id,
@@ -305,6 +353,39 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       argument(:gl_account_id, :uuid, allow_nil?: false)
       filter(expr(gl_account_id == ^arg(:gl_account_id)))
       prepare(build(sort: [statement_end_date: :desc]))
+    end
+
+    read :open_for_gl_account do
+      argument(:gl_account_id, :uuid, allow_nil?: false)
+
+      filter(
+        expr(
+          gl_account_id == ^arg(:gl_account_id) and is_nil(bank_account_id) and
+            status == "in_progress"
+        )
+      )
+
+      prepare(
+        build(sort: [:statement_start_date, :statement_end_date, :inserted_at, :id], limit: 1)
+      )
+    end
+
+    read :last_completed_for_gl_account do
+      argument(:gl_account_id, :uuid, allow_nil?: false)
+
+      filter(
+        expr(
+          gl_account_id == ^arg(:gl_account_id) and is_nil(bank_account_id) and
+            status == "completed" and statement_start_date <= statement_end_date
+        )
+      )
+
+      prepare(
+        build(
+          sort: [statement_end_date: :desc, completed_at: :desc_nils_last, id: :asc],
+          limit: 1
+        )
+      )
     end
 
     read :in_progress do

@@ -153,7 +153,16 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       ])
 
     january =
-      reconciliation!(ctx.tenant, ctx.cash, 0, 0) |> Banking.complete_bank_reconciliation!(opts)
+      ctx.reconciliation
+      |> Banking.update_bank_reconciliation!(
+        %{
+          beginning_balance: 0,
+          statement_ending_balance: 0,
+          functional_statement_ending_balance: 0
+        },
+        opts
+      )
+      |> Banking.complete_bank_reconciliation!(opts)
 
     assert {:ok, january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
     assert Enum.map(january_report.outstanding, & &1.entry_id) == [original.id]
@@ -245,8 +254,11 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
         tenant: ctx.tenant.id
       )
 
-    also_selected =
-      Banking.add_reconciled_transaction!(completed, adjustment.id, tenant: ctx.tenant.id)
+    # Older statements may contain their adjustment in both persisted fields.
+    also_selected = %{
+      completed
+      | reconciled_transaction_ids: [adjustment.id | completed.reconciled_transaction_ids]
+    }
 
     for reconciliation <- [completed, also_selected] do
       assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, reconciliation)

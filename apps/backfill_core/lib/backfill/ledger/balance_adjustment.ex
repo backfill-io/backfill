@@ -8,8 +8,10 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   opening balance, and manual bank account creation with opening balance.
   """
 
+  alias Ash.Changeset
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
+  alias Backfill.Ledger.Changes.EnsureGLStatementOrder
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
@@ -30,7 +32,8 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     Ash.transact(
       BankReconciliation,
       fn ->
-        with {:ok, statement} <-
+        with {:ok, _account} <- EnsureGLStatementOrder.lock_account(account.id, read_opts),
+             {:ok, statement} <-
                Banking.get_bank_reconciliation(
                  reconciliation_id,
                  Keyword.put(read_opts, :query, query)
@@ -42,10 +45,8 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                ),
              {:ok, progress} <- Reconciliation.progress(statement, account, actor),
              :ok <- check_difference(statement, progress, adjustment),
-             {:ok, params} <-
-               adjustment_params(tenant, account, adjustment, statement.statement_end_date, opts),
              {:ok, completed} <-
-               Banking.complete_bank_reconciliation(statement, params, read_opts) do
+               complete_statement(statement, tenant, account, adjustment, opts, read_opts) do
           completed
         end
       end,
@@ -74,11 +75,21 @@ defmodule Backfill.Ledger.BalanceAdjustment do
       else: {:balance_changed, statement}
   end
 
-  defp adjustment_params(_tenant, _account, :without_adjustment, _date, _opts), do: {:ok, %{}}
+  defp complete_statement(statement, _tenant, _account, :without_adjustment, _opts, read_opts) do
+    Banking.complete_bank_reconciliation(statement, %{}, read_opts)
+  end
 
-  defp adjustment_params(tenant, account, amount, date, opts) do
-    with {:ok, entry} <- create_balance_adjustment(tenant, account, amount, date, opts),
-         do: {:ok, %{adjustment_je_id: entry.id}}
+  defp complete_statement(statement, tenant, account, amount, opts, read_opts) do
+    # The completion action checks statement order before this hook can post a journal.
+    statement
+    |> Changeset.for_update(:complete, %{}, read_opts)
+    |> Changeset.before_action(fn changeset ->
+      case create_balance_adjustment(tenant, account, amount, statement.statement_end_date, opts) do
+        {:ok, entry} -> Changeset.force_change_attribute(changeset, :adjustment_je_id, entry.id)
+        {:error, error} -> Changeset.add_error(changeset, error)
+      end
+    end)
+    |> Ash.update()
   end
 
   @doc """

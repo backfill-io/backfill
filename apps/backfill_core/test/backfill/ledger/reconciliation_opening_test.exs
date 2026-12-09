@@ -53,24 +53,6 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     |> Banking.add_reconciled_transaction!(cleared.id, opts)
     |> Banking.complete_bank_reconciliation!(%{adjustment_je_id: adjustment.id}, opts)
 
-    # An unfinished statement and one ending on the start date are ineligible predecessors.
-    assert {:ok, unfinished} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-04], 200)
-    Banking.create_gl_reconciliation!(unfinished, opts)
-
-    assert {:ok, overlapping} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-05], 300)
-
-    overlapping
-    |> Banking.create_gl_reconciliation!(opts)
-    |> Banking.complete_bank_reconciliation!(opts)
-
-    # An inverted statement completed by an older release cannot supply an opening either.
-    invalid =
-      unfinished
-      |> Banking.create_gl_reconciliation!(opts)
-      |> Banking.complete_bank_reconciliation!(opts)
-
-    update_legacy_snapshot(invalid, statement_start_date: ~D[2025-02-10])
-
     assert {:ok, february} = snapshot(ctx, ~D[2025-02-05], ~D[2025-02-28], 65)
     assert Decimal.equal?(february.beginning_balance, 45)
     assert Decimal.equal?(february.functional_ending_book_balance, 83)
@@ -84,6 +66,29 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     assert {:ok, march} = snapshot(ctx, ~D[2025-03-01], ~D[2025-03-31], 65)
     assert Decimal.equal?(march.beginning_balance, 65)
     assert Enum.sort(march.carried_forward_entry_ids) == Enum.sort([gap.id, february_entry.id])
+  end
+
+  test "opening ignores legacy inverted periods, unfinished statements and overlapping endings",
+       ctx do
+    opts = [tenant: ctx.tenant.id]
+    {:ok, attrs} = snapshot(ctx, ~D[2025-01-01], ~D[2025-01-31], 45)
+    Banking.create_gl_reconciliation!(attrs, opts) |> Banking.complete_bank_reconciliation!(opts)
+
+    {:ok, attrs} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-04], 200)
+
+    invalid =
+      Banking.create_gl_reconciliation!(attrs, opts)
+      |> Banking.complete_bank_reconciliation!(opts)
+
+    update_legacy_snapshot(invalid, statement_start_date: ~D[2025-02-10])
+
+    draft = Banking.create_gl_reconciliation!(attrs, opts)
+    assert {:ok, february} = snapshot(ctx, ~D[2025-02-05], ~D[2025-02-28], 65)
+    assert Decimal.equal?(february.beginning_balance, 45)
+
+    Banking.complete_bank_reconciliation!(draft, opts)
+    assert {:ok, overlapping} = snapshot(ctx, ~D[2025-02-04], ~D[2025-02-28], 65)
+    assert Decimal.equal?(overlapping.beginning_balance, 45)
   end
 
   test "opening reads require finance permission for the account's tenant", ctx do

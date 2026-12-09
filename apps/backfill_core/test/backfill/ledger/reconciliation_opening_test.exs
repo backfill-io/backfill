@@ -3,9 +3,9 @@
 defmodule Backfill.Ledger.ReconciliationOpeningTest do
   use Backfill.DataCase, async: true
 
-  alias Backfill.Actor
+  alias Backfill.{AccountsFixtures, Actor}
   alias Backfill.Banking.ReconciliationReport
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.{BalanceAdjustment, ReconciliationOpening}
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Resources.Finance.BankReconciliation
@@ -82,6 +82,50 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     statement = Banking.create_gl_reconciliation!(refreshed, tenant: ctx.tenant.id)
     assert Decimal.equal?(statement.beginning_balance, 25)
     assert {:ok, %{total_count: 0}} = Reconciliation.progress(statement, ctx.account, ctx.actor)
+  end
+
+  test "a USD opening prepared before a currency switch must be reopened in EUR", ctx do
+    {user, membership} = AccountsFixtures.add_user_to_tenant(ctx.tenant, role: :admin)
+    actor = Actor.new(user, ctx.tenant, membership)
+    opts = [actor: actor, tenant: ctx.tenant.id]
+    {:ok, usd} = snapshot(ctx, ~D[2025-01-01], ~D[2025-01-31], 10)
+    assert usd.statement_currency == "USD"
+
+    assert {:ok, updated_tenant} =
+             Platform.update_tenant_functional_currency(
+               ctx.tenant,
+               %{functional_currency: "EUR"},
+               opts
+             )
+
+    assert {:error, reason} = Banking.create_gl_reconciliation(usd, opts)
+    assert Exception.message(reason) =~ "EUR"
+    assert [] = Banking.list_gl_reconciliations_for_account!(ctx.account.id, opts)
+
+    assert {:ok, %{statement_currency: "EUR", functional_currency: "EUR"} = statement} =
+             ReconciliationOpening.start_statement(
+               updated_tenant,
+               ctx.account,
+               actor,
+               ~D[2025-01-01],
+               ~D[2025-01-31],
+               Decimal.new(10)
+             )
+
+    assert {:ok, %{status: "completed"}} =
+             BalanceAdjustment.complete_reconciliation(
+               updated_tenant,
+               ctx.account,
+               statement.id,
+               Decimal.new(10),
+               actor: actor
+             )
+
+    assert {:ok, %{statement_currency: "EUR", balanced?: true} = report} =
+             ReconciliationReport.read(updated_tenant.id, actor, statement.id)
+
+    assert Decimal.equal?(report.cleared_total, 10)
+    assert Decimal.equal?(report.difference, 0)
   end
 
   test "opening ignores legacy inverted periods, unfinished statements and overlapping endings",
@@ -187,10 +231,13 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
     {:ok, attrs} = snapshot(ctx, ~D[2025-01-01], ~D[2025-01-31], 100)
 
     previous =
-      attrs
-      |> Map.merge(%{statement_currency: "EUR", functional_statement_ending_balance: 120})
-      |> Banking.create_gl_reconciliation!(opts)
+      Banking.create_gl_reconciliation!(attrs, opts)
       |> Banking.complete_bank_reconciliation!(opts)
+
+    update_legacy_snapshot(previous,
+      statement_currency: "EUR",
+      functional_statement_ending_balance: Decimal.new(120)
+    )
 
     assert {:ok, next} = snapshot(ctx, ~D[2025-02-01], ~D[2025-02-28], 100)
     assert Decimal.equal?(next.beginning_balance, 120)

@@ -5,8 +5,8 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
 
   import Ecto.Query
 
-  alias Backfill.Actor
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.{AccountsFixtures, Actor}
+  alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.{BalanceAdjustment, ReconciliationOpening}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankReconciliation
@@ -35,28 +35,12 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
   @tag :independent_connections
   test "concurrent January starts on independent connections produce a single draft", ctx do
     attrs = statement_attrs(ctx, ~D[2026-01-01], ~D[2026-01-31])
-    parent = self()
-
     # Keep the first successful start uncommitted while the other connection tries to start.
     {:ok, {first, contender}} =
       Repo.transaction(fn ->
         first = Banking.create_gl_reconciliation!(attrs, ctx.opts)
 
-        contender =
-          Task.async(fn ->
-            :ok = Sandbox.checkout(Repo, sandbox: false)
-
-            try do
-              [[backend]] = Repo.query!("SELECT pg_backend_pid()").rows
-              send(parent, {:starting_statement, backend})
-              Banking.create_gl_reconciliation(attrs, ctx.opts)
-            after
-              Sandbox.checkin(Repo)
-            end
-          end)
-
-        assert_receive {:starting_statement, backend}, 5_000
-        assert_waiting_on_lock(backend, System.monotonic_time(:millisecond) + 5_000)
+        contender = blocked_task(fn -> Banking.create_gl_reconciliation(attrs, ctx.opts) end)
         {first, contender}
       end)
 
@@ -67,6 +51,38 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
 
     assert id == first.id
     assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  @tag :independent_connections
+  test "a currency switch racing the first adjustment checks for postings after it gets the lock",
+       ctx do
+    attrs = statement_attrs(ctx, ~D[2026-01-01], ~D[2026-01-31])
+    statement = Banking.create_gl_reconciliation!(attrs, ctx.opts)
+    admin = Actor.new(nil, ctx.tenant, %{role: :admin})
+
+    {:ok, {completed, switch}} =
+      Repo.transaction(fn ->
+        {:ok, completed} = complete(ctx, statement)
+
+        switch =
+          blocked_task(fn ->
+            Platform.update_tenant_functional_currency(ctx.tenant, %{functional_currency: "EUR"},
+              actor: admin,
+              tenant: ctx.tenant.id
+            )
+          end)
+
+        {completed, switch}
+      end)
+
+    assert {:error, error} = Task.await(switch, 10_000)
+    assert Exception.message(error) =~ "cannot change after the first posted journal entry"
+    assert Platform.get_tenant!(ctx.tenant.id, ctx.opts).functional_currency == "USD"
+
+    assert [%{id: journal_id, functional_currency: "USD"}] =
+             Ledger.list_journal_entries!(ctx.opts)
+
+    assert completed.adjustment_je_id == journal_id
   end
 
   test "a completed January cannot be discarded or adjusted again through a legacy duplicate",
@@ -89,6 +105,58 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     assert Banking.get_bank_reconciliation!(duplicate.id, ctx.opts).status == "in_progress"
     assert [%{id: entry_id}] = Ledger.list_journal_entries!(ctx.opts)
     assert entry_id == completed.adjustment_je_id
+  end
+
+  test "a balanced USD draft cannot complete in a EUR ledger, including through the Ash action",
+       ctx do
+    assert {:ok, statement} =
+             ReconciliationOpening.start_statement(
+               ctx.tenant,
+               ctx.account,
+               ctx.actor,
+               ~D[2026-01-01],
+               ~D[2026-01-31],
+               Decimal.new(0)
+             )
+
+    assert statement.functional_currency == "USD"
+    {user, membership} = AccountsFixtures.add_user_to_tenant(ctx.tenant, role: :admin)
+    admin = Actor.new(user, ctx.tenant, membership)
+
+    assert {:ok, %{functional_currency: "EUR"}} =
+             Platform.update_tenant_functional_currency(ctx.tenant, %{functional_currency: "EUR"},
+               tenant: ctx.tenant.id,
+               actor: admin
+             )
+
+    assert {:error, reason} =
+             BalanceAdjustment.complete_reconciliation(
+               ctx.tenant,
+               ctx.account,
+               statement.id,
+               :without_adjustment,
+               actor: ctx.actor
+             )
+
+    assert Exception.message(reason) =~ "EUR"
+    assert {:error, reason} = Banking.complete_bank_reconciliation(statement, %{}, ctx.opts)
+    assert Exception.message(reason) =~ "EUR"
+
+    assert %{status: "in_progress", completed_at: nil, adjustment_je_id: nil} =
+             Banking.get_bank_reconciliation!(statement.id, ctx.opts)
+
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  test "a direct completion checks the stored currency if its draft is stale", ctx do
+    attrs = statement_attrs(ctx, ~D[2026-01-01], ~D[2026-01-31])
+    draft = Banking.create_gl_reconciliation!(attrs, ctx.opts)
+    Banking.update_bank_reconciliation!(draft, %{statement_currency: "EUR"}, ctx.opts)
+
+    assert {:error, _stale} = Banking.complete_bank_reconciliation(draft, %{}, ctx.opts)
+
+    assert %{status: "in_progress", completed_at: nil, statement_currency: "EUR"} =
+             Banking.get_bank_reconciliation!(draft.id, ctx.opts)
   end
 
   test "a prepared February opening cannot be saved after January finishes", ctx do
@@ -220,6 +288,27 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     )
   end
 
+  defp blocked_task(fun) do
+    parent = self()
+
+    task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          [[backend]] = Repo.query!("SELECT pg_backend_pid()").rows
+          send(parent, {:starting, backend})
+          fun.()
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert_receive {:starting, backend}, 5_000
+    assert_waiting_on_lock(backend, System.monotonic_time(:millisecond) + 5_000)
+    task
+  end
+
   defp assert_waiting_on_lock(backend, deadline) do
     case Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [backend]).rows do
       [[true]] ->
@@ -227,7 +316,7 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
 
       [[false]] ->
         assert System.monotonic_time(:millisecond) < deadline,
-               "second start did not wait for the first"
+               "second connection did not wait for the first"
 
         Process.sleep(10)
         assert_waiting_on_lock(backend, deadline)

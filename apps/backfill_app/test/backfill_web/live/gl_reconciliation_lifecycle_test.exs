@@ -6,7 +6,8 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
   import BackfillWeb.ReconciliationFixtures
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Banking.ReconciliationReport
+  alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.Explorer
 
   setup [:register_and_log_in_user]
@@ -30,6 +31,35 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     assert [%{status: "completed", adjustment_je_id: id}] = statements(ctx)
     assert [%{id: ^id}] = Ledger.list_journal_entries!(ctx.opts)
     assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 10)
+  end
+
+  test "confirming a USD adjustment after the ledger switches to EUR leaves the draft open",
+       ctx do
+    view = open_register(ctx)
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], "10")
+    assert [%{id: id, statement_currency: "USD", functional_currency: "USD"}] = statements(ctx)
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+
+    assert {:ok, %{functional_currency: "EUR"}} =
+             Platform.update_tenant_functional_currency(
+               ctx.tenant,
+               %{functional_currency: "EUR"},
+               ctx.opts
+             )
+
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+    assert has_element?(view, "#flash-error", "USD")
+    assert has_element?(view, "#flash-error", "EUR")
+    assert [%{id: ^id, status: "in_progress", adjustment_je_id: nil}] = statements(ctx)
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+    assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 0)
+
+    assert {:ok, %{statement_currency: "USD", balanced?: false} = report} =
+             ReconciliationReport.read(ctx.tenant.id, ctx.conn.assigns.actor, id)
+
+    assert Decimal.equal?(report.cleared_total, 0)
+    assert Decimal.equal?(report.difference, 10)
   end
 
   test "February waits for January and uses January's completed ending balance", ctx do

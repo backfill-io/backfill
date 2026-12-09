@@ -114,6 +114,14 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   changes do
+    change(Backfill.Ledger.Changes.CheckGLStatementCurrency,
+      where: [
+        action_is([:create_for_gl_account, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id)
+      ]
+    )
+
     change(
       fn changeset, _context ->
         Changeset.filter(

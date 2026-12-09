@@ -23,7 +23,6 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
   alias Backfill.Finance.BankTransactionSuccessorService
-  alias BackfillWeb.BankAccountsLive.Data
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
@@ -81,7 +80,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     socket =
       socket
       |> assign(:tenant, assigns.tenant)
-      |> assign(:actor, assigns[:actor])
+      |> assign(:actor, assigns.actor)
       |> assign(:account, assigns.account)
       |> assign(:transactions, assigns[:transactions] || [])
 
@@ -139,7 +138,14 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
          {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         {:ok, book_balance} <- Data.calculate_book_balance(account, start_date, end_date, tenant),
+         {:ok, book_balance} <-
+           CurrencyReconciliation.book_balance(
+             account,
+             start_date,
+             end_date,
+             tenant.id,
+             socket.assigns.actor
+           ),
          {:ok, snapshot} <-
            CurrencyReconciliation.snapshot(
              tenant.id,
@@ -276,7 +282,10 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     reconciliation = socket.assigns.reconciliation
 
     if reconciliation do
-      case Banking.complete_bank_reconciliation(reconciliation, %{}, tenant: tenant.id) do
+      case Banking.complete_bank_reconciliation(reconciliation, %{},
+             tenant: tenant.id,
+             actor: socket.assigns.actor
+           ) do
         {:ok, _} ->
           send(self(), {:reconciliation_completed})
           send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})

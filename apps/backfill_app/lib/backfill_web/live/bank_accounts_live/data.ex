@@ -253,41 +253,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   end
 
   @doc """
-  Calculates book balance from transactions in a date range.
-  """
-  def calculate_book_balance(bank_account, start_date, end_date, tenant) do
-    {:ok, start_dt} = DateTime.new(start_date, ~T[00:00:00], "Etc/UTC")
-    {:ok, end_dt} = DateTime.new(end_date, ~T[23:59:59], "Etc/UTC")
-
-    case Banking.list_bank_transactions_in_date_range(bank_account.id, start_dt, end_dt,
-           tenant: tenant.id
-         ) do
-      {:ok, transactions} ->
-        posted = Enum.filter(transactions, &(&1.status in [:posted, :reconciled]))
-
-        case Enum.find(posted, &(&1.currency != bank_account.currency)) do
-          nil ->
-            {:ok,
-             Enum.reduce(posted, Decimal.new(0), fn txn, acc ->
-               Decimal.add(acc, txn.amount)
-             end)}
-
-          transaction ->
-            {:error,
-             {:currency_mismatch,
-              %{
-                transaction_id: transaction.id,
-                expected: bank_account.currency,
-                got: transaction.currency
-              }}}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  @doc """
   Loads expense, revenue, and transfer accounts if not already loaded.
 
   Options:

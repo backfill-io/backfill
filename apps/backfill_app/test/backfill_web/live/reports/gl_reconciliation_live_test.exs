@@ -8,7 +8,7 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
 
   alias Backfill.Accounts.Authentication
   alias Backfill.Actor
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.BalanceAdjustment
   alias BackfillWeb.ReportsLive.Reconciliation
   alias Phoenix.LiveView.{Socket, Utils}
@@ -210,6 +210,38 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       assert Phoenix.Flash.get(denied_export.assigns.flash, :error) == "Reconciliation not found"
       assert Utils.get_push_events(denied_export) == []
     end
+  end
+
+  @tag :tmp_dir
+  test "PDF export rechecks a USD report after a EUR journal is cleared", ctx do
+    %{conn: conn, tenant: tenant, cash: cash} = ctx
+    opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+    statement =
+      reconciliation!(tenant, cash, %{
+        statement_ending_balance: 10,
+        functional_statement_ending_balance: 10
+      })
+
+    {:ok, view, _} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
+    assert has_element?(view, "#reconciliation-report", "$10.00")
+
+    Platform.update_tenant_functional_currency!(tenant, %{functional_currency: "EUR"}, opts)
+    offset = gl_account!(tenant, %{name: "Offset"})
+
+    entry =
+      entry!(tenant, ~D[2026-01-31], [
+        %{account_id: cash.id, debit_amount: 10},
+        %{account_id: offset.id, credit_amount: 10}
+      ])
+
+    assert entry.functional_currency == "EUR"
+    Banking.add_reconciled_transaction!(statement, entry.id, opts)
+
+    view |> element("button[phx-click='export_pdf']") |> render_click()
+    flash = assert_redirect(view, ~p"/reports/reconciliation")
+    assert flash["error"] =~ "currency is unresolved"
+    refute_push_event(view, "download_url", _)
   end
 
   defp entry!(tenant, date, lines) do

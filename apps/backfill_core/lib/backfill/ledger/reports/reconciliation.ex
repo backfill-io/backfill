@@ -19,6 +19,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     opts = [tenant: tenant_id, actor: actor, authorize?: true, lazy?: true]
 
     with :ok <- validate_statement(tenant_id, actor, reconciliation),
+         :ok <- validate_balance_currency(reconciliation),
          {:ok, %{gl_account: %{type: type}}} <- Ash.load(reconciliation, :gl_account, opts),
          {:ok, entries} <- statement_entries(reconciliation, actor) do
       {:ok, summarize(reconciliation, type, entries)}
@@ -35,6 +36,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
         actor
       ) do
     with :ok <- validate_statement(tenant_id, actor, reconciliation),
+         :ok <- validate_balance_currency(reconciliation),
          {:ok, totals} <- progress_totals(reconciliation, actor) do
       ensure_resolved!(reconciliation, totals.unresolved_count)
       net = AccountBalance.calculate_balance(type, totals.debits, totals.credits)
@@ -82,6 +84,12 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
         :ok
     end
   end
+
+  defp validate_balance_currency(%{statement_currency: code, functional_currency: code})
+       when is_binary(code),
+       do: :ok
+
+  defp validate_balance_currency(_statement), do: {:error, :unresolved_currency}
 
   defp eligible_entry(reconciliation) do
     visible = visible_at_completion(reconciliation)
@@ -220,8 +228,8 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
       when id == statement.gl_account_id and tenant_id == statement.tenant_id and
              page > 0 and per_page > 0 do
     account_lines = Query.filter(JournalEntryLine, account_id == ^id)
-    resolved_line = resolved_line_currency()
-    resolved_entry = resolved_entry_currency()
+    resolved_line = resolved_line_currency(statement.statement_currency)
+    resolved_entry = resolved_entry_currency(statement.statement_currency)
 
     carried = carried_entry(statement)
 
@@ -250,7 +258,8 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
         expr(^resolved_entry and not exists(lines, account_id == ^id and not (^resolved_line)))
       )
 
-    with {:ok, entries} <- read_entries(statement, actor, query) do
+    with {:ok, entries} <- read_entries(statement, actor, query),
+         :ok <- validate_balance_currency(statement) do
       {entries, rest} = Enum.split(entries, per_page)
       ensure_resolved!(statement, Enum.count(entries, &unresolved_currency?/1))
       {:ok, %{entries: Enum.map(entries, &carried_row(&1, type)), more?: rest != []}}
@@ -271,15 +280,16 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     }
   end
 
-  defp resolved_entry_currency do
+  defp resolved_entry_currency(currency) do
     expr(
-      not is_nil(functional_currency) and currency_conversion_status in [:complete, :not_required]
+      functional_currency == ^currency and
+        currency_conversion_status in [:complete, :not_required]
     )
   end
 
-  defp resolved_line_currency do
+  defp resolved_line_currency(currency) do
     expr(
-      not is_nil(functional_currency) and
+      not is_nil(functional_currency) and functional_currency == ^currency and
         (is_nil(debit_amount) or not is_nil(functional_debit_amount)) and
         (is_nil(credit_amount) or not is_nil(functional_credit_amount))
     )
@@ -294,8 +304,8 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
     selected_ids = cleared_entry_ids(reconciliation)
     selected = Query.filter(JournalEntryLine, journal_entry_id in ^selected_ids)
-    resolved_line = resolved_line_currency()
-    resolved_entry = resolved_entry_currency()
+    resolved_line = resolved_line_currency(reconciliation.statement_currency)
+    resolved_entry = resolved_entry_currency(reconciliation.statement_currency)
 
     unresolved =
       Query.filter(
@@ -330,9 +340,13 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
       reconciliation
       |> statement_query()
       |> Query.select([:entry_date, :memo])
-      |> Query.calculate(:currency_resolved?, :boolean, resolved_entry_currency())
+      |> Query.calculate(
+        :currency_resolved?,
+        :boolean,
+        resolved_entry_currency(reconciliation.statement_currency)
+      )
       |> Query.sort([:entry_date, :inserted_at, :id])
-      |> Query.load(lines: account_lines(reconciliation.gl_account_id))
+      |> Query.load(lines: account_lines(reconciliation))
 
     with {:ok, entries} <- read_entries(reconciliation, actor, query) do
       unresolved_count =
@@ -357,11 +371,11 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     end
   end
 
-  defp account_lines(account_id) do
+  defp account_lines(%{gl_account_id: account_id, statement_currency: currency}) do
     JournalEntryLine
     |> Query.filter(account_id == ^account_id)
     |> Query.select([:memo, :functional_debit_amount, :functional_credit_amount])
-    |> Query.calculate(:currency_resolved?, :boolean, resolved_line_currency())
+    |> Query.calculate(:currency_resolved?, :boolean, resolved_line_currency(currency))
     |> Query.sort([:line_number, :id])
   end
 

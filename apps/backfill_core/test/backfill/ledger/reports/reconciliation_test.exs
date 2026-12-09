@@ -4,6 +4,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   use Backfill.DataCase, async: true
 
   alias Backfill.Actor
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.JournalEntryReversal
@@ -449,6 +450,54 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert error.end_date == statement.statement_end_date
   end
 
+  test "the USD report totals the functional amount of a converted EUR deposit", ctx do
+    statement = reconciliation!(ctx.tenant, ctx.cash, 10, 22)
+    entry = converted_deposit!(ctx, ~D[2025-01-05], "USD", "USD")
+
+    selected = Banking.add_reconciled_transaction!(statement, entry.id, tenant: ctx.tenant.id)
+    assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, selected.id)
+    assert report.statement_currency == "USD"
+    assert Decimal.equal?(report.cleared_total, 12)
+    assert Decimal.equal?(report.statement_balance, 22)
+    assert Decimal.equal?(report.difference, 0)
+
+    assert {:ok, progress} = Reconciliation.progress(selected, ctx.cash, ctx.actor)
+    assert Decimal.equal?(progress.cleared_balance, 22)
+  end
+
+  for {header_currency, line_currency} <- [{"EUR", "USD"}, {"USD", "EUR"}] do
+    test "a USD statement refuses totals for a #{header_currency} journal with a #{line_currency} account line",
+         ctx do
+      statement = reconciliation!(ctx.tenant, ctx.cash, 10, 22)
+
+      # Posted after the statement opens, so this earlier deposit is also shown on the carried page.
+      entry =
+        converted_deposit!(ctx, ~D[2024-12-31], unquote(header_currency), unquote(line_currency))
+
+      selected = Banking.add_reconciled_transaction!(statement, entry.id, tenant: ctx.tenant.id)
+
+      assert {:error, :unresolved_currency} =
+               ReconciliationReport.read(ctx.tenant.id, ctx.actor, selected.id)
+
+      assert {:error, :unresolved_currency} =
+               Reconciliation.progress(selected, ctx.cash, ctx.actor)
+
+      assert {:error, :unresolved_currency} =
+               Reconciliation.carried_entries(selected, ctx.cash, ctx.actor, 1, 10)
+    end
+  end
+
+  test "GL balances require the statement and functional currency to agree even without entries",
+       ctx do
+    statement = %{reconciliation!(ctx) | functional_currency: "EUR"}
+
+    assert {:error, :unresolved_currency} =
+             Reconciliation.generate(ctx.tenant.id, ctx.actor, statement)
+
+    assert {:error, :unresolved_currency} =
+             Reconciliation.progress(statement, ctx.cash, ctx.actor)
+  end
+
   test "only the selected account's eligible lines affect the currency guard", ctx do
     selected_lines = [
       %{account_id: ctx.cash.id, debit_amount: 10},
@@ -553,6 +602,37 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     reversal = reversal_entry!(ctx, entry, date, :posted)
     Ledger.mark_reversed_journal_entry!(entry, opts)
     reversal
+  end
+
+  defp converted_deposit!(ctx, date, header_currency, cash_currency) do
+    entry!(
+      ctx,
+      date,
+      [
+        %{
+          account_id: ctx.cash.id,
+          debit_amount: 10,
+          transaction_currency: "EUR",
+          transaction_debit_amount: 10,
+          functional_currency: cash_currency,
+          functional_debit_amount: 12
+        },
+        %{
+          account_id: ctx.offset_account.id,
+          credit_amount: 10,
+          transaction_currency: "EUR",
+          transaction_credit_amount: 10,
+          functional_currency: header_currency,
+          functional_credit_amount: 12
+        }
+      ],
+      %{
+        primary_transaction_currency: "EUR",
+        functional_currency: header_currency,
+        currency_schema_version: 1,
+        currency_conversion_status: :complete
+      }
+    )
   end
 
   defp reversal_entry!(ctx, entry, date, status) do

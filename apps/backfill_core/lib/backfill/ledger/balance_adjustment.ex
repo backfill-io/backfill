@@ -12,6 +12,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
@@ -96,9 +97,8 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   Creates a journal entry that adjusts the given account's balance by `adjustment`
   against the Opening Balance Equity account.
 
-  For asset accounts, a positive adjustment debits the account. For liability
-  accounts, a positive adjustment credits the account. All other types follow
-  asset conventions (debit for positive).
+  A positive adjustment debits assets and expenses and credits liabilities,
+  equity, and revenue. A negative adjustment reverses those entries.
 
   ## Options
 
@@ -153,8 +153,11 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   end
 
   @doc "Whether the adjustment debits the account being reconciled."
-  def debit_adjustment?("liability", amount), do: not Decimal.gt?(amount, 0)
-  def debit_adjustment?(_type, amount), do: Decimal.gt?(amount, 0)
+  def debit_adjustment?(account_type, amount) do
+    if AccountBalance.debit_normal?(account_type),
+      do: Decimal.gt?(amount, 0),
+      else: not Decimal.gt?(amount, 0)
+  end
 
   @doc """
   Finds or creates the Opening Balance Equity account for the given tenant.

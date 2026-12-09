@@ -567,9 +567,12 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     transactions
   end
 
+  @doc "Whether debits increase this account type's normal balance."
+  def debit_normal?(account_type), do: account_type in ["asset", "expense"]
+
   @doc "Returns the signed change to an account's normal balance."
   def calculate_balance(account_type, debit_total, credit_total) do
-    if account_type in ["asset", "expense"] do
+    if debit_normal?(account_type) do
       Decimal.sub(debit_total || 0, credit_total || 0)
     else
       Decimal.sub(credit_total || 0, debit_total || 0)

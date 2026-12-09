@@ -7,6 +7,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.JournalEntryReversal
+  alias Backfill.Ledger.ReconciliationOpening
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.TenantsFixtures
@@ -140,6 +141,75 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
              Reconciliation.eligible_ids_on_page(statement, Enum.map(page, & &1.id), ctx.actor)
 
     assert ids == MapSet.new([january_reversal.id, january_charge.id])
+  end
+
+  test "a later draft reversal preserves a January outstanding entry when February opens", ctx do
+    opts = [tenant: ctx.tenant.id]
+
+    original =
+      entry!(ctx, ~D[2025-01-31], [
+        %{account_id: ctx.cash.id, debit_amount: 25},
+        %{account_id: ctx.offset_account.id, credit_amount: 25}
+      ])
+
+    january =
+      reconciliation!(ctx.tenant, ctx.cash, 0, 0) |> Banking.complete_bank_reconciliation!(opts)
+
+    assert {:ok, january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+    assert Enum.map(january_report.outstanding, & &1.entry_id) == [original.id]
+
+    draft = reversal_entry!(ctx, original, ~D[2025-02-01], :draft)
+    pending = Ledger.mark_pending_reversal_journal_entry!(original, opts)
+    assert {:ok, ^january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+
+    assert {:ok, attrs} =
+             ReconciliationOpening.snapshot(
+               ctx.tenant,
+               ctx.cash,
+               ctx.actor,
+               ~D[2025-02-01],
+               ~D[2025-02-28],
+               Decimal.new(0)
+             )
+
+    february = Banking.create_gl_reconciliation!(attrs, opts)
+    assert february.carried_forward_entry_ids == [original.id]
+    assert {:ok, %{total_count: 1}} = Reconciliation.progress(february, ctx.cash, ctx.actor)
+
+    Ledger.post_journal_entry!(draft, opts)
+    Ledger.mark_reversed_journal_entry!(pending, opts)
+    assert {:ok, ^january_report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+
+    selected =
+      february
+      |> Banking.add_reconciled_transaction!(original.id, opts)
+      |> Banking.add_reconciled_transaction!(draft.id, opts)
+
+    assert {:ok, progress} = Reconciliation.progress(selected, ctx.cash, ctx.actor)
+    assert progress.cleared_count == 2
+    assert Decimal.equal?(progress.cleared_balance, 0)
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, selected)
+    assert Enum.map(report.cleared, & &1.entry_id) == [original.id, draft.id]
+    assert Decimal.equal?(report.difference, 0)
+  end
+
+  test "a same-period draft reversal cancels its original only when posted", ctx do
+    original =
+      entry!(ctx, ~D[2025-01-03], [
+        %{account_id: ctx.cash.id, debit_amount: 12},
+        %{account_id: ctx.offset_account.id, credit_amount: 12}
+      ])
+
+    draft = reversal_entry!(ctx, original, ~D[2025-01-20], :draft)
+    pending = Ledger.mark_pending_reversal_journal_entry!(original, tenant: ctx.tenant.id)
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    assert Enum.map(report.outstanding, & &1.entry_id) == [original.id]
+
+    Ledger.post_journal_entry!(draft, tenant: ctx.tenant.id)
+    Ledger.mark_reversed_journal_entry!(pending, tenant: ctx.tenant.id)
+
+    assert {:ok, %{outstanding: []}} =
+             Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
   end
 
   test "a credit card payment reduces the balance and its completion adjustment clears once",
@@ -418,17 +488,20 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   defp reverse!(ctx, entry, date) do
     opts = [tenant: ctx.tenant.id]
 
-    reversal =
-      entry
-      |> Ash.load!(:lines, opts)
-      |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
-        entry_date: date,
-        steer_to_open_period?: false
-      )
-      |> Ledger.create_journal_entry!(opts)
-
+    reversal = reversal_entry!(ctx, entry, date, :posted)
     Ledger.mark_reversed_journal_entry!(entry, opts)
     reversal
+  end
+
+  defp reversal_entry!(ctx, entry, date, status) do
+    entry
+    |> Ash.load!(:lines, tenant: ctx.tenant.id)
+    |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
+      entry_date: date,
+      status: status,
+      steer_to_open_period?: false
+    )
+    |> Ledger.create_journal_entry!(tenant: ctx.tenant.id)
   end
 
   defp reconciliation!(tenant, account, opening, ending) do

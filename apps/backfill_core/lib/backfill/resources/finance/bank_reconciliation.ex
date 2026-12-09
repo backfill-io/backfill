@@ -85,6 +85,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
     # Transaction tracking - list of reconciled transaction IDs
     attribute(:reconciled_transaction_ids, {:array, :uuid}, default: [])
+    attribute(:carried_forward_entry_ids, {:array, :uuid}, allow_nil?: false, default: [])
     attribute(:transaction_count, :integer, default: 0)
 
     # Audit
@@ -267,6 +268,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       accept([
         :tenant_id,
         :gl_account_id,
+        :carried_forward_entry_ids,
         :statement_start_date,
         :statement_end_date,
         :statement_ending_balance,

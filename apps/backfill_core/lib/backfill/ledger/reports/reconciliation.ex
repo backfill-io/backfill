@@ -61,14 +61,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
       |> Query.filter(id in ^entry_ids)
       |> Query.select([:id])
 
-    with :ok <- validate_statement(statement.tenant_id, actor, statement),
-         {:ok, entries} <-
-           Ledger.list_journal_entries(
-             tenant: statement.tenant_id,
-             actor: actor,
-             authorize?: true,
-             query: query
-           ) do
+    with {:ok, entries} <- read_entries(statement, actor, query) do
       {:ok, MapSet.new(entries, & &1.id)}
     end
   end
@@ -91,20 +84,120 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   end
 
   defp eligible_entry(reconciliation) do
-    start_date = reconciliation.statement_start_date
-    end_date = reconciliation.statement_end_date
-    posted_reversal = expr(status in [:posted, :pending_reversal, :reversed])
+    period = period_entry(reconciliation.statement_start_date, reconciliation.statement_end_date)
+    carried = carried_entry(reconciliation)
+    expr(^period or ^carried)
+  end
 
-    # A later-dated reversal must not erase the original from an earlier statement.
+  defp carried_entry(statement) do
+    expr(
+      id in ^statement.carried_forward_entry_ids and entry_date < ^statement.statement_start_date and
+        status in [:posted, :pending_reversal, :reversed]
+    )
+  end
+
+  defp period_entry(start_date, end_date) do
+    posted_reversal = expr(status in [:posted, :pending_reversal, :reversed])
+    posted = posted_at_period_end(end_date, posted_reversal)
+
     # If both sides fall within this statement, their amounts already cancel.
     expr(
-      entry_date >= ^start_date and entry_date <= ^end_date and
+      ^posted and entry_date >= ^start_date and entry_date <= ^end_date and
         (is_nil(reverses_entry_id) or exists(reverses_entry, entry_date < ^start_date)) and
-        not exists(reversal_entries, ^posted_reversal and entry_date <= ^end_date) and
-        (status == :posted or
-           (status == :reversed and
-              exists(reversal_entries, ^posted_reversal and entry_date > ^end_date)))
+        not exists(reversal_entries, ^posted_reversal and entry_date <= ^end_date)
     )
+  end
+
+  defp posted_at_period_end(end_date, posted_reversal) do
+    # A later-dated reversal must not erase the original from an earlier statement.
+    expr(
+      status == :posted or
+        (status in [:reversed, :pending_reversal] and
+           exists(reversal_entries, ^posted_reversal and entry_date > ^end_date)) or
+        (status == :pending_reversal and exists(reversal_entries, status == :draft))
+    )
+  end
+
+  @doc "Returns the prior statement's outstanding entries and activity in any intervening gap."
+  def outstanding_entry_ids_for_next(previous, next_start, actor) do
+    prior = eligible_entry(previous)
+    gap = period_entry(Date.add(previous.statement_end_date, 1), Date.add(next_start, -1))
+    cleared_ids = cleared_entry_ids(previous)
+    account_id = previous.gl_account_id
+
+    query =
+      JournalEntry
+      |> Query.filter(
+        (^prior or ^gap) and id not in ^cleared_ids and exists(lines, account_id == ^account_id)
+      )
+      |> Query.select(:id)
+      |> Query.sort(:id)
+
+    with {:ok, entries} <- read_entries(previous, actor, query) do
+      {:ok, Enum.map(entries, & &1.id)}
+    end
+  end
+
+  @doc "Pages earlier outstanding journal entries, summing this account's lines once per entry."
+  def carried_entries(
+        statement,
+        %{id: id, tenant_id: tenant_id, type: type},
+        actor,
+        page,
+        per_page
+      )
+      when id == statement.gl_account_id and tenant_id == statement.tenant_id and
+             page > 0 and per_page > 0 do
+    account_lines = Query.filter(JournalEntryLine, account_id == ^id)
+    resolved_line = resolved_line_currency()
+    resolved_entry = resolved_entry_currency()
+
+    carried = carried_entry(statement)
+
+    query =
+      JournalEntry
+      |> Query.filter(^carried and exists(lines, account_id == ^id))
+      |> Query.select([:entry_date, :memo])
+      |> Query.sort([:entry_date, :id])
+      |> Query.limit(per_page + 1)
+      |> Query.offset((page - 1) * per_page)
+      |> Query.aggregate(:debits, :sum, :lines,
+        field: :functional_debit_amount,
+        query: account_lines
+      )
+      |> Query.aggregate(:credits, :sum, :lines,
+        field: :functional_credit_amount,
+        query: account_lines
+      )
+      |> Query.aggregate(:line_memo, :first, :lines,
+        field: :memo,
+        query: Query.sort(account_lines, [:line_number, :id])
+      )
+      |> Query.calculate(
+        :currency_resolved?,
+        :boolean,
+        expr(^resolved_entry and not exists(lines, account_id == ^id and not (^resolved_line)))
+      )
+
+    with {:ok, entries} <- read_entries(statement, actor, query) do
+      {entries, rest} = Enum.split(entries, per_page)
+      ensure_resolved!(statement, Enum.count(entries, &unresolved_currency?/1))
+      {:ok, %{entries: Enum.map(entries, &carried_row(&1, type)), more?: rest != []}}
+    end
+  rescue
+    UnresolvedCurrencyError -> {:error, :unresolved_currency}
+  end
+
+  defp carried_row(entry, type) do
+    %{debits: debits, credits: credits, line_memo: memo} = entry.aggregates
+
+    %{
+      entry_id: entry.id,
+      entry_date: entry.entry_date,
+      entry_memo: entry.memo,
+      line_memo: memo,
+      amount: AccountBalance.calculate_balance(type, debits, credits)
+    }
   end
 
   defp resolved_entry_currency do
@@ -170,13 +263,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
       |> Query.sort([:entry_date, :inserted_at, :id])
       |> Query.load(lines: account_lines(reconciliation.gl_account_id))
 
-    with {:ok, entries} <-
-           Ledger.list_journal_entries(
-             tenant: reconciliation.tenant_id,
-             actor: actor,
-             authorize?: true,
-             query: query
-           ) do
+    with {:ok, entries} <- read_entries(reconciliation, actor, query) do
       unresolved_count =
         Enum.count(entries, fn entry ->
           unresolved_currency?(entry) or Enum.any?(entry.lines, &unresolved_currency?/1)
@@ -185,6 +272,17 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
       ensure_resolved!(reconciliation, unresolved_count)
 
       {:ok, entries}
+    end
+  end
+
+  defp read_entries(statement, actor, query) do
+    with :ok <- validate_statement(statement.tenant_id, actor, statement) do
+      Ledger.list_journal_entries(
+        tenant: statement.tenant_id,
+        actor: actor,
+        authorize?: true,
+        query: query
+      )
     end
   end
 

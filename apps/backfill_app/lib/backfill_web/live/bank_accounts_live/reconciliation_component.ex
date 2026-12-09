@@ -247,24 +247,26 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     do: {:noreply, socket}
 
   defp complete_reconciliation(socket) do
-    %{reconciliation: statement, actor: actor, tenant: tenant} = socket.assigns
+    %{reconciliation: statement, account: account, actor: actor} = socket.assigns
 
-    if CurrencyReconciliation.balanced?(statement) do
-      case Banking.complete_bank_reconciliation(statement, %{},
-             tenant: tenant.id,
-             actor: actor,
-             authorize?: true
-           ) do
-        {:ok, _} ->
-          send(self(), {:reconciliation_completed})
-          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
-          {:noreply, assign(socket, reconciling: false, reconciliation: nil)}
+    case CurrencyReconciliation.complete_statement(statement, account.id, actor) do
+      {:ok, {:completed, _statement}} ->
+        send(self(), {:reconciliation_completed})
+        send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+        {:noreply, assign(socket, reconciling: false, reconciliation: nil)}
 
-        {:error, reason} ->
-          fail(socket, "Failed to complete reconciliation: #{inspect(reason)}")
-      end
-    else
-      fail(socket, "The statement must be balanced before completion.")
+      {:ok, {:review, updated}} ->
+        send(self(), {:reconciliation_toggled, updated})
+
+        send(
+          self(),
+          {:put_flash, :info, "Review the refreshed balance and selections before completing."}
+        )
+
+        {:noreply, assign(socket, :reconciliation, updated)}
+
+      {:error, error} ->
+        fail(socket, "Failed to complete reconciliation: #{Exception.message(error)}")
     end
   end
 
@@ -461,10 +463,9 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
               type="button"
               phx-click="complete_reconciliation"
               phx-target={@myself}
-              disabled={not @is_balanced}
               class="btn btn-sm btn-primary"
             >
-              <.icon name="hero-check" class="size-4 mr-1" /> Complete Reconciliation
+              <.icon name="hero-check" class="size-4 mr-1" /> {if @is_balanced, do: "Complete Reconciliation", else: "Refresh Book Balance"}
             </button>
           </div>
         </div>

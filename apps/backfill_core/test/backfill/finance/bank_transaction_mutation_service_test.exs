@@ -10,6 +10,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
 
   alias Backfill.AccountsFixtures
   alias Backfill.Actor
+  alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Documents.Versioning
   alias Backfill.Domains.Banking
   alias Backfill.Domains.{Finance, Ledger}
@@ -2103,6 +2104,61 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
              )
 
     assert [] == Banking.get_bank_reconciliation!(june.id, opts).reconciled_transaction_ids
+  end
+
+  test "feed completion refreshes changed books and retains the selected transactions", ctx do
+    prior = legacy_posted_bank_transaction!(ctx, amount: "-10")
+    pending = bank_transaction!(ctx, amount: "-25")
+
+    assert {:ok, statement} =
+             CurrencyReconciliation.start_statement(
+               ctx.bank_account.id,
+               ctx.tenant,
+               ~D[2026-07-01],
+               ~D[2026-07-31],
+               Decimal.new(-10),
+               ctx.actor
+             )
+
+    assert {:ok, _} =
+             SuccessorService.reconcile(
+               prior,
+               ctx.tenant,
+               command(ctx, "select-prior", reconciliation: statement)
+             )
+
+    complete = fn draft ->
+      CurrencyReconciliation.complete_statement(draft, ctx.bank_account.id, ctx.actor)
+    end
+
+    assert {:ok, {:review, reviewed}} = complete.(statement)
+    assert reviewed.status == "in_progress"
+    assert reviewed.reconciled_transaction_ids == [prior.id]
+
+    assert {:ok, posted} =
+             Service.categorize_and_post(
+               pending,
+               expense_categorization(ctx),
+               ctx.tenant,
+               command(ctx, "later-post")
+             )
+
+    assert {:ok, {:review, changed}} = complete.(reviewed)
+    assert changed.status == "in_progress"
+    assert Decimal.equal?(changed.ending_book_balance, -35)
+    assert Decimal.equal?(changed.difference, 25)
+    assert changed.reconciled_transaction_ids == [prior.id]
+
+    assert {:ok, _} =
+             Service.unpost(posted.bank_transaction, ctx.tenant, command(ctx, "correct-post"))
+
+    assert {:ok, {:review, corrected}} = complete.(changed)
+    assert Decimal.equal?(corrected.difference, 0)
+    assert {:ok, {:completed, final}} = complete.(corrected)
+    assert final.status == "completed"
+    assert Decimal.equal?(final.functional_ending_book_balance, -10)
+    assert final.reconciled_transaction_ids == [prior.id]
+    assert {:error, _} = complete.(corrected)
   end
 
   defp feed_statement!(ctx, start_date, end_date) do

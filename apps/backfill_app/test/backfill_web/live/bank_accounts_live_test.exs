@@ -9,6 +9,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
+  alias Backfill.Domains.Platform
   alias Backfill.Inbound.Finance.{ExpenseWorkflow, InvoiceWorkflow, VendorBillWorkflow}
   alias Backfill.Matching.BillMatcher
   alias Backfill.Platform.ConnectionDefaults
@@ -1400,6 +1401,14 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       refute has_element?(view, check.(first.id) <> "[checked]")
       assert has_element?(view, check.(last.id) <> "[checked]")
 
+      transaction.("4", ~U[2026-01-30 00:00:00Z], "posted")
+      view |> element("button", "Complete Reconciliation") |> render_click()
+      assert has_element?(view, "button", "Refresh Book Balance")
+      assert has_element?(view, check.(last.id) <> "[checked]")
+
+      transaction.("-4", ~U[2026-01-30 12:00:00Z], "posted")
+      view |> element("button", "Refresh Book Balance") |> render_click()
+      assert has_element?(view, "button", "Complete Reconciliation")
       view |> element("button[phx-click=complete_reconciliation]") |> render_click()
       [saved] = Banking.list_bank_reconciliations!(tenant: tenant.id)
       assert saved.status == "completed"
@@ -1413,6 +1422,33 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert report.balanced?
       assert Enum.map(report.cleared_transactions, & &1.entry_id) == [last.id]
       assert Decimal.equal?(report.cleared_total, -5)
+    end
+
+    test "Begin uses the functional currency in effect when the open form is submitted", ctx do
+      conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+      {:ok, view, _} = live_account(conn, ctx.bank_account)
+      view |> element("[phx-click=start_reconciliation]") |> render_click()
+
+      actor = Backfill.Actor.new(ctx.user, ctx.tenant, ctx.tenant_user)
+
+      assert {:ok, _} =
+               Platform.update_tenant_functional_currency(
+                 ctx.tenant,
+                 %{functional_currency: "EUR"},
+                 actor: actor,
+                 tenant: ctx.tenant.id
+               )
+
+      view
+      |> form("#reconcile-form", %{
+        "statement_start_date" => "2026-01-01",
+        "statement_end_date" => "2026-01-31",
+        "statement_ending_balance" => "100"
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#flash-error", "A current FX rate is required")
+      assert Banking.list_bank_reconciliations!(actor: actor, tenant: ctx.tenant.id) == []
     end
 
     test "starts reconciliation", %{conn: conn, bank_account: bank_account} do

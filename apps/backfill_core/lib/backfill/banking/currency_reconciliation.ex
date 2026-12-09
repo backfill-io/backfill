@@ -9,7 +9,9 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   native match can never be mistaken for a functional-currency match.
   """
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Query
+  alias Ash.Resource.Info
   alias Backfill.Domains.Banking
   alias Backfill.Finance.FxRates
   alias Backfill.Money.Currency
@@ -35,7 +37,7 @@ defmodule Backfill.Banking.CurrencyReconciliation do
              actor: actor
            ) do
       snapshot
-      |> Map.take(Ash.Resource.Info.action(BankReconciliation, :create).accept)
+      |> Map.take(Info.action(BankReconciliation, :create).accept)
       |> Map.merge(%{
         tenant_id: tenant.id,
         bank_account_id: account.id,
@@ -45,6 +47,104 @@ defmodule Backfill.Banking.CurrencyReconciliation do
       })
       |> Banking.create_bank_reconciliation(opts)
     end
+  end
+
+  @doc "Rechecks the reviewed feed statement and refreshes a changed draft before it can complete."
+  def complete_statement(expected, bank_account_id, actor) do
+    opts = [tenant: expected.tenant_id, actor: actor, authorize?: true]
+
+    query =
+      BankReconciliation
+      |> Query.filter(bank_account_id == ^bank_account_id and status == "in_progress")
+      |> Query.lock(:for_update)
+
+    Ash.transact(
+      BankReconciliation,
+      fn ->
+        with {:ok, statement} <-
+               Banking.get_bank_reconciliation(expected.id, Keyword.put(opts, :query, query)),
+             {:ok, account} <- Banking.get_bank_account(bank_account_id, opts),
+             {:ok, balances} <-
+               book_balances(
+                 account,
+                 statement.statement_start_date,
+                 statement.statement_end_date,
+                 opts
+               ) do
+          finish_or_refresh(statement, expected, account, balances, opts)
+        else
+          {:error, {:currency_mismatch, _}} ->
+            {:error,
+             InvalidAttribute.exception(
+               field: :statement_currency,
+               message:
+                 "The posted transactions include a different currency. Review the account before continuing."
+             )}
+
+          {:error, error} ->
+            {:error, error}
+        end
+      end,
+      tenant: expected.tenant_id
+    )
+  end
+
+  defp finish_or_refresh(statement, expected, account, balances, opts) do
+    cond do
+      account.currency != statement.statement_currency ->
+        {:error,
+         InvalidAttribute.exception(
+           field: :statement_currency,
+           message: "The bank account currency changed. Review the account before continuing."
+         )}
+
+      not same_balances?(statement, balances) ->
+        refresh_book_snapshot(statement, balances, opts)
+
+      statement.updated_at != expected.updated_at or not balanced?(statement) ->
+        {:review, statement}
+
+      true ->
+        with {:ok, completed} <- Banking.complete_bank_reconciliation(statement, %{}, opts),
+             do: {:completed, completed}
+    end
+  end
+
+  defp same_balances?(statement, balances) do
+    not is_nil(statement.beginning_balance) and not is_nil(statement.ending_book_balance) and
+      Decimal.equal?(statement.beginning_balance, balances.opening) and
+      Decimal.equal?(statement.ending_book_balance, balances.ending)
+  end
+
+  defp refresh_book_snapshot(statement, balances, opts) do
+    # Keep the reviewed exchange rate, fees and functional statement valuation.
+    recalculated =
+      amounts(
+        statement.statement_currency,
+        statement.functional_currency,
+        statement.fx_rate,
+        statement.statement_ending_balance,
+        balances.ending,
+        fee_amount: statement.fee_amount,
+        functional_fee_amount: statement.functional_fee_amount,
+        functional_statement_balance: statement.functional_statement_ending_balance,
+        statement_tolerance: statement.statement_tolerance,
+        functional_tolerance: statement.functional_tolerance
+      )
+
+    attrs =
+      recalculated
+      |> Map.take([
+        :ending_book_balance,
+        :functional_ending_book_balance,
+        :difference,
+        :functional_difference,
+        :fx_residual
+      ])
+      |> Map.put(:beginning_balance, balances.opening)
+
+    with {:ok, updated} <- Banking.update_bank_reconciliation(statement, attrs, opts),
+         do: {:review, updated}
   end
 
   defp book_balances(account, start_date, end_date, opts) do
@@ -103,9 +203,6 @@ defmodule Backfill.Banking.CurrencyReconciliation do
       ) do
     statement_currency = Currency.normalize_code!(statement_currency)
     functional_currency = Currency.normalize_code!(functional_currency)
-    fee_amount = Keyword.get(opts, :fee_amount, Decimal.new(0))
-    statement_tolerance = Keyword.get(opts, :statement_tolerance, Decimal.new(0))
-    functional_tolerance = Keyword.get(opts, :functional_tolerance, Decimal.new(0))
 
     with {:ok, quote} <-
            FxRates.rate_on(
@@ -115,65 +212,91 @@ defmodule Backfill.Banking.CurrencyReconciliation do
              rate_date,
              Keyword.take(opts, [:actor, :rate_type])
            ) do
-      functional_statement =
-        Keyword.get_lazy(opts, :functional_statement_balance, fn ->
-          convert(statement_balance, quote.rate, functional_currency)
-        end)
-
-      functional_book =
-        Keyword.get_lazy(opts, :functional_book_balance, fn ->
-          convert(book_balance, quote.rate, functional_currency)
-        end)
-
-      functional_fee =
-        Keyword.get_lazy(opts, :functional_fee_amount, fn ->
-          convert(fee_amount, quote.rate, functional_currency)
-        end)
-
-      statement_difference =
-        statement_balance
-        |> Decimal.sub(book_balance)
-        |> Decimal.sub(fee_amount)
-        |> Currency.round!(statement_currency)
-
-      functional_difference =
-        functional_statement
-        |> Decimal.sub(functional_book)
-        |> Decimal.sub(functional_fee)
-        |> Currency.round!(functional_currency)
-
-      expected_functional_difference =
-        convert(statement_difference, quote.rate, functional_currency)
-
-      fx_residual =
-        functional_difference
-        |> Decimal.sub(expected_functional_difference)
-        |> Currency.round!(functional_currency)
+      values =
+        amounts(
+          statement_currency,
+          functional_currency,
+          quote.rate,
+          statement_balance,
+          book_balance,
+          opts
+        )
 
       {:ok,
-       %{
-         statement_currency: statement_currency,
-         functional_currency: functional_currency,
-         fx_rate: quote.rate,
-         statement_ending_balance: statement_balance,
-         ending_book_balance: book_balance,
-         functional_statement_ending_balance: functional_statement,
-         functional_ending_book_balance: functional_book,
-         difference: statement_difference,
-         functional_difference: functional_difference,
-         fee_amount: fee_amount,
-         functional_fee_amount: functional_fee,
-         fx_residual: fx_residual,
-         statement_tolerance: statement_tolerance,
-         functional_tolerance: functional_tolerance,
-         native_balanced?: within?(statement_difference, statement_tolerance),
-         functional_balanced?: within?(functional_difference, functional_tolerance),
-         fx_balanced?: within?(fx_residual, functional_tolerance),
+       Map.merge(values, %{
          rate_source: quote.source,
          rate_effective_date: quote.effective_date,
          rate_record_ids: quote.rate_record_ids
-       }}
+       })}
     end
+  end
+
+  defp amounts(
+         statement_currency,
+         functional_currency,
+         rate,
+         statement_balance,
+         book_balance,
+         opts
+       ) do
+    fee_amount = Keyword.get(opts, :fee_amount, Decimal.new(0))
+    statement_tolerance = Keyword.get(opts, :statement_tolerance, Decimal.new(0))
+    functional_tolerance = Keyword.get(opts, :functional_tolerance, Decimal.new(0))
+
+    functional_statement =
+      Keyword.get_lazy(opts, :functional_statement_balance, fn ->
+        convert(statement_balance, rate, functional_currency)
+      end)
+
+    functional_book =
+      Keyword.get_lazy(opts, :functional_book_balance, fn ->
+        convert(book_balance, rate, functional_currency)
+      end)
+
+    functional_fee =
+      Keyword.get_lazy(opts, :functional_fee_amount, fn ->
+        convert(fee_amount, rate, functional_currency)
+      end)
+
+    statement_difference =
+      statement_balance
+      |> Decimal.sub(book_balance)
+      |> Decimal.sub(fee_amount)
+      |> Currency.round!(statement_currency)
+
+    functional_difference =
+      functional_statement
+      |> Decimal.sub(functional_book)
+      |> Decimal.sub(functional_fee)
+      |> Currency.round!(functional_currency)
+
+    expected_functional_difference =
+      convert(statement_difference, rate, functional_currency)
+
+    fx_residual =
+      functional_difference
+      |> Decimal.sub(expected_functional_difference)
+      |> Currency.round!(functional_currency)
+
+    %{
+      statement_currency: statement_currency,
+      functional_currency: functional_currency,
+      fx_rate: rate,
+      statement_ending_balance: statement_balance,
+      ending_book_balance: book_balance,
+      functional_statement_ending_balance: functional_statement,
+      functional_ending_book_balance: functional_book,
+      difference: statement_difference,
+      functional_difference: functional_difference,
+      fee_amount: fee_amount,
+      functional_fee_amount: functional_fee,
+      fx_residual: fx_residual,
+      statement_tolerance: statement_tolerance,
+      functional_tolerance: functional_tolerance,
+      native_balanced?: within?(statement_difference, statement_tolerance),
+      functional_balanced?: within?(functional_difference, functional_tolerance),
+      fx_balanced?: within?(fx_residual, functional_tolerance)
+    }
   end
 
   @spec balanced?(map()) :: boolean()

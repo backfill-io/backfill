@@ -22,9 +22,9 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   """
   use BackfillWeb, :live_component
 
-  alias Backfill.Domains.Banking
-  alias Backfill.Ledger.BalanceAdjustment
-  alias Backfill.Ledger.ReconciliationOpening
+  alias Backfill.Actor
+  alias Backfill.Domains.{Banking, Platform}
+  alias Backfill.Ledger.{BalanceAdjustment, PeriodLock, ReconciliationOpening}
   alias BackfillWeb.AccountRegisterLive.Data
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
@@ -41,7 +41,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         {:ok,
          assign(socket,
            reconciling: true,
-           show_adjustment_modal: false,
+           adjustment_period: nil,
            reconcile_form: %{
              "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(end_date)),
              "statement_end_date" => Date.to_iso8601(end_date),
@@ -58,7 +58,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
            "Resumed reconciliation ending #{format_date(statement.statement_end_date)}."}
         )
 
-        {:ok, assign(socket, reconciling: false, show_adjustment_modal: false)}
+        {:ok, assign(socket, reconciling: false, adjustment_period: nil)}
 
       {:error, _reason} ->
         send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
@@ -76,13 +76,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           :account,
           :register,
           :reconciliation,
-          :progress,
-          :books_closed_through
+          :progress
         ])
       )
       |> assign_new(:reconciling, fn -> false end)
       |> assign_new(:reconcile_form, &default_reconcile_form/0)
-      |> assign_new(:show_adjustment_modal, fn -> false end)
+      |> assign_new(:adjustment_period, fn -> nil end)
 
     {:ok, socket}
   end
@@ -104,7 +103,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
       :ok ->
         send(self(), {:reconciliation_discarded})
-        {:noreply, assign(socket, reconciliation: nil, show_adjustment_modal: false)}
+        {:noreply, assign(socket, reconciliation: nil, adjustment_period: nil)}
 
       {:error, _reason} ->
         send(
@@ -215,21 +214,45 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   end
 
   @impl true
-  def handle_event("show_adjustment", _params, socket) do
-    {:noreply, assign(socket, :show_adjustment_modal, true)}
+  def handle_event(
+        "show_adjustment",
+        _params,
+        %{assigns: %{reconciliation: %{statement_end_date: date}}} = socket
+      ) do
+    opts =
+      Keyword.put(statement_opts(socket), :query,
+        select: [:books_closed_through, :closing_date_enforcement]
+      )
+
+    case Platform.get_tenant(socket.assigns.tenant.id, opts) do
+      {:ok, tenant} ->
+        period = adjustment_period(tenant, date, socket.assigns.actor)
+        {:noreply, assign(socket, :adjustment_period, period)}
+
+      {:error, _reason} ->
+        send(
+          self(),
+          {:put_flash, :error, "Could not check the closing date for this adjustment."}
+        )
+
+        {:noreply, assign(socket, :adjustment_period, nil)}
+    end
   end
+
+  def handle_event("show_adjustment", _params, socket), do: {:noreply, socket}
 
   @impl true
   def handle_event("cancel_adjustment", _params, socket) do
-    {:noreply, assign(socket, :show_adjustment_modal, false)}
+    {:noreply, assign(socket, :adjustment_period, nil)}
   end
 
   @impl true
   def handle_event(
         "confirm_adjustment",
         params,
-        %{assigns: %{progress: %{difference: difference}}} = socket
-      ) do
+        %{assigns: %{adjustment_period: period, progress: %{difference: difference}}} = socket
+      )
+      when period in [:open, :password] do
     send(
       self(),
       {:create_adjustment_and_complete,
@@ -240,7 +263,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
        }}
     )
 
-    {:noreply, assign(socket, :show_adjustment_modal, false)}
+    {:noreply, assign(socket, :adjustment_period, nil)}
   end
 
   def handle_event("confirm_adjustment", _params, socket), do: {:noreply, socket}
@@ -263,12 +286,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
       <.discard_button :if={@reconciliation && is_nil(@progress)} myself={@myself} />
 
-      <%= if @show_adjustment_modal && @reconciliation && @progress do %>
+      <%= if @adjustment_period && @reconciliation && @progress do %>
         <.adjustment_confirmation_modal
           reconciliation={@reconciliation}
           difference={@progress.difference}
           account={@account}
-          books_closed_through={@books_closed_through}
+          period={@adjustment_period}
           myself={@myself}
         />
       <% end %>
@@ -464,7 +487,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   attr(:reconciliation, :map, required: true)
   attr(:difference, :any, required: true)
   attr(:account, :map, required: true)
-  attr(:books_closed_through, :any, default: nil)
+  attr(:period, :atom, required: true, values: [:open, :password, :hard_block, :admin_required])
   attr(:myself, :any, required: true)
 
   defp adjustment_confirmation_modal(assigns) do
@@ -475,15 +498,11 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         BalanceAdjustment.debit_adjustment?(assigns.account.type, assigns.difference)
       )
       |> assign(:abs_difference, Decimal.abs(assigns.difference))
-      |> assign(
-        :adjustment_closed?,
-        closed_period?(assigns.reconciliation.statement_end_date, assigns.books_closed_through)
-      )
 
     ~H"""
     <.modal
       title="Create Reconciliation Adjustment"
-      subtitle="An adjusting journal entry will be created to balance the reconciliation."
+      subtitle="Review the journal entry for this statement."
       on_close="cancel_adjustment"
       id="adjustment-confirmation-modal"
       phx_target={@myself}
@@ -529,24 +548,26 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
             Date: <span class="text-base-content">{Calendar.strftime(@reconciliation.statement_end_date, "%b %d, %Y")}</span>
           </p>
         </div>
-        <%= if @adjustment_closed? do %>
+        <%= if @period != :open do %>
           <div class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
             <div class="flex items-center gap-2 font-medium">
               <.icon name="hero-lock-closed" class="size-4" /> Closed period
             </div>
-            <%= if (@tenant.closing_date_enforcement || :password) == :password do %>
-              <label class="mt-3 block text-sm font-medium text-base-content/70">
+            <%= if @period == :password do %>
+              <label for="reconciliation-closing-password" class="mt-3 block text-sm font-medium text-base-content/70">
                 Closing-Date Password
               </label>
               <input
+                id="reconciliation-closing-password"
                 type="password"
                 name="period_unlock_password"
+                required
                 autocomplete="off"
                 class="mt-1 w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 text-base-content focus:ring-2 focus:ring-primary"
               />
-            <% else %>
-              <p class="mt-2 text-warning">Hard block mode rejects locked-period adjustments.</p>
             <% end %>
+            <p :if={@period == :hard_block} class="mt-2 text-warning">Hard block mode rejects locked-period adjustments.</p>
+            <p :if={@period == :admin_required} class="mt-2 text-warning">Only an administrator can post this adjustment in a closed period.</p>
           </div>
         <% end %>
       </form>
@@ -563,6 +584,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         <button
           type="submit"
           form="reconciliation-adjustment-form"
+          disabled={@period in [:hard_block, :admin_required]}
           class="btn btn-primary"
         >
           <.icon name="hero-check" class="size-4 mr-1" /> Adjust & Complete
@@ -598,8 +620,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   defp parse_decimal(_), do: :error
 
-  defp closed_period?(%Date{} = entry_date, %Date{} = closed_through),
-    do: Date.compare(entry_date, closed_through) != :gt
-
-  defp closed_period?(_entry_date, _closed_through), do: false
+  defp adjustment_period(tenant, date, actor) do
+    cond do
+      not PeriodLock.locked?(tenant, date) -> :open
+      tenant.closing_date_enforcement == :hard_block -> :hard_block
+      Actor.admin?(actor) -> :password
+      true -> :admin_required
+    end
+  end
 end

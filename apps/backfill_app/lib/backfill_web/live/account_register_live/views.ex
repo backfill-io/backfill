@@ -354,7 +354,6 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           register={@register}
           reconciliation={@reconciliation}
           progress={@reconciliation_progress}
-          books_closed_through={@books_closed_through}
         />
       <% end %>
 

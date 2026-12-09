@@ -6,9 +6,11 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
   import BackfillWeb.ReconciliationFixtures
   import Phoenix.LiveViewTest
 
+  alias Backfill.AccountsFixtures
   alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.Explorer
+  alias Backfill.Tenants
 
   setup [:register_and_log_in_user]
 
@@ -60,6 +62,101 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
 
     assert Decimal.equal?(report.cleared_total, 0)
     assert Decimal.equal?(report.difference, 10)
+  end
+
+  test "a password-protected adjustment previews both lines and posts only with the closing password",
+       ctx do
+    password = "january-close"
+    tenant = close_january!(ctx, :password)
+    {:ok, _tenant} = Tenants.set_closing_date_password(tenant, password, ctx.opts)
+    view = open_register(ctx)
+    preview_january_adjustment(view)
+
+    assert has_element?(view, "#reconciliation-adjustment-form", "Debit: #{ctx.cash.name}")
+    assert has_element?(view, "#reconciliation-adjustment-form", "Credit: Opening Balance Equity")
+    assert has_element?(view, "#reconciliation-adjustment-form", "$10.00")
+
+    assert has_element?(
+             view,
+             "#reconciliation-adjustment-form input[type=password][name=period_unlock_password]"
+           )
+
+    view
+    |> form("#reconciliation-adjustment-form", %{period_unlock_password: "incorrect"})
+    |> render_submit()
+
+    assert has_element?(view, "#flash-error", "Invalid closing-date password")
+    assert [%{status: "in_progress", adjustment_je_id: nil}] = statements(ctx)
+    assert [] = Ledger.list_journal_entries!(ctx.opts)
+
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+
+    view
+    |> form("#reconciliation-adjustment-form", %{period_unlock_password: password})
+    |> render_submit()
+
+    assert has_element?(view, "#flash-success", "Reconciliation completed with adjustment entry")
+    assert [%{status: "completed", adjustment_je_id: id}] = statements(ctx)
+
+    assert [%{id: ^id, status: :posted, entry_date: ~D[2026-01-31]}] =
+             Ledger.list_journal_entries!(ctx.opts)
+
+    assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 10)
+  end
+
+  test "a hard block takes effect even if the password prompt is already open", ctx do
+    tenant = close_january!(ctx, :password)
+    {:ok, _tenant} = Tenants.set_closing_date_password(tenant, "january-close", ctx.opts)
+    view = open_register(ctx)
+    preview_january_adjustment(view)
+    close_january!(ctx, :hard_block)
+
+    view
+    |> form("#reconciliation-adjustment-form", %{period_unlock_password: "january-close"})
+    |> render_submit()
+
+    assert has_element?(view, "#flash-error", "Overrides are not allowed")
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+    assert has_element?(view, "#reconciliation-adjustment-form", "Hard block")
+    assert has_element?(view, "#reconciliation-adjustment-form", "$10.00")
+
+    refute has_element?(
+             view,
+             "#reconciliation-adjustment-form input[name=period_unlock_password]"
+           )
+
+    refute has_element?(view, "button[form=reconciliation-adjustment-form]:not([disabled])")
+
+    assert [%{status: "in_progress", adjustment_je_id: nil}] = statements(ctx)
+    assert [] = Ledger.list_journal_entries!(ctx.opts)
+    assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 0)
+  end
+
+  test "a member can review a password-protected adjustment but cannot override it", ctx do
+    password = "january-close"
+    tenant = close_january!(ctx, :password)
+    {:ok, tenant} = Tenants.set_closing_date_password(tenant, password, ctx.opts)
+    {user, membership} = AccountsFixtures.add_user_to_tenant(tenant, role: :member)
+    conn = log_in_user(build_conn(), user, tenant, membership)
+
+    view = open_register(%{ctx | conn: conn})
+    preview_january_adjustment(view)
+    assert has_element?(view, "#reconciliation-adjustment-form", "Only an administrator")
+
+    refute has_element?(
+             view,
+             "#reconciliation-adjustment-form input[name=period_unlock_password]"
+           )
+
+    refute has_element?(view, "button[form=reconciliation-adjustment-form]:not([disabled])")
+
+    view
+    |> form("#reconciliation-adjustment-form")
+    |> render_submit(%{period_unlock_password: password})
+
+    assert has_element?(view, "button[phx-click='show_adjustment']")
+    assert [%{status: "in_progress", adjustment_je_id: nil}] = statements(ctx)
+    assert [] = Ledger.list_journal_entries!(ctx.opts)
   end
 
   test "February waits for January and uses January's completed ending balance", ctx do
@@ -118,6 +215,23 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
            )
 
     assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  defp close_january!(ctx, mode) do
+    {:ok, tenant} =
+      Tenants.set_closing_date(
+        ctx.tenant,
+        %{books_closed_through: ~D[2026-01-31], closing_date_enforcement: mode},
+        ctx.opts
+      )
+
+    tenant
+  end
+
+  defp preview_january_adjustment(view) do
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], "10")
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
   end
 
   defp open_register(ctx) do

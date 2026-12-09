@@ -103,7 +103,6 @@ defmodule BackfillWeb.BankAccountsLive do
      |> assign(:vendors, [])
      # Reconciliation state (managed by ReconciliationComponent, but parent needs for data table)
      |> assign(:reconciliation, nil)
-     |> assign(:reconciled_in_session, MapSet.new())
      # Bulk categorize dropdown state
      |> assign(:bulk_account_dropdown_open, false)
      |> assign(:bulk_account_search, "")
@@ -607,7 +606,6 @@ defmodule BackfillWeb.BankAccountsLive do
     {:noreply,
      socket
      |> assign(:reconciliation, reconciliation)
-     |> assign(:reconciled_in_session, MapSet.new())
      |> assign(:date_from, date_from)
      |> assign(:date_to, date_to)
      |> assign(:status_filter, :all)
@@ -615,8 +613,9 @@ defmodule BackfillWeb.BankAccountsLive do
   end
 
   @impl true
-  def handle_info({:reconciliation_toggled}, socket) do
-    {:noreply, Data.load_filtered_transactions(socket)}
+  def handle_info({:reconciliation_toggled, reconciliation}, socket) do
+    {:noreply,
+     socket |> assign(:reconciliation, reconciliation) |> Data.load_filtered_transactions()}
   end
 
   @impl true
@@ -624,7 +623,6 @@ defmodule BackfillWeb.BankAccountsLive do
     {:noreply,
      socket
      |> assign(:reconciliation, nil)
-     |> assign(:reconciled_in_session, MapSet.new())
      |> Data.load_filtered_transactions()}
   end
 
@@ -632,8 +630,7 @@ defmodule BackfillWeb.BankAccountsLive do
   def handle_info({:reconciliation_cancelled}, socket) do
     {:noreply,
      socket
-     |> assign(:reconciliation, nil)
-     |> assign(:reconciled_in_session, MapSet.new())}
+     |> assign(:reconciliation, nil)}
   end
 
   @impl true
@@ -815,6 +812,8 @@ defmodule BackfillWeb.BankAccountsLive do
         <.live_component
           module={ReconciliationComponent}
           id="reconciliation"
+          user_token={@user_token}
+          impersonation_token={@impersonation_token}
           tenant={@tenant}
           actor={@actor}
           account={@selected_account}

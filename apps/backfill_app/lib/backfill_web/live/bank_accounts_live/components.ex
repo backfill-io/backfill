@@ -11,6 +11,8 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   - Categorization panels (inline and bulk)
   """
   use Phoenix.Component
+
+  alias Phoenix.LiveView.JS
   use Phoenix.VerifiedRoutes, endpoint: BackfillWeb.Endpoint, router: BackfillWeb.Router
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
@@ -268,7 +270,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   attr(:selected_ids, :any, default: MapSet.new())
   attr(:show_detail, :boolean, default: false)
   attr(:reconciliation, :map, default: nil)
-  attr(:reconciled_in_session, :any, default: MapSet.new())
   attr(:customers, :list, default: [])
   attr(:vendors, :list, default: [])
   attr(:expense_accounts, :list, default: [])
@@ -303,12 +304,13 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       id="transactions-table"
       records={@transactions}
       columns={@columns}
-      selected_ids={@selected_ids}
+      selected_ids={if @reconciliation, do: MapSet.new(@reconciliation.reconciled_transaction_ids), else: @selected_ids}
       selected_id={@selected_id}
       show_detail={@show_detail}
       sort_field={@sort_field}
       sort_dir={@sort_dir}
-      toggle_select_event={if @reconciliation, do: "toggle_reconciled", else: "toggle_select"}
+      toggle_select_event={if @reconciliation, do: JS.push("toggle_reconciled", target: "#bank-reconciliation-component"), else: "toggle_select"}
+      select_all_event={unless @reconciliation, do: "select_all"}
       empty_icon="hero-banknotes"
       empty_title="No transactions found"
       empty_subtitle="Try adjusting your filters or sync your bank account"
@@ -321,8 +323,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
           expense_accounts={@expense_accounts}
           revenue_accounts={@revenue_accounts}
           transfer_accounts={@transfer_accounts}
-          reconciliation={@reconciliation}
-          reconciled_in_session={@reconciled_in_session}
           status_filter={@status_filter}
         />
       </:row>
@@ -336,8 +336,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   attr(:expense_accounts, :list, default: [])
   attr(:revenue_accounts, :list, default: [])
   attr(:transfer_accounts, :list, default: [])
-  attr(:reconciliation, :map, default: nil)
-  attr(:reconciled_in_session, :any, default: MapSet.new())
   attr(:status_filter, :atom, default: :pending)
 
   defp transaction_row(assigns) do

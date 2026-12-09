@@ -9,41 +9,78 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   native match can never be mistaken for a functional-currency match.
   """
 
+  alias Ash.Query
   alias Backfill.Domains.Banking
   alias Backfill.Finance.FxRates
   alias Backfill.Money.Currency
+  alias Backfill.Resources.Finance.{BankReconciliation, BankTransaction}
 
-  @doc "Sums posted and reconciled amounts over the inclusive UTC statement dates."
-  def book_balance(account, start_date, end_date, tenant_id, actor) do
-    start_at = DateTime.new!(start_date, ~T[00:00:00], "Etc/UTC")
-    end_at = DateTime.new!(end_date, ~T[23:59:59.999999], "Etc/UTC")
+  require Query
 
-    with {:ok, transactions} <-
-           Banking.list_bank_transactions_for_account(account.id,
-             tenant: tenant_id,
-             actor: actor,
-             query: [
-               filter: [
-                 posted_at: [greater_than_or_equal: start_at, less_than_or_equal: end_at],
-                 status: [in: [:posted, :reconciled]]
-               ],
-               sort: [posted_at: :asc, id: :asc],
-               select: [:id, :currency, :amount]
-             ]
+  @doc "Opens a feed statement using posted book activity through the statement end."
+  def start_statement(account_id, tenant, start_date, end_date, amount, actor) do
+    opts = [tenant: tenant.id, actor: actor, authorize?: true]
+
+    with :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
+         {:ok, account} <- Banking.get_bank_account(account_id, opts),
+         {:ok, balances} <- book_balances(account, start_date, end_date, opts),
+         {:ok, snapshot} <-
+           snapshot(
+             tenant.id,
+             account.currency,
+             tenant.functional_currency,
+             end_date,
+             amount,
+             balances.ending,
+             actor: actor
            ) do
-      sum_in_currency(transactions, account.currency)
+      snapshot
+      |> Map.take(Ash.Resource.Info.action(BankReconciliation, :create).accept)
+      |> Map.merge(%{
+        tenant_id: tenant.id,
+        bank_account_id: account.id,
+        statement_start_date: start_date,
+        statement_end_date: end_date,
+        beginning_balance: balances.opening
+      })
+      |> Banking.create_bank_reconciliation(opts)
     end
   end
 
-  defp sum_in_currency(transactions, currency) do
-    Enum.reduce_while(transactions, {:ok, Decimal.new(0)}, fn
-      %{currency: ^currency, amount: amount}, {:ok, total} ->
-        {:cont, {:ok, Decimal.add(total, amount)}}
+  defp book_balances(account, start_date, end_date, opts) do
+    opening_at = DateTime.new!(start_date, ~T[00:00:00], "Etc/UTC")
+    closing_at = DateTime.new!(Date.add(end_date, 1), ~T[00:00:00], "Etc/UTC")
 
-      txn, _total ->
-        mismatch = %{transaction_id: txn.id, expected: currency, got: txn.currency}
-        {:halt, {:error, {:currency_mismatch, mismatch}}}
-    end)
+    query =
+      BankTransaction
+      |> Query.for_read(:for_bank_account, %{bank_account_id: account.id}, opts)
+      |> Query.filter(status in [:posted, :reconciled] and posted_at < ^closing_at)
+
+    opening = Query.filter(BankTransaction, posted_at < ^opening_at)
+
+    mismatch =
+      BankTransaction
+      |> Query.filter(is_nil(currency) or currency != ^account.currency)
+      |> Query.sort(posted_at: :asc, id: :asc)
+
+    aggregates = [
+      {:opening, :sum, field: :amount, query: opening, default: Decimal.new(0)},
+      {:ending, :sum, field: :amount, default: Decimal.new(0)},
+      {:mismatch_id, :first, field: :id, query: mismatch},
+      {:mismatch_currency, :first, field: :currency, query: mismatch, include_nil?: true}
+    ]
+
+    case Ash.aggregate(query, aggregates, opts) do
+      {:ok, %{mismatch_id: nil} = balances} ->
+        {:ok, balances}
+
+      {:ok, %{mismatch_id: id, mismatch_currency: currency}} ->
+        {:error,
+         {:currency_mismatch, %{transaction_id: id, expected: account.currency, got: currency}}}
+
+      error ->
+        error
+    end
   end
 
   @spec snapshot(
@@ -54,7 +91,7 @@ defmodule Backfill.Banking.CurrencyReconciliation do
           Decimal.t(),
           Decimal.t(),
           keyword()
-        ) :: {:ok, map()} | {:error, :rate_unavailable | :stale_rate}
+        ) :: {:ok, map()} | {:error, term()}
   def snapshot(
         tenant_id,
         statement_currency,
@@ -76,7 +113,7 @@ defmodule Backfill.Banking.CurrencyReconciliation do
              statement_currency,
              functional_currency,
              rate_date,
-             rate_type: Keyword.get(opts, :rate_type, :spot)
+             Keyword.take(opts, [:actor, :rate_type])
            ) do
       functional_statement =
         Keyword.get_lazy(opts, :functional_statement_balance, fn ->

@@ -332,7 +332,6 @@ defmodule BackfillWeb.BankAccountsLive.Views do
           selected_ids={@selected_ids}
           show_detail={@selected_transaction != nil}
           reconciliation={@reconciliation}
-          reconciled_in_session={@reconciled_in_session}
           customers={@customers}
           vendors={@vendors}
           expense_accounts={@expense_accounts}

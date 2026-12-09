@@ -8,6 +8,7 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
 
   alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.BalanceAdjustment
   alias BackfillWeb.ReportsLive.Reconciliation
   alias Phoenix.LiveView.{Socket, Utils}
 
@@ -18,13 +19,9 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
     %{cash: gl_account!(tenant)}
   end
 
-  @tag :tmp_dir
-  test "shows and exports the cleared item beyond the first 200 lines", %{
-    conn: conn,
-    tenant: tenant,
-    cash: cash,
-    tmp_dir: tmp_dir
-  } do
+  setup :isolate_pdf_exports
+
+  defp isolate_pdf_exports(%{tmp_dir: tmp_dir}) do
     previous_dir = Application.fetch_env(:backfill_core, :csv_export_base_dir)
     Application.put_env(:backfill_core, :csv_export_base_dir, tmp_dir)
 
@@ -35,6 +32,17 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
       end
     end)
 
+    :ok
+  end
+
+  defp isolate_pdf_exports(_context), do: :ok
+
+  @tag :tmp_dir
+  test "shows and exports the cleared item beyond the first 200 lines", %{
+    conn: conn,
+    tenant: tenant,
+    cash: cash
+  } do
     offset = gl_account!(tenant, %{name: "Offset account"})
 
     early_lines =
@@ -92,6 +100,71 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
     pdf = response(download, 200)
     assert String.starts_with?(pdf, "%PDF-")
     assert length(Regex.scan(~r{/Type\s*/Page\b}, pdf)) > 1
+  end
+
+  @tag :tmp_dir
+  test "a completed credit-card statement includes charges, payments and its posted adjustment",
+       %{
+         conn: conn,
+         tenant: tenant,
+         cash: cash
+       } do
+    card =
+      gl_account!(tenant, %{name: "Company card", type: "liability", sub_type: "credit_card"})
+
+    charge =
+      entry!(tenant, ~D[2026-01-07], [
+        %{account_id: card.id, credit_amount: 25, memo: "Card charge"},
+        %{account_id: cash.id, debit_amount: 25}
+      ])
+
+    payment =
+      entry!(tenant, ~D[2026-01-15], [
+        %{account_id: card.id, debit_amount: 5, memo: "Card payment"},
+        %{account_id: cash.id, credit_amount: 5}
+      ])
+
+    {:ok, adjustment} =
+      BalanceAdjustment.create_balance_adjustment(tenant, card, Decimal.new(10), ~D[2026-01-31],
+        actor: conn.assigns.actor
+      )
+
+    statement =
+      tenant
+      |> reconciliation!(card, %{
+        beginning_balance: 100,
+        statement_ending_balance: 130,
+        functional_statement_ending_balance: 130,
+        functional_ending_book_balance: 130
+      })
+      |> Banking.add_reconciled_transaction!(charge.id, tenant: tenant.id)
+      |> Banking.add_reconciled_transaction!(payment.id, tenant: tenant.id)
+      |> Banking.complete_bank_reconciliation!(%{adjustment_je_id: adjustment.id},
+        tenant: tenant.id
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
+    assert has_element?(view, "h3", "Cleared Transactions (3)")
+    assert has_element?(view, "h3", "Outstanding Items (0)")
+
+    text =
+      view
+      |> element("#reconciliation-report")
+      |> render()
+      |> LazyHTML.from_document()
+      |> LazyHTML.text(separator: " ")
+      |> String.split()
+      |> Enum.join(" ")
+
+    assert text =~ "Card charge $25.00"
+    assert text =~ "Card payment -$5.00"
+    assert text =~ "Balance adjustment $10.00"
+    assert text =~ "= Cleared Balance $130.00"
+    assert text =~ "Difference $0.00"
+
+    view |> element("button[phx-click='export_pdf']") |> render_click()
+    assert_push_event(view, "download_url", %{url: url})
+    assert "%PDF-" <> _ = conn |> recycle() |> get(url) |> response(200)
   end
 
   test "a missing, foreign, or finance-denied actor loses the loaded report and its export", %{

@@ -14,30 +14,12 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     cash = account!(tenant, "Cash", "asset")
     offset_account = account!(tenant, "Revenue", "revenue")
 
-    reconciliation =
-      Banking.create_gl_reconciliation!(
-        %{
-          tenant_id: tenant.id,
-          gl_account_id: cash.id,
-          statement_start_date: ~D[2025-01-01],
-          statement_end_date: ~D[2025-01-31],
-          statement_currency: "USD",
-          functional_currency: "USD",
-          fx_rate: 1,
-          beginning_balance: 10,
-          statement_ending_balance: 220,
-          functional_statement_ending_balance: 220,
-          functional_ending_book_balance: 220
-        },
-        tenant: tenant.id
-      )
-
     %{
       tenant: tenant,
       actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
       cash: cash,
       offset_account: offset_account,
-      reconciliation: reconciliation
+      reconciliation: reconciliation!(tenant, cash, 10, 220)
     }
   end
 
@@ -88,6 +70,53 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert Decimal.equal?(report.cleared_balance, "207")
     assert Decimal.equal?(report.statement_balance, "220")
     assert Decimal.equal?(report.difference, "13")
+  end
+
+  test "a credit card payment reduces the balance and its completion adjustment clears once",
+       ctx do
+    card = account!(ctx.tenant, "Card", "liability")
+
+    charge =
+      entry!(ctx, ~D[2025-01-02], [
+        %{account_id: card.id, credit_amount: 25},
+        %{account_id: ctx.cash.id, debit_amount: 25}
+      ])
+
+    payment =
+      entry!(ctx, ~D[2025-01-08], [
+        %{account_id: card.id, debit_amount: 5},
+        %{account_id: ctx.cash.id, credit_amount: 5}
+      ])
+
+    adjustment =
+      entry!(ctx, ~D[2025-01-31], [
+        %{account_id: card.id, credit_amount: 10},
+        %{account_id: ctx.offset_account.id, debit_amount: 10}
+      ])
+
+    completed =
+      ctx.tenant
+      |> reconciliation!(card, 100, 130)
+      |> Banking.update_bank_reconciliation!(
+        %{reconciled_transaction_ids: [charge.id, payment.id]},
+        tenant: ctx.tenant.id
+      )
+      |> Banking.complete_bank_reconciliation!(%{adjustment_je_id: adjustment.id},
+        tenant: ctx.tenant.id
+      )
+
+    also_selected =
+      Banking.add_reconciled_transaction!(completed, adjustment.id, tenant: ctx.tenant.id)
+
+    for reconciliation <- [completed, also_selected] do
+      assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, reconciliation)
+      assert report.outstanding == []
+      assert Enum.map(report.cleared, & &1.entry_id) == [charge.id, payment.id, adjustment.id]
+      assert Enum.map(report.cleared, &Decimal.to_integer(&1.amount)) == [25, -5, 10]
+      assert Decimal.equal?(report.cleared_total, 30)
+      assert Decimal.equal?(report.cleared_balance, 130)
+      assert Decimal.equal?(report.difference, 0)
+    end
   end
 
   test "refuses a foreign reconciliation, an unauthorized actor, or a bank-feed reconciliation",
@@ -217,6 +246,25 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       end
 
     assert error.entry_count == 3
+  end
+
+  defp reconciliation!(tenant, account, opening, ending) do
+    Banking.create_gl_reconciliation!(
+      %{
+        tenant_id: tenant.id,
+        gl_account_id: account.id,
+        statement_start_date: ~D[2025-01-01],
+        statement_end_date: ~D[2025-01-31],
+        statement_currency: "USD",
+        functional_currency: "USD",
+        fx_rate: 1,
+        beginning_balance: opening,
+        statement_ending_balance: ending,
+        functional_statement_ending_balance: ending,
+        functional_ending_book_balance: ending
+      },
+      tenant: tenant.id
+    )
   end
 
   defp account!(tenant, name, type) do

@@ -567,13 +567,12 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     transactions
   end
 
-  defp calculate_balance(account_type, debit_total, credit_total) do
-    # Assets and Expenses have normal debit balances (debit - credit)
-    # Liabilities, Equity, and Revenue have normal credit balances (credit - debit)
+  @doc "Returns the signed change to an account's normal balance."
+  def calculate_balance(account_type, debit_total, credit_total) do
     if account_type in ["asset", "expense"] do
-      Decimal.sub(debit_total, credit_total)
+      Decimal.sub(debit_total || 0, credit_total || 0)
     else
-      Decimal.sub(credit_total, debit_total)
+      Decimal.sub(credit_total || 0, debit_total || 0)
     end
   end
 

@@ -6,6 +6,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   alias Ash.Query
   alias Backfill.Domains.Ledger
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Permissions
   alias Backfill.Resources.Finance.{BankReconciliation, JournalEntry, JournalEntryLine}
 
@@ -26,8 +27,14 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
         {:error, :missing_gl_account}
 
       true ->
-        with {:ok, entries} <- statement_entries(reconciliation, actor) do
-          {:ok, summarize(reconciliation, entries)}
+        opts = [tenant: tenant_id, actor: actor, authorize?: true, lazy?: true]
+
+        with {:ok, %{gl_account: %{type: type}}} <- Ash.load(reconciliation, :gl_account, opts),
+             {:ok, entries} <- statement_entries(reconciliation, actor) do
+          {:ok, summarize(reconciliation, type, entries)}
+        else
+          {:ok, _} -> {:error, :missing_gl_account}
+          {:error, _} = error -> error
         end
     end
   end
@@ -96,20 +103,33 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
   defp unresolved_currency?(record), do: record.calculations.currency_resolved? != true
 
-  defp statement_line(entry, line) do
+  defp statement_line(entry, line, account_type) do
     %{
       entry_id: entry.id,
       entry_date: entry.entry_date,
       entry_memo: entry.memo,
       line_memo: line.memo,
-      amount: Decimal.sub(line.functional_debit_amount || 0, line.functional_credit_amount || 0)
+      amount:
+        AccountBalance.calculate_balance(
+          account_type,
+          line.functional_debit_amount,
+          line.functional_credit_amount
+        )
     }
   end
 
-  defp summarize(reconciliation, entries) do
-    lines = for entry <- entries, line <- entry.lines, do: statement_line(entry, line)
+  defp summarize(reconciliation, account_type, entries) do
+    lines =
+      for entry <- entries, line <- entry.lines, do: statement_line(entry, line, account_type)
+
     cleared_ids = MapSet.new(reconciliation.reconciled_transaction_ids || [])
-    {cleared, outstanding} = Enum.split_with(lines, &MapSet.member?(cleared_ids, &1.entry_id))
+
+    {cleared, outstanding} =
+      Enum.split_with(lines, fn line ->
+        line.entry_id == reconciliation.adjustment_je_id or
+          MapSet.member?(cleared_ids, line.entry_id)
+      end)
+
     zero = Decimal.new(0)
 
     cleared_total = Enum.reduce(cleared, zero, &Decimal.add(&1.amount, &2))

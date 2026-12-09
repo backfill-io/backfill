@@ -5,7 +5,8 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Banking, Ledger}
+  alias BackfillWeb.ReconciliationFixtures
 
   setup [:register_and_log_in_user]
 
@@ -185,5 +186,72 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       {:ok, _view, html} = live(conn, ~p"/ledger/accounts/#{account.id}?page=1")
       assert html =~ "Cash Account" or html =~ "Account Register"
     end
+  end
+
+  test "a credit card reconciliation previews and posts a credit for the remaining difference", %{
+    conn: conn,
+    tenant: tenant,
+    account: cash
+  } do
+    card =
+      ReconciliationFixtures.gl_account!(tenant, %{
+        name: "Company card",
+        type: "liability",
+        sub_type: "credit_card"
+      })
+
+    charge =
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: tenant.id,
+          entry_date: ~D[2025-01-08],
+          status: :posted,
+          lines: [
+            %{tenant_id: tenant.id, line_number: 1, account_id: card.id, credit_amount: 25},
+            %{tenant_id: tenant.id, line_number: 2, account_id: cash.id, debit_amount: 25}
+          ]
+        },
+        tenant: tenant.id
+      )
+
+    {:ok, view, _html} =
+      live(conn, ~p"/ledger/accounts/#{card.id}?start_date=2025-01-01&end_date=2025-01-31")
+
+    view |> element("button[phx-click='start_reconciliation']") |> render_click()
+
+    form =
+      form(view, "#reconcile-form", %{
+        statement_start_date: "2025-01-01",
+        statement_end_date: "2025-01-31",
+        statement_ending_balance: "35"
+      })
+
+    render_change(form)
+    render_submit(form)
+
+    view
+    |> element("input[phx-click='toggle_cleared'][phx-value-id='#{charge.id}']")
+    |> render_click()
+
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+
+    assert has_element?(view, "#reconciliation-adjustment-form", "Credit: Company card")
+    assert has_element?(view, "#reconciliation-adjustment-form", "Debit: Opening Balance Equity")
+    assert has_element?(view, "#reconciliation-adjustment-form", "$10.00")
+
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+    assert render(view) =~ "Reconciliation completed with adjustment entry"
+
+    [completed] = Banking.list_gl_reconciliations_for_account!(card.id, tenant: tenant.id)
+
+    adjustment =
+      Ledger.read_one_journal_entry!(completed.adjustment_je_id,
+        tenant: tenant.id,
+        load: [:lines]
+      )
+
+    line = Enum.find(adjustment.lines, &(&1.account_id == card.id))
+    assert Decimal.equal?(line.credit_amount, 10)
+    assert is_nil(line.debit_amount)
   end
 end

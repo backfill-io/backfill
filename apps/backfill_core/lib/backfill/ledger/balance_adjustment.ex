@@ -29,28 +29,13 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     actor = opts[:actor]
     opening_balance_equity = get_or_create_opening_balance_equity(tenant, actor)
 
+    amount = Decimal.abs(adjustment)
+
     {bank_debit, bank_credit, equity_debit, equity_credit} =
-      case account.type do
-        "asset" ->
-          if Decimal.gt?(adjustment, Decimal.new(0)) do
-            {Decimal.abs(adjustment), nil, nil, Decimal.abs(adjustment)}
-          else
-            {nil, Decimal.abs(adjustment), Decimal.abs(adjustment), nil}
-          end
-
-        "liability" ->
-          if Decimal.gt?(adjustment, Decimal.new(0)) do
-            {nil, Decimal.abs(adjustment), Decimal.abs(adjustment), nil}
-          else
-            {Decimal.abs(adjustment), nil, nil, Decimal.abs(adjustment)}
-          end
-
-        _ ->
-          if Decimal.gt?(adjustment, Decimal.new(0)) do
-            {Decimal.abs(adjustment), nil, nil, Decimal.abs(adjustment)}
-          else
-            {nil, Decimal.abs(adjustment), Decimal.abs(adjustment), nil}
-          end
+      if debit_adjustment?(account.type, adjustment) do
+        {amount, nil, nil, amount}
+      else
+        {nil, amount, amount, nil}
       end
 
     entry_params = %{
@@ -87,6 +72,10 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     |> Ash.Changeset.for_create(:create, entry_params, changeset_opts)
     |> Ash.create()
   end
+
+  @doc "Whether the adjustment debits the account being reconciled."
+  def debit_adjustment?("liability", amount), do: not Decimal.gt?(amount, 0)
+  def debit_adjustment?(_type, amount), do: Decimal.gt?(amount, 0)
 
   @doc """
   Finds or creates the Opening Balance Equity account for the given tenant.

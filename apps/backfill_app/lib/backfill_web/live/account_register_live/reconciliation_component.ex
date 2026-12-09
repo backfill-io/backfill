@@ -22,8 +22,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   """
   use BackfillWeb, :live_component
 
+  alias Ash.Resource.Info
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
+  alias Backfill.Ledger.BalanceAdjustment
+  alias Backfill.Ledger.Queries.AccountBalance
+  alias Backfill.Resources.Finance.BankReconciliation
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
@@ -136,7 +140,9 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
            ),
          {:ok, reconciliation} <-
            Banking.create_gl_reconciliation(
-             Map.merge(snapshot, %{
+             snapshot
+             |> Map.take(Info.action(BankReconciliation, :create_for_gl_account).accept)
+             |> Map.merge(%{
                tenant_id: tenant.id,
                gl_account_id: account.id,
                statement_start_date: start_date,
@@ -219,21 +225,10 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   def handle_event("confirm_adjustment", params, socket) do
     reconciliation = socket.assigns.reconciliation
     account = socket.assigns.account
-    register = socket.assigns.register
-    cleared_ids = socket.assigns.cleared_ids
-
     statement_balance = reconciliation.statement_ending_balance || Decimal.new(0)
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
-    transactions = if register, do: register.transactions, else: []
 
     cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
+      cleared_balance(socket.assigns.register, socket.assigns.cleared_ids, account.type)
 
     difference = Decimal.sub(statement_balance, cleared_balance)
 
@@ -281,6 +276,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           register={@register}
           cleared_ids={@cleared_ids}
           account={@account}
+          books_closed_through={@books_closed_through}
           myself={@myself}
         />
       <% end %>
@@ -388,22 +384,8 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     register = assigns.register
     cleared_ids = assigns.cleared_ids
 
-    # Cleared balance = opening balance + net of cleared entries only
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
     transactions = if register, do: register.transactions, else: []
-
-    cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        # For asset accounts (bank): debits increase, credits decrease
-        # The register already has the correct sign convention in running_balance
-        # so we replicate: balance + debit - credit
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
-
+    cleared_balance = cleared_balance(register, cleared_ids, assigns.account.type)
     difference = Decimal.sub(statement_balance, cleared_balance)
 
     is_balanced =
@@ -513,32 +495,21 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   attr(:register, :map, required: true)
   attr(:cleared_ids, :any, required: true)
   attr(:account, :map, required: true)
+  attr(:books_closed_through, :any, default: nil)
   attr(:myself, :any, required: true)
 
   defp adjustment_confirmation_modal(assigns) do
     statement_balance = assigns.reconciliation.statement_ending_balance || Decimal.new(0)
-    register = assigns.register
-    cleared_ids = assigns.cleared_ids
-
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
-    transactions = if register, do: register.transactions, else: []
 
     cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
+      cleared_balance(assigns.register, assigns.cleared_ids, assigns.account.type)
 
     difference = Decimal.sub(statement_balance, cleared_balance)
-    is_debit = Decimal.gt?(difference, Decimal.new(0))
 
     assigns =
       assigns
       |> assign(:difference, difference)
-      |> assign(:is_debit, is_debit)
+      |> assign(:is_debit, BalanceAdjustment.debit_adjustment?(assigns.account.type, difference))
       |> assign(:abs_difference, Decimal.abs(difference))
       |> assign(
         :adjustment_closed?,
@@ -640,6 +611,19 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # ===========================================================================
   # Private Helpers
   # ===========================================================================
+
+  defp cleared_balance(nil, _cleared_ids, _type), do: Decimal.new(0)
+
+  defp cleared_balance(register, cleared_ids, type) do
+    register.transactions
+    |> Enum.filter(&MapSet.member?(cleared_ids, &1.entry_id))
+    |> Enum.reduce(register.opening_balance, fn line, balance ->
+      Decimal.add(
+        balance,
+        AccountBalance.calculate_balance(type, line.debit_amount, line.credit_amount)
+      )
+    end)
+  end
 
   defp default_reconcile_form do
     %{

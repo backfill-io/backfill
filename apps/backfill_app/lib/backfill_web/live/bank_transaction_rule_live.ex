@@ -44,10 +44,10 @@ defmodule BackfillWeb.BankTransactionRuleLive do
         |> assign(:submitting, false)
 
       socket =
-        if connected?(socket) do
-          socket |> load_rules() |> load_accounts()
-        else
-          socket
+        cond do
+          not connected?(socket) -> socket
+          socket.assigns.live_action == :index -> load_rules(socket)
+          true -> load_accounts(socket)
         end
 
       {:ok, socket, layout: false}
@@ -556,15 +556,10 @@ defmodule BackfillWeb.BankTransactionRuleLive do
     result =
       case socket.assigns.live_action do
         :new ->
-          create_rule(socket.assigns.tenant, params, socket.assigns[:actor])
+          create_rule(socket, params)
 
         :edit ->
-          update_rule(
-            socket.assigns.tenant,
-            socket.assigns.editing_rule,
-            params,
-            socket.assigns[:actor]
-          )
+          update_rule(socket, params)
       end
 
     case result do
@@ -584,14 +579,11 @@ defmodule BackfillWeb.BankTransactionRuleLive do
 
   @impl true
   def handle_event("toggle_enabled", %{"id" => rule_id}, socket) do
-    tenant = socket.assigns.tenant
+    opts = ash_opts(socket)
 
-    with {:ok, rule} <- Banking.get_bank_transaction_rule(rule_id, tenant: tenant.id),
+    with {:ok, rule} <- Banking.get_bank_transaction_rule(rule_id, opts),
          {:ok, _updated} <-
-           Banking.update_bank_transaction_rule(rule, %{enabled: not rule.enabled},
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Banking.update_bank_transaction_rule(rule, %{enabled: not rule.enabled}, opts) do
       {:noreply,
        socket
        |> put_flash(:success, "Rule #{if rule.enabled, do: "disabled", else: "enabled"}")
@@ -604,14 +596,10 @@ defmodule BackfillWeb.BankTransactionRuleLive do
 
   @impl true
   def handle_event("delete_rule", %{"id" => rule_id}, socket) do
-    tenant = socket.assigns.tenant
+    opts = ash_opts(socket)
 
-    with {:ok, rule} <- Banking.get_bank_transaction_rule(rule_id, tenant: tenant.id),
-         :ok <-
-           Banking.destroy_bank_transaction_rule(rule,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+    with {:ok, rule} <- Banking.get_bank_transaction_rule(rule_id, opts),
+         :ok <- Banking.destroy_bank_transaction_rule(rule, opts) do
       {:noreply,
        socket
        |> put_flash(:success, "Rule deleted")
@@ -627,45 +615,45 @@ defmodule BackfillWeb.BankTransactionRuleLive do
   # ============================================================================
 
   defp load_rules(socket) do
-    tenant = socket.assigns.tenant
     page = socket.assigns.page
+    offset = (page - 1) * @per_page
 
-    all_rules =
-      case Banking.list_bank_transaction_rules(tenant: tenant.id) do
-        {:ok, rules} ->
-          rules
-          |> Ash.load!([:expense_account, :revenue_account], tenant: tenant.id)
-          |> Enum.sort_by(& &1.priority, :desc)
+    opts =
+      Keyword.merge(ash_opts(socket),
+        query: [sort: [priority: :desc, inserted_at: :asc, id: :asc]],
+        page: [offset: offset, limit: @per_page, count: true],
+        load: [:expense_account, :revenue_account]
+      )
 
-        {:error, _} ->
-          []
-      end
+    case Banking.list_bank_transaction_rules(opts) do
+      {:ok, %{results: [], count: count}} when page > 1 and offset >= count ->
+        socket |> assign(:page, max(1, ceil(count / @per_page))) |> load_rules()
 
-    total = length(all_rules)
-    rules = all_rules |> Enum.drop((page - 1) * @per_page) |> Enum.take(@per_page)
+      {:ok, %{results: rules, count: count}} ->
+        assign(socket, rules: rules, total_rules: count)
 
-    socket
-    |> assign(:rules, rules)
-    |> assign(:total_rules, total)
+      {:error, _reason} ->
+        assign(socket, rules: [], total_rules: 0, page: 1)
+    end
   end
 
   defp load_accounts(socket) do
-    tenant = socket.assigns.tenant
+    opts = ash_opts(socket)
 
     bank_accounts =
-      case Banking.list_active_bank_accounts(tenant: tenant.id) do
+      case Banking.list_active_bank_accounts(opts) do
         {:ok, accounts} -> accounts
         {:error, _} -> []
       end
 
     expense_accounts =
-      case Ledger.list_accounts_by_type("expense", tenant: tenant.id) do
+      case Ledger.list_accounts_by_type("expense", opts) do
         {:ok, accounts} -> accounts
         {:error, _} -> []
       end
 
     revenue_accounts =
-      case Ledger.list_accounts_by_type("revenue", tenant: tenant.id) do
+      case Ledger.list_accounts_by_type("revenue", opts) do
         {:ok, accounts} -> accounts
         {:error, _} -> []
       end
@@ -680,9 +668,7 @@ defmodule BackfillWeb.BankTransactionRuleLive do
   end
 
   defp load_rule_for_edit(socket, rule_id) do
-    tenant = socket.assigns.tenant
-
-    case Banking.get_bank_transaction_rule(rule_id, tenant: tenant.id) do
+    case Banking.get_bank_transaction_rule(rule_id, ash_opts(socket)) do
       {:ok, rule} ->
         form_data = %{
           "name" => rule.name,
@@ -712,9 +698,9 @@ defmodule BackfillWeb.BankTransactionRuleLive do
     end
   end
 
-  defp create_rule(tenant, params, actor) do
+  defp create_rule(socket, params) do
     attrs = %{
-      tenant_id: tenant.id,
+      tenant_id: socket.assigns.tenant.id,
       name: params["name"],
       priority: parse_integer(params["priority"]),
       bank_account_id: if(params["bank_account_id"] != "", do: params["bank_account_id"]),
@@ -731,10 +717,10 @@ defmodule BackfillWeb.BankTransactionRuleLive do
       category: if(params["category"] != "", do: params["category"])
     }
 
-    Banking.create_bank_transaction_rule(attrs, tenant: tenant.id, actor: actor)
+    Banking.create_bank_transaction_rule(attrs, ash_opts(socket))
   end
 
-  defp update_rule(tenant, rule, params, actor) do
+  defp update_rule(socket, params) do
     attrs = %{
       name: params["name"],
       priority: parse_integer(params["priority"]),
@@ -752,12 +738,15 @@ defmodule BackfillWeb.BankTransactionRuleLive do
       category: if(params["category"] != "", do: params["category"])
     }
 
-    Banking.update_bank_transaction_rule(rule, attrs, tenant: tenant.id, actor: actor)
+    Banking.update_bank_transaction_rule(socket.assigns.editing_rule, attrs, ash_opts(socket))
   end
 
   # ============================================================================
   # Helpers
   # ============================================================================
+
+  defp ash_opts(socket),
+    do: [actor: socket.assigns.actor, tenant: socket.assigns.tenant.id, authorize?: true]
 
   defp default_form_data do
     %{

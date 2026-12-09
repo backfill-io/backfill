@@ -19,6 +19,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   alias Backfill.Domains.{Banking, Document, Finance, Ledger}
   alias Backfill.Finance.BankAccountService
+  alias Backfill.Finance.BankTransactionRegister
   import BackfillWeb.Helpers.BankAccounts, only: [transaction_display_name: 2]
 
   require Ash.Query
@@ -71,241 +72,57 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     BankAccountService.list_unlinked_gl_accounts(tenant.id, existing_bank_accounts, actor: actor)
   end
 
-  @doc """
-  Loads transactions for an account and applies filters.
-  Also calculates status counts for the status tabs.
-  """
+  @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
+
+  @doc "Loads filtered transactions and the status tab counts for the selected account."
+  def load_filtered_transactions(%{assigns: %{selected_account: nil}} = socket) do
+    Phoenix.Component.assign(socket, transactions: [], status_counts: @empty_status_counts)
+  end
+
   def load_filtered_transactions(socket) do
-    account = socket.assigns.selected_account
+    assigns = socket.assigns
+    account = assigns.selected_account
+    tenant_id = assigns.tenant.id
+    actor = assigns[:actor]
 
-    if account do
-      tenant_id = socket.assigns.tenant.id
-      date_from = socket.assigns.date_from
-      date_to = socket.assigns.date_to
-      status_filter = socket.assigns.status_filter
-      transaction_type_filter = socket.assigns[:transaction_type_filter]
-      search_query = socket.assigns[:search_query] || ""
-      sort_field = socket.assigns[:sort_field] || "date"
-      sort_direction = socket.assigns[:sort_direction] || :desc
+    filters = [
+      date_from: assigns.date_from,
+      date_to: assigns.date_to,
+      status: assigns.status_filter,
+      transaction_type: assigns[:transaction_type_filter],
+      customer_id: assigns[:customer_filter],
+      vendor_id: assigns[:vendor_filter],
+      category_id: assigns[:category_filter],
+      search: assigns[:search_query],
+      sort_field: assigns[:sort_field],
+      sort_direction: assigns[:sort_direction]
+    ]
 
-      actor = socket.assigns[:actor]
+    case BankTransactionRegister.read(account.id, tenant_id, actor, filters) do
+      {:ok, rows, counts} ->
+        transactions =
+          rows
+          |> sort_display_names(filters[:sort_field], filters[:sort_direction])
+          |> maybe_attach_linked_expenses(assigns.status_filter, tenant_id, actor)
 
-      # Load all transactions and filter by date first
-      all_transactions =
-        load_transactions(account.id, tenant_id, actor)
-        |> filter_by_date(date_from, date_to)
+        socket
+        |> Phoenix.Component.assign(transactions: transactions, status_counts: counts)
+        |> load_accounts_if_needed()
+        |> load_parties_if_needed()
 
-      # Calculate status counts from date-filtered transactions
-      status_counts = calculate_status_counts(all_transactions)
-
-      customer_filter = socket.assigns[:customer_filter]
-      vendor_filter = socket.assigns[:vendor_filter]
-      category_filter = socket.assigns[:category_filter]
-
-      # Then filter by status, transaction type, party, category, and search
-      transactions =
-        all_transactions
-        |> filter_by_status(status_filter)
-        |> filter_by_transaction_type(transaction_type_filter)
-        |> filter_by_customer(customer_filter)
-        |> filter_by_vendor(vendor_filter)
-        |> filter_by_category(category_filter)
-        |> filter_by_search(search_query)
-        |> sort_transactions(sort_field, sort_direction)
-        |> maybe_attach_linked_expenses(status_filter, tenant_id, actor)
-
-      socket
-      |> Phoenix.Component.assign(:transactions, transactions)
-      |> Phoenix.Component.assign(:status_counts, status_counts)
-      |> load_accounts_if_needed()
-      |> load_parties_if_needed()
-    else
-      socket
-      |> Phoenix.Component.assign(:transactions, [])
-      |> Phoenix.Component.assign(:status_counts, %{pending: 0, posted: 0, excluded: 0})
+      {:error, _reason} ->
+        socket
+        |> Phoenix.Component.assign(transactions: [], status_counts: @empty_status_counts)
+        |> Phoenix.LiveView.put_flash(:error, "Could not load bank transactions.")
     end
   end
 
-  @doc """
-  Calculates counts for each status from a list of transactions.
-  """
-  def calculate_status_counts(transactions) do
-    Enum.reduce(transactions, %{pending: 0, posted: 0, excluded: 0, reconciled: 0}, fn txn, acc ->
-      case txn.status do
-        :pending -> Map.update!(acc, :pending, &(&1 + 1))
-        :posted -> Map.update!(acc, :posted, &(&1 + 1))
-        :excluded -> Map.update!(acc, :excluded, &(&1 + 1))
-        :reconciled -> Map.update!(acc, :reconciled, &(&1 + 1))
-        _ -> acc
-      end
-    end)
+  defp sort_display_names(rows, "merchant", direction) do
+    order = if direction == :asc, do: :asc, else: :desc
+    Enum.sort_by(rows, &transaction_display_name(&1, ""), order)
   end
 
-  @doc """
-  Loads all transactions for a bank account.
-  """
-  def load_transactions(bank_account_id, tenant_id, actor \\ nil) do
-    case Banking.list_bank_transactions_for_account(bank_account_id,
-           tenant: tenant_id,
-           actor: actor
-         ) do
-      {:ok, transactions} -> transactions
-      {:error, _} -> []
-    end
-  end
-
-  @doc """
-  Filters transactions by date range.
-  Pass nil for either bound to skip that filter.
-  """
-  def filter_by_date(transactions, nil, nil), do: transactions
-
-  def filter_by_date(transactions, date_from, nil) do
-    Enum.filter(transactions, fn txn ->
-      txn_date = DateTime.to_date(txn.posted_at)
-      Date.compare(txn_date, date_from) != :lt
-    end)
-  end
-
-  def filter_by_date(transactions, nil, date_to) do
-    Enum.filter(transactions, fn txn ->
-      txn_date = DateTime.to_date(txn.posted_at)
-      Date.compare(txn_date, date_to) != :gt
-    end)
-  end
-
-  def filter_by_date(transactions, date_from, date_to) do
-    Enum.filter(transactions, fn txn ->
-      txn_date = DateTime.to_date(txn.posted_at)
-      Date.compare(txn_date, date_from) != :lt and Date.compare(txn_date, date_to) != :gt
-    end)
-  end
-
-  @doc """
-  Filters transactions by status.
-  """
-  def filter_by_status(transactions, "all"), do: transactions
-  def filter_by_status(transactions, :all), do: transactions
-
-  def filter_by_status(transactions, status) when is_binary(status) do
-    filter_by_status(transactions, String.to_existing_atom(status))
-  end
-
-  def filter_by_status(transactions, status) when is_atom(status) do
-    Enum.filter(transactions, &(&1.status == status))
-  end
-
-  @doc """
-  Filters transactions by transaction type.
-  """
-  def filter_by_transaction_type(transactions, nil), do: transactions
-  def filter_by_transaction_type(transactions, ""), do: transactions
-
-  def filter_by_transaction_type(transactions, type) do
-    Enum.filter(transactions, &(&1.transaction_type == type))
-  end
-
-  @doc """
-  Filters transactions by search query.
-  Searches across merchant name, description, and category.
-  """
-  def filter_by_search(transactions, ""), do: transactions
-  def filter_by_search(transactions, nil), do: transactions
-
-  def filter_by_search(transactions, query) do
-    query_lower = String.downcase(query)
-
-    Enum.filter(transactions, fn txn ->
-      searchable_text =
-        [
-          txn.merchant_name,
-          txn.description,
-          txn.category,
-          txn.expense_account_code,
-          txn.revenue_account_code
-        ]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join(" ")
-        |> String.downcase()
-
-      String.contains?(searchable_text, query_lower)
-    end)
-  end
-
-  @doc """
-  Filters transactions by customer_id.
-  """
-  def filter_by_customer(transactions, nil), do: transactions
-  def filter_by_customer(transactions, ""), do: transactions
-
-  def filter_by_customer(transactions, customer_id) do
-    Enum.filter(transactions, &(&1.customer_id == customer_id))
-  end
-
-  @doc """
-  Filters transactions by vendor_id.
-  """
-  def filter_by_vendor(transactions, nil), do: transactions
-  def filter_by_vendor(transactions, ""), do: transactions
-
-  def filter_by_vendor(transactions, vendor_id) do
-    Enum.filter(transactions, &(&1.vendor_id == vendor_id))
-  end
-
-  @doc """
-  Filters transactions by category (GL account ID).
-  Checks expense_account_id, revenue_account_id, and transfer_account_id.
-  """
-  def filter_by_category(transactions, nil), do: transactions
-  def filter_by_category(transactions, ""), do: transactions
-
-  def filter_by_category(transactions, account_id) do
-    Enum.filter(transactions, fn txn ->
-      txn.expense_account_id == account_id or
-        txn.revenue_account_id == account_id or
-        txn.transfer_account_id == account_id
-    end)
-  end
-
-  @doc """
-  Sorts transactions by the specified field and direction.
-  """
-  def sort_transactions(transactions, field, direction) do
-    sorter =
-      case field do
-        "date" -> & &1.posted_at
-        "amount" -> & &1.amount
-        "merchant" -> &transaction_display_name(&1, "")
-        "status" -> & &1.status
-        _ -> & &1.posted_at
-      end
-
-    case direction do
-      :asc -> Enum.sort_by(transactions, sorter, &compare_asc/2)
-      :desc -> Enum.sort_by(transactions, sorter, &compare_desc/2)
-      _ -> Enum.sort_by(transactions, sorter, &compare_desc/2)
-    end
-  end
-
-  defp compare_asc(a, b) when is_struct(a, DateTime) and is_struct(b, DateTime) do
-    DateTime.compare(a, b) != :gt
-  end
-
-  defp compare_asc(a, b) when is_struct(a, Decimal) and is_struct(b, Decimal) do
-    Decimal.compare(a, b) != :gt
-  end
-
-  defp compare_asc(a, b), do: a <= b
-
-  defp compare_desc(a, b) when is_struct(a, DateTime) and is_struct(b, DateTime) do
-    DateTime.compare(a, b) != :lt
-  end
-
-  defp compare_desc(a, b) when is_struct(a, Decimal) and is_struct(b, Decimal) do
-    Decimal.compare(a, b) != :lt
-  end
-
-  defp compare_desc(a, b), do: a >= b
+  defp sort_display_names(rows, _field, _direction), do: rows
 
   @doc """
   Attaches linked documents (expense, sales_receipt, bank_transfer) to transactions.

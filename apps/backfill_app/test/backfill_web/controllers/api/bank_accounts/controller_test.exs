@@ -5,6 +5,7 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
 
   import Backfill.ApiClientsFixtures
 
+  alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.BankAccount
 
   describe "GET /v1/bank/accounts" do
@@ -23,25 +24,58 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
              } = json_response(conn, 200)
     end
 
-    test "returns accounts list with pending count", %{conn: conn} do
+    test "loads per-account pending counts with the same number of reads for one or multiple accounts",
+         %{conn: conn} do
       client = api_client_fixture()
-      _account = bank_account_fixture(client.tenant)
+      populated = bank_account_fixture(client.tenant)
+      empty = bank_account_fixture(client.tenant, %{name: "Empty Account"})
+      create_pending_transaction!(populated)
+      create_pending_transaction!(populated)
+
+      counter = :counters.new(1, [])
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backfill, :repo, :query],
+          &__MODULE__.count_transaction_reads/4,
+          {self(), counter}
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      first_page =
+        build_conn()
+        |> bearer_auth(client)
+        |> get("/v1/bank/accounts?sort=-name&limit=1")
+        |> json_response(200)
+
+      assert [%{"id" => id}] = first_page["data"]
+      assert id == populated.id
+      single_account_reads = :counters.get(counter, 1)
+      assert single_account_reads > 0
+      :counters.put(counter, 1, 0)
 
       conn =
         conn
         |> bearer_auth(client)
-        |> get("/v1/bank/accounts")
+        |> get("/v1/bank/accounts?sort=-name")
 
       assert %{
                "object" => "list",
-               "data" => [account],
-               "pagination" => _
+               "data" => [account, empty_account],
+               "pagination" => %{"total_count" => 2}
              } = json_response(conn, 200)
 
       assert account["data"]["bank_account_id"] =~ "test-"
       assert account["data"]["name"] == "Test Bank Account"
       assert account["data"]["institution_name"] == "Test Bank"
-      assert is_integer(account["data"]["pending_transactions"])
+      assert account["id"] == populated.id
+      assert account["data"]["pending_transactions"] == 2
+      assert empty_account["id"] == empty.id
+      assert empty_account["data"]["pending_transactions"] == 0
+      assert :counters.get(counter, 1) == single_account_reads
     end
 
     test "filters by active status", %{conn: conn} do
@@ -98,6 +132,10 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
     test "returns account with transaction counts", %{conn: conn} do
       client = api_client_fixture()
       account = bank_account_fixture(client.tenant)
+      create_pending_transaction!(account)
+
+      excluded = create_pending_transaction!(account)
+      Banking.exclude_bank_transaction!(excluded, %{}, tenant: client.tenant.id)
 
       conn =
         conn
@@ -109,8 +147,8 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
       assert response["id"] == account.id
       assert response["data"]["name"] == "Test Bank Account"
       assert response["data"]["bank_account_id"] == account.source_id
-      assert is_integer(response["data"]["pending_transactions"])
-      assert is_integer(response["data"]["total_transactions"])
+      assert response["data"]["pending_transactions"] == 1
+      assert response["data"]["total_transactions"] == 2
     end
 
     test "returns 404 for non-existent account", %{conn: conn} do
@@ -154,6 +192,13 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
     end
   end
 
+  def count_transaction_reads(_event, _measurements, %{query: query}, {test_pid, counter}) do
+    if (self() == test_pid or test_pid in Process.get(:"$callers", [])) and
+         Regex.match?(~r/^\s*(?:SELECT|WITH)\b.*\bfinance_bank_transactions\b/is, query) do
+      :counters.add(counter, 1, 1)
+    end
+  end
+
   defp bank_account_fixture(tenant, attrs \\ %{}) do
     {:ok, account} =
       Ash.create(
@@ -181,5 +226,20 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
     conn
     |> put_req_header("authorization", "Bearer #{client.token}")
     |> put_req_header("content-type", "application/json")
+  end
+
+  defp create_pending_transaction!(account) do
+    Banking.create_bank_transaction!(
+      %{
+        tenant_id: account.tenant_id,
+        bank_account_id: account.id,
+        source_system: "test",
+        source_id: "txn-#{System.unique_integer([:positive])}",
+        amount: Decimal.new("1.00"),
+        currency: "USD",
+        posted_at: DateTime.utc_now()
+      },
+      tenant: account.tenant_id
+    )
   end
 end

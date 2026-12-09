@@ -99,6 +99,11 @@ defmodule Backfill.Resources.Finance.BankAccount do
     )
   end
 
+  aggregates do
+    count(:pending_transaction_count, :transactions, filter: expr(status == :pending))
+    count(:transaction_count, :transactions)
+  end
+
   actions do
     defaults([:read, :destroy])
 

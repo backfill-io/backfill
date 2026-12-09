@@ -25,7 +25,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   @doc """
   Loads all bank accounts for the tenant and assigns to socket.
-  Also calculates the "In Backfill" balance for each account from transactions.
   Additionally loads unlinked GL accounts with bank/credit_card slots.
   """
   def load_bank_accounts(socket) do
@@ -40,9 +39,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
             (account.name || account.institution_name || "") |> String.downcase()
           end)
 
-        # Calculate "In Backfill" balance for each account (sum of all transactions)
-        account_balances = calculate_account_balances(sorted_accounts, tenant, actor)
-
         # Load unlinked GL accounts (bank/credit_card slots not tied to a BankAccount)
         unlinked_gl_accounts =
           case load_unlinked_gl_accounts(tenant, sorted_accounts, actor) do
@@ -55,13 +51,11 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
         socket
         |> Phoenix.Component.assign(:bank_accounts, sorted_accounts)
-        |> Phoenix.Component.assign(:account_balances, account_balances)
         |> Phoenix.Component.assign(:unlinked_gl_accounts, unlinked_gl_accounts)
 
       {:error, _reason} ->
         socket
         |> Phoenix.Component.assign(:bank_accounts, socket.assigns[:bank_accounts] || [])
-        |> Phoenix.Component.assign(:account_balances, socket.assigns[:account_balances] || %{})
         |> Phoenix.Component.assign(
           :unlinked_gl_accounts,
           socket.assigns[:unlinked_gl_accounts] || []
@@ -70,36 +64,11 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   end
 
   @doc """
-  Calculates the total balance for each bank account from all transactions.
-  Returns a map of account_id => balance.
-  """
-  def calculate_account_balances(accounts, tenant, actor \\ nil) do
-    Enum.reduce(accounts, %{}, fn account, acc ->
-      balance = calculate_total_balance(account.id, tenant.id, actor)
-      Map.put(acc, account.id, balance)
-    end)
-  end
-
-  @doc """
   Loads GL accounts with bank/credit_card slots or sub_types that are not linked to a BankAccount.
   These represent "non-linked" accounts that can be used for manual expense/sales receipt tracking.
   """
   def load_unlinked_gl_accounts(tenant, existing_bank_accounts, actor \\ nil) do
     BankAccountService.list_unlinked_gl_accounts(tenant.id, existing_bank_accounts, actor: actor)
-  end
-
-  defp calculate_total_balance(bank_account_id, tenant_id, actor) do
-    case Banking.list_bank_transactions_for_account(bank_account_id,
-           tenant: tenant_id,
-           actor: actor
-         ) do
-      {:ok, transactions} ->
-        transactions
-        |> Enum.reduce(Decimal.new(0), fn txn, acc -> Decimal.add(acc, txn.amount) end)
-
-      {:error, _} ->
-        Decimal.new(0)
-    end
   end
 
   @doc """

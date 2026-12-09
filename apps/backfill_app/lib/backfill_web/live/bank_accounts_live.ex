@@ -59,7 +59,6 @@ defmodule BackfillWeb.BankAccountsLive do
      |> assign(:page_title, "Bank Transactions")
      |> assign(:current_page, :banking)
      |> assign_new(:bank_accounts, fn -> [] end)
-     |> assign_new(:account_balances, fn -> %{} end)
      |> assign_new(:unlinked_gl_accounts, fn -> [] end)
      |> assign(:selected_account, nil)
      |> assign(:transactions, [])

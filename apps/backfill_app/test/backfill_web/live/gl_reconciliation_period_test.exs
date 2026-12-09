@@ -48,6 +48,41 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
     assert Banking.list_gl_reconciliations_for_account!(ctx.cash.id, tenant: ctx.tenant.id) == []
   end
 
+  test "an open February register can clear a January deposit posted after February began", ctx do
+    {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.cash.id}")
+    begin_statement(view, "2026-01-01", "2026-01-31", "0")
+    view |> element("button[phx-click='complete_reconciliation']") |> render_click()
+
+    begin_statement(view, "2026-02-01", "2026-02-28", "25")
+    refute has_element?(view, "#earlier-outstanding")
+    deposit = deposit!(ctx, ~D[2026-01-23], 25)
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{ctx.cash.id}?start_date=2026-02-01&end_date=2026-02-28"
+    )
+
+    assert has_element?(view, "span", "0 of 1 cleared")
+    view |> element("#earlier-outstanding " <> checkbox(deposit)) |> render_click()
+    assert has_element?(view, "span", "1 of 1 cleared")
+
+    view |> element("button[phx-click='complete_reconciliation']") |> render_click()
+    assert render(view) =~ "Reconciliation completed successfully!"
+
+    [february, _january] =
+      Banking.list_gl_reconciliations_for_account!(ctx.cash.id, tenant: ctx.tenant.id)
+
+    assert february.reconciled_transaction_ids == [deposit.id]
+    assert is_nil(february.adjustment_je_id)
+
+    assert {:ok, report} =
+             ReconciliationReport.read(ctx.tenant.id, ctx.conn.assigns.actor, february.id)
+
+    assert report.balanced?
+    assert Enum.map(report.cleared_transactions, & &1.entry_id) == [deposit.id]
+    assert report.outstanding_transactions == []
+  end
+
   test "clear a cross-period reversal and an earlier outstanding entry on its second page", ctx do
     %{cash: cash, tenant: tenant, conn: conn} = ctx
 

@@ -80,7 +80,10 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
           sort_order: socket.assigns.sort_order
         )
 
-      socket = load_eligible_ids(socket, register.transactions)
+      socket =
+        socket
+        |> refresh_open_reconciliation()
+        |> load_eligible_ids(register.transactions)
 
       grouped =
         register.transactions
@@ -94,6 +97,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       |> assign(:grouped_transactions, grouped)
       |> load_previously_reconciled_ids()
     end
+  end
+
+  defp refresh_open_reconciliation(%{assigns: %{reconciliation: nil}} = socket), do: socket
+
+  defp refresh_open_reconciliation(socket) do
+    socket
+    |> assign_reconciliation(socket.assigns.reconciliation)
+    |> load_carried_entries(socket.assigns.carried_page.number)
   end
 
   defp load_eligible_ids(%{assigns: %{reconciliation: nil}} = socket, _transactions), do: socket
@@ -709,14 +720,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
-  def load_carried_entries(
-        %{assigns: %{reconciliation: %{carried_forward_entry_ids: []}}} = socket,
-        _
-      ) do
-    assign(socket, :carried_page, @empty_carried_page)
-  end
-
-  def load_carried_entries(socket, page) do
+  defp load_carried_entries(socket, page) do
     statement = socket.assigns.reconciliation
 
     case Reconciliation.carried_entries(

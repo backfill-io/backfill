@@ -131,8 +131,7 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_info({:reconciliation_started, reconciliation}, socket) do
     {:noreply,
      socket
-     |> Data.assign_reconciliation(reconciliation)
-     |> Data.load_carried_entries(1)
+     |> assign(:reconciliation, reconciliation)
      |> assign(:start_date, reconciliation.statement_start_date)
      |> assign(:end_date, reconciliation.statement_end_date)
      |> assign(:page, 1)

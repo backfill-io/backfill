@@ -188,7 +188,7 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
     end
   end
 
-  test "a credit card reconciliation previews and posts a credit for the remaining difference", %{
+  test "a credit card adjustment includes charges cleared on two register pages", %{
     conn: conn,
     tenant: tenant,
     account: cash
@@ -200,22 +200,13 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
         sub_type: "credit_card"
       })
 
-    charge =
-      Ledger.create_journal_entry!(
-        %{
-          tenant_id: tenant.id,
-          entry_date: ~D[2025-01-08],
-          status: :posted,
-          lines: [
-            %{tenant_id: tenant.id, line_number: 1, account_id: card.id, credit_amount: 25},
-            %{tenant_id: tenant.id, line_number: 2, account_id: cash.id, debit_amount: 25}
-          ]
-        },
-        tenant: tenant.id
-      )
+    prior = card_entry!(tenant, card, cash, ~D[2024-12-15], [7])
+    earlier = card_entry!(tenant, card, cash, ~D[2025-01-08], [19])
+    card_entry!(tenant, card, cash, ~D[2025-01-15], List.duplicate(1, 49))
+    later = card_entry!(tenant, card, cash, ~D[2025-01-28], [25])
 
     {:ok, view, _html} =
-      live(conn, ~p"/ledger/accounts/#{card.id}?start_date=2025-01-01&end_date=2025-01-31")
+      live(conn, ~p"/ledger/accounts/#{card.id}?start_date=2024-12-01&end_date=2025-01-31")
 
     view |> element("button[phx-click='start_reconciliation']") |> render_click()
 
@@ -223,15 +214,31 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       form(view, "#reconcile-form", %{
         statement_start_date: "2025-01-01",
         statement_end_date: "2025-01-31",
-        statement_ending_balance: "35"
+        statement_ending_balance: "61"
       })
 
     render_change(form)
     render_submit(form)
 
-    view
-    |> element("input[phx-click='toggle_cleared'][phx-value-id='#{charge.id}']")
-    |> render_click()
+    later_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{later.id}']"
+    earlier_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{earlier.id}']"
+    assert has_element?(view, "#list-page-pagination", "1–50 of 51 transactions")
+    refute has_element?(view, earlier_checkbox)
+    view |> element(later_checkbox) |> render_click()
+
+    view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+    assert has_element?(view, "#list-page-pagination", "51–51 of 51 transactions")
+    refute has_element?(view, later_checkbox)
+    view |> element(earlier_checkbox) |> render_click()
+    assert has_element?(view, "span", "2 of 3 cleared")
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{card.id}?start_date=2024-12-01&end_date=2025-01-31&page=2"
+    )
+
+    assert has_element?(view, "input[phx-value-id='#{prior.id}'][disabled]")
+    render_click(view, "toggle_cleared", %{"id" => prior.id})
 
     view |> element("button[phx-click='show_adjustment']") |> render_click()
 
@@ -243,6 +250,7 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
     assert render(view) =~ "Reconciliation completed with adjustment entry"
 
     [completed] = Banking.list_gl_reconciliations_for_account!(card.id, tenant: tenant.id)
+    assert MapSet.new(completed.reconciled_transaction_ids) == MapSet.new([earlier.id, later.id])
 
     adjustment =
       Ledger.read_one_journal_entry!(completed.adjustment_je_id,
@@ -253,5 +261,29 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
     line = Enum.find(adjustment.lines, &(&1.account_id == card.id))
     assert Decimal.equal?(line.credit_amount, 10)
     assert is_nil(line.debit_amount)
+  end
+
+  defp card_entry!(tenant, card, offset, date, amounts) do
+    card_lines =
+      for {amount, i} <- Enum.with_index(amounts, 1) do
+        %{tenant_id: tenant.id, line_number: i, account_id: card.id, credit_amount: amount}
+      end
+
+    offset_line = %{
+      tenant_id: tenant.id,
+      line_number: length(card_lines) + 1,
+      account_id: offset.id,
+      debit_amount: Enum.sum(amounts)
+    }
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant.id,
+        entry_date: date,
+        status: :posted,
+        lines: card_lines ++ [offset_line]
+      },
+      tenant: tenant.id
+    )
   end
 end

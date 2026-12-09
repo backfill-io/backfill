@@ -321,7 +321,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           actor={assigns[:actor]}
           account={@account}
           register={@register}
-          cleared_ids={@cleared_ids}
+          reconciliation={@reconciliation}
+          progress={@reconciliation_progress}
           books_closed_through={@books_closed_through}
         />
       <% end %>
@@ -493,6 +494,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           <input
             type="checkbox"
             checked={@is_cleared}
+            disabled={not @is_cleared and not Data.clearable_entry?(@reconciliation, @txn)}
             phx-click="toggle_cleared"
             phx-value-id={@txn.entry_id}
             class="checkbox checkbox-sm checkbox-success"

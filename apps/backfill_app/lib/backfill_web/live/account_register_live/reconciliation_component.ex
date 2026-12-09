@@ -14,9 +14,9 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   Sends these messages to the parent LiveView via `send/2`:
   - `{:reconciliation_started, %{reconciliation: ..., date_from: ..., date_to: ...}}`
-  - `{:entry_cleared, entry_id}` — parent adds to cleared_ids
-  - `{:entry_uncleared, entry_id}` — parent removes from cleared_ids
-  - `{:reconciliation_completed}`
+  - `{:create_adjustment_and_complete, params}`
+  - `{:reconciliation_completed, reconciliation}`
+  - `{:reconciliation_balance_changed, reconciliation}`
   - `{:reconciliation_cancelled}`
   - `{:put_flash, kind, msg}`
   """
@@ -26,7 +26,8 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.BalanceAdjustment
-  alias Backfill.Ledger.Queries.AccountBalance
+  alias Backfill.Ledger.Explorer
+  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Resources.Finance.BankReconciliation
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
@@ -66,24 +67,20 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   def update(assigns, socket) do
     socket =
       socket
-      |> assign(:tenant, assigns.tenant)
-      |> assign(:actor, assigns[:actor])
-      |> assign(:account, assigns.account)
-      |> assign(:register, assigns[:register])
-      |> assign(:cleared_ids, assigns[:cleared_ids] || MapSet.new())
-      |> assign(:books_closed_through, assigns[:books_closed_through])
-
-    socket =
-      if socket.assigns[:initialized] do
-        socket
-      else
-        socket
-        |> assign(:reconciling, false)
-        |> assign(:reconciliation, nil)
-        |> assign(:reconcile_form, default_reconcile_form())
-        |> assign(:show_adjustment_modal, false)
-        |> assign(:initialized, true)
-      end
+      |> assign(
+        Map.take(assigns, [
+          :tenant,
+          :actor,
+          :account,
+          :register,
+          :reconciliation,
+          :progress,
+          :books_closed_through
+        ])
+      )
+      |> assign_new(:reconciling, fn -> false end)
+      |> assign_new(:reconcile_form, &default_reconcile_form/0)
+      |> assign_new(:show_adjustment_modal, fn -> false end)
 
     {:ok, socket}
   end
@@ -127,8 +124,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
          {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         opening = if(register, do: register.opening_balance, else: Decimal.new(0)),
-         closing = if(register, do: register.closing_balance, else: Decimal.new(0)),
+         {opening, closing} = statement_balances(register, start_date, end_date, socket.assigns),
          {:ok, snapshot} <-
            CurrencyReconciliation.snapshot(
              tenant.id,
@@ -164,10 +160,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
          "Reconciliation started. Difference: #{format_currency(snapshot.difference, snapshot.statement_currency)}"}
       )
 
-      {:noreply,
-       socket
-       |> assign(:reconciliation, reconciliation)
-       |> assign(:reconciling, false)}
+      {:noreply, assign(socket, :reconciling, false)}
     else
       {:error, reason} ->
         send(self(), {:put_flash, :error, "Failed to start reconciliation: #{inspect(reason)}"})
@@ -177,6 +170,14 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         send(self(), {:put_flash, :error, "Invalid date or balance format"})
         {:noreply, socket}
     end
+  rescue
+    UnresolvedCurrencyError ->
+      send(
+        self(),
+        {:put_flash, :error, "Ledger currency is unresolved for the statement balances"}
+      )
+
+      {:noreply, socket}
   end
 
   @impl true
@@ -184,11 +185,18 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     tenant = socket.assigns.tenant
     reconciliation = socket.assigns.reconciliation
 
-    if reconciliation do
-      case Banking.complete_bank_reconciliation(reconciliation, %{},
-             tenant: tenant.id,
+    if BalanceAdjustment.statement_balanced?(reconciliation, socket.assigns.progress) do
+      case BalanceAdjustment.complete_reconciliation(
+             tenant,
+             socket.assigns.account,
+             reconciliation.id,
+             :without_adjustment,
              actor: socket.assigns[:actor]
            ) do
+        {:ok, {:balance_changed, current}} ->
+          send(self(), {:reconciliation_balance_changed, current})
+          {:noreply, socket}
+
         {:ok, completed} ->
           send(self(), {:reconciliation_completed, completed})
           send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
@@ -222,33 +230,25 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   end
 
   @impl true
-  def handle_event("confirm_adjustment", params, socket) do
-    reconciliation = socket.assigns.reconciliation
-    account = socket.assigns.account
-    statement_balance = reconciliation.statement_ending_balance || Decimal.new(0)
-
-    cleared_balance =
-      cleared_balance(socket.assigns.register, socket.assigns.cleared_ids, account.type)
-
-    difference = Decimal.sub(statement_balance, cleared_balance)
-
+  def handle_event(
+        "confirm_adjustment",
+        params,
+        %{assigns: %{progress: %{difference: difference}}} = socket
+      ) do
     send(
       self(),
       {:create_adjustment_and_complete,
        %{
-         reconciliation: reconciliation,
+         reconciliation_id: socket.assigns.reconciliation.id,
          difference: difference,
-         period_unlock_password: params["period_unlock_password"],
-         memo: "Reconciliation adjustment — #{account.name}"
+         period_unlock_password: params["period_unlock_password"]
        }}
     )
 
-    {:noreply,
-     socket
-     |> assign(:show_adjustment_modal, false)
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+    {:noreply, assign(socket, :show_adjustment_modal, false)}
   end
+
+  def handle_event("confirm_adjustment", _params, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do
@@ -258,23 +258,22 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         <.reconciliation_setup_modal form={@reconcile_form} myself={@myself} />
       <% end %>
 
-      <%= if @reconciliation do %>
+      <%= if @reconciliation && @progress do %>
         <.reconciliation_status_bar
           reconciliation={@reconciliation}
-          register={@register}
-          cleared_ids={@cleared_ids}
-          account={@account}
-          tenant={@tenant}
-          books_closed_through={@books_closed_through}
+          progress={@progress}
           myself={@myself}
         />
       <% end %>
 
-      <%= if @show_adjustment_modal do %>
+      <button :if={@reconciliation && is_nil(@progress)} type="button" phx-click="cancel_reconciliation" phx-target={@myself} class="btn btn-ghost">
+        Cancel reconciliation
+      </button>
+
+      <%= if @show_adjustment_modal && @reconciliation && @progress do %>
         <.adjustment_confirmation_modal
           reconciliation={@reconciliation}
-          register={@register}
-          cleared_ids={@cleared_ids}
+          difference={@progress.difference}
           account={@account}
           books_closed_through={@books_closed_through}
           myself={@myself}
@@ -372,46 +371,16 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   end
 
   attr(:reconciliation, :map, required: true)
-  attr(:register, :map, required: true)
-  attr(:cleared_ids, :any, required: true)
-  attr(:account, :map, required: true)
-  attr(:tenant, :map, required: true)
-  attr(:books_closed_through, :any, default: nil)
+  attr(:progress, :map, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_status_bar(assigns) do
-    statement_balance = assigns.reconciliation.statement_ending_balance || Decimal.new(0)
-    register = assigns.register
-    cleared_ids = assigns.cleared_ids
-
-    transactions = if register, do: register.transactions, else: []
-    cleared_balance = cleared_balance(register, cleared_ids, assigns.account.type)
-    difference = Decimal.sub(statement_balance, cleared_balance)
-
-    is_balanced =
-      CurrencyReconciliation.balanced?(%{
-        assigns.reconciliation
-        | difference: difference,
-          functional_difference: difference
-      })
-
-    cleared_count = MapSet.size(cleared_ids)
-
-    # Only count active (clearable) transactions — exclude reversed entries and reversals
-    clearable_transactions =
-      Enum.count(transactions, fn txn ->
-        txn.entry_status not in [:reversed, :pending_reversal] and is_nil(txn.reverses_entry_id)
-      end)
-
-    total_transactions = clearable_transactions
-
     assigns =
-      assigns
-      |> assign(:cleared_balance, cleared_balance)
-      |> assign(:difference, difference)
-      |> assign(:is_balanced, is_balanced)
-      |> assign(:cleared_count, cleared_count)
-      |> assign(:total_transactions, total_transactions)
+      assign(
+        assigns,
+        :is_balanced,
+        BalanceAdjustment.statement_balanced?(assigns.reconciliation, assigns.progress)
+      )
 
     ~H"""
     <div class="fixed bottom-0 left-0 right-0 z-40 bg-base-200 border-t border-neutral shadow-lg">
@@ -430,7 +399,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
             <div>
               <span class="text-sm text-base-content/60">Cleared Balance:</span>
               <span class="ml-2 font-mono font-medium">
-                {format_currency(@cleared_balance, @reconciliation.statement_currency)}
+                {format_currency(@progress.cleared_balance, @reconciliation.statement_currency)}
               </span>
             </div>
             <div>
@@ -440,14 +409,14 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
                 @is_balanced && "text-success",
                 not @is_balanced && "text-error"
               ]}>
-                {format_currency(@difference, @reconciliation.statement_currency)}
+                {format_currency(@progress.difference, @reconciliation.statement_currency)}
               </span>
             </div>
           </div>
 
           <div class="flex items-center gap-4">
             <span class="text-sm text-base-content/60">
-              <span class="font-medium">{@cleared_count}</span> of {@total_transactions} cleared
+              <span class="font-medium">{@progress.cleared_count}</span> of {@progress.total_count} cleared
             </span>
             <%= if @is_balanced do %>
               <span class="badge badge-success gap-1">
@@ -492,25 +461,19 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   end
 
   attr(:reconciliation, :map, required: true)
-  attr(:register, :map, required: true)
-  attr(:cleared_ids, :any, required: true)
+  attr(:difference, :any, required: true)
   attr(:account, :map, required: true)
   attr(:books_closed_through, :any, default: nil)
   attr(:myself, :any, required: true)
 
   defp adjustment_confirmation_modal(assigns) do
-    statement_balance = assigns.reconciliation.statement_ending_balance || Decimal.new(0)
-
-    cleared_balance =
-      cleared_balance(assigns.register, assigns.cleared_ids, assigns.account.type)
-
-    difference = Decimal.sub(statement_balance, cleared_balance)
-
     assigns =
       assigns
-      |> assign(:difference, difference)
-      |> assign(:is_debit, BalanceAdjustment.debit_adjustment?(assigns.account.type, difference))
-      |> assign(:abs_difference, Decimal.abs(difference))
+      |> assign(
+        :is_debit,
+        BalanceAdjustment.debit_adjustment?(assigns.account.type, assigns.difference)
+      )
+      |> assign(:abs_difference, Decimal.abs(assigns.difference))
       |> assign(
         :adjustment_closed?,
         closed_period?(assigns.reconciliation.statement_end_date, assigns.books_closed_through)
@@ -612,17 +575,22 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # Private Helpers
   # ===========================================================================
 
-  defp cleared_balance(nil, _cleared_ids, _type), do: Decimal.new(0)
+  defp statement_balances(
+         %{start_date: start_date, end_date: end_date} = register,
+         start_date,
+         end_date,
+         _assigns
+       ),
+       do: {register.opening_balance, register.closing_balance}
 
-  defp cleared_balance(register, cleared_ids, type) do
-    register.transactions
-    |> Enum.filter(&MapSet.member?(cleared_ids, &1.entry_id))
-    |> Enum.reduce(register.opening_balance, fn line, balance ->
-      Decimal.add(
-        balance,
-        AccountBalance.calculate_balance(type, line.debit_amount, line.credit_amount)
-      )
-    end)
+  defp statement_balances(_register, start_date, end_date, %{
+         tenant: tenant,
+         actor: actor,
+         account: account
+       }) do
+    opening = Explorer.balance(tenant.id, actor, account.id, Date.add(start_date, -1))
+    closing = Explorer.balance(tenant.id, actor, account.id, end_date)
+    {opening.balance, closing.balance}
   end
 
   defp default_reconcile_form do

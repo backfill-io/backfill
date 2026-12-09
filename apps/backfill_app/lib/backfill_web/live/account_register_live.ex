@@ -14,7 +14,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   on_mount({BackfillWeb.Live.TenantPermission, "finance:read"})
 
-  alias Backfill.Domains.Banking
+  alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.PeriodLock
   alias BackfillWeb.AccountRegisterLive.Data
   alias BackfillWeb.AccountRegisterLive.RegisterSavedViews
@@ -47,8 +47,7 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> assign(:set_balance_form, Data.default_set_balance_form())
       |> assign(:set_balance_saving, false)
       |> assign(:set_balance_current, Decimal.new(0))
-      |> assign(:reconciliation, nil)
-      |> assign(:cleared_ids, MapSet.new())
+      |> Data.assign_reconciliation(nil)
       |> assign(:previously_reconciled_ids, MapSet.new())
       |> assign(:completed_reconciliations, [])
       |> assign(:last_completed_reconciliation_id, nil)
@@ -136,8 +135,7 @@ defmodule BackfillWeb.AccountRegisterLive do
       ) do
     {:noreply,
      socket
-     |> assign(:reconciliation, reconciliation)
-     |> assign(:cleared_ids, MapSet.new())
+     |> Data.assign_reconciliation(reconciliation)
      |> assign(:start_date, date_from)
      |> assign(:end_date, date_to)
      |> Data.load_transactions()}
@@ -147,8 +145,7 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_info({:reconciliation_completed, completed_reconciliation}, socket) do
     {:noreply,
      socket
-     |> assign(:reconciliation, nil)
-     |> assign(:cleared_ids, MapSet.new())
+     |> Data.assign_reconciliation(nil)
      |> assign(:last_completed_reconciliation_id, completed_reconciliation.id)
      |> put_flash(:success, "Reconciliation completed successfully!")
      |> Data.load_transactions()}
@@ -156,10 +153,15 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_info({:reconciliation_cancelled}, socket) do
+    {:noreply, Data.assign_reconciliation(socket, nil)}
+  end
+
+  @impl true
+  def handle_info({:reconciliation_balance_changed, reconciliation}, socket) do
     {:noreply,
      socket
-     |> assign(:reconciliation, nil)
-     |> assign(:cleared_ids, MapSet.new())}
+     |> Data.assign_reconciliation(reconciliation)
+     |> put_flash(:error, "The cleared balance changed. Review the statement again.")}
   end
 
   @impl true
@@ -171,8 +173,6 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_info({:create_adjustment_and_complete, params}, socket) do
     tenant = socket.assigns.tenant
     account = socket.assigns.account
-    reconciliation = params.reconciliation
-    difference = params.difference
 
     adjustment_opts =
       [actor: socket.assigns[:actor]]
@@ -182,35 +182,26 @@ defmodule BackfillWeb.AccountRegisterLive do
         %{"source" => "account_register_reconciliation"}
       )
 
-    case Data.create_balance_adjustment(
+    case BalanceAdjustment.complete_reconciliation(
            tenant,
            account,
-           difference,
-           reconciliation.statement_end_date,
+           params.reconciliation_id,
+           params.difference,
            adjustment_opts
          ) do
-      {:ok, je} ->
-        case Banking.complete_bank_reconciliation(reconciliation, %{adjustment_je_id: je.id},
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, completed} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, nil)
-             |> assign(:cleared_ids, MapSet.new())
-             |> assign(:last_completed_reconciliation_id, completed.id)
-             |> put_flash(:success, "Reconciliation completed with adjustment entry")
-             |> Data.load_transactions()}
+      {:ok, {:balance_changed, reconciliation}} ->
+        {:noreply,
+         socket
+         |> Data.assign_reconciliation(reconciliation)
+         |> put_flash(:error, "The cleared balance changed. Review the adjustment again.")}
 
-          {:error, reason} ->
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Adjustment created but failed to complete reconciliation: #{inspect(reason)}"
-             )}
-        end
+      {:ok, completed} ->
+        {:noreply,
+         socket
+         |> Data.assign_reconciliation(nil)
+         |> assign(:last_completed_reconciliation_id, completed.id)
+         |> put_flash(:success, "Reconciliation completed with adjustment entry")
+         |> Data.load_transactions()}
 
       {:error, reason} ->
         message =

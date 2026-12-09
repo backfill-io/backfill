@@ -5,6 +5,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
 
   alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.TenantsFixtures
@@ -70,6 +71,22 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert Decimal.equal?(report.cleared_balance, "207")
     assert Decimal.equal?(report.statement_balance, "220")
     assert Decimal.equal?(report.difference, "13")
+
+    Backfill.Repo.clear_tenant()
+    assert {:ok, progress} = Reconciliation.progress(reconciliation, ctx.cash, ctx.actor)
+    assert progress.cleared_count == 2
+    assert progress.total_count == 3
+    assert Decimal.equal?(progress.cleared_balance, report.cleared_balance)
+    assert Decimal.equal?(progress.difference, report.difference)
+
+    updated =
+      Banking.remove_reconciled_transaction!(reconciliation, batch.id, tenant: ctx.tenant.id)
+
+    assert {:ok, progress} = Reconciliation.progress(updated, ctx.cash, ctx.actor)
+    assert progress.cleared_count == 1
+    assert progress.total_count == 3
+    assert Decimal.equal?(progress.cleared_balance, 6)
+    assert Decimal.equal?(progress.difference, 214)
   end
 
   test "a credit card payment reduces the balance and its completion adjustment clears once",
@@ -116,7 +133,83 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       assert Decimal.equal?(report.cleared_total, 30)
       assert Decimal.equal?(report.cleared_balance, 130)
       assert Decimal.equal?(report.difference, 0)
+
+      assert {:ok, progress} = Reconciliation.progress(reconciliation, card, ctx.actor)
+      assert Decimal.equal?(progress.cleared_balance, 130)
+      assert progress.cleared_count == 3
     end
+  end
+
+  test "confirming a stale adjustment leaves the statement open and the ledger unchanged", ctx do
+    %{tenant: tenant, cash: cash, reconciliation: statement} = ctx
+
+    actor =
+      Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
+
+    read_opts = [tenant: tenant.id, actor: actor]
+
+    entry =
+      entry!(ctx, ~D[2025-01-20], [
+        %{account_id: cash.id, debit_amount: 20},
+        %{account_id: ctx.offset_account.id, credit_amount: 20}
+      ])
+
+    assert {:ok, reviewed} = Reconciliation.progress(statement, cash, actor)
+    assert Decimal.equal?(reviewed.difference, 210)
+    Banking.add_reconciled_transaction!(statement, entry.id, read_opts)
+
+    assert {:ok, {:balance_changed, current}} =
+             BalanceAdjustment.complete_reconciliation(
+               tenant,
+               cash,
+               statement.id,
+               reviewed.difference,
+               actor: actor
+             )
+
+    assert current.id == statement.id
+    assert current.reconciled_transaction_ids == [entry.id]
+    assert {:ok, refreshed} = Reconciliation.progress(current, cash, actor)
+    assert Decimal.equal?(refreshed.difference, 190)
+
+    persisted = Banking.get_bank_reconciliation!(statement.id, read_opts)
+    assert persisted.status == "in_progress"
+    assert is_nil(persisted.adjustment_je_id)
+    assert Enum.map(Ledger.list_journal_entries!(read_opts), & &1.id) == [entry.id]
+  end
+
+  test "completion without an adjustment rechecks the cleared balance and posts no journal",
+       ctx do
+    %{tenant: tenant, cash: cash, reconciliation: statement} = ctx
+    actor = Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write"])
+    opts = [tenant: tenant.id, actor: actor]
+
+    entry =
+      entry!(ctx, ~D[2025-01-20], [
+        %{account_id: cash.id, debit_amount: 210},
+        %{account_id: ctx.offset_account.id, credit_amount: 210}
+      ])
+
+    selected = Banking.add_reconciled_transaction!(statement, entry.id, opts)
+    assert {:ok, progress} = Reconciliation.progress(selected, cash, actor)
+    assert BalanceAdjustment.statement_balanced?(selected, progress)
+    Banking.remove_reconciled_transaction!(selected, entry.id, opts)
+
+    complete = fn ->
+      BalanceAdjustment.complete_reconciliation(
+        tenant,
+        cash,
+        statement.id,
+        :without_adjustment,
+        opts
+      )
+    end
+
+    assert {:ok, {:balance_changed, current}} = complete.()
+    assert current.status == "in_progress"
+    Banking.add_reconciled_transaction!(current, entry.id, opts)
+    assert {:ok, %{status: "completed", adjustment_je_id: nil}} = complete.()
+    assert Enum.map(Ledger.list_journal_entries!(opts), & &1.id) == [entry.id]
   end
 
   test "refuses a foreign reconciliation, an unauthorized actor, or a bank-feed reconciliation",
@@ -130,6 +223,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
           Actor.for_api_client(other, scopes: ["finance:read"])
         ] do
       assert {:error, :forbidden} = Reconciliation.generate(tenant.id, actor, reconciliation)
+      assert {:error, :forbidden} = Reconciliation.progress(reconciliation, ctx.cash, actor)
     end
 
     assert {:error, :forbidden} =
@@ -166,6 +260,10 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       end
 
     assert error.entry_count == 1
+
+    assert {:error, :unresolved_currency} =
+             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
+
     assert error.start_date == ctx.reconciliation.statement_start_date
     assert error.end_date == ctx.reconciliation.statement_end_date
   end
@@ -223,6 +321,9 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert [%{entry_id: id, amount: amount}] = report.outstanding
     assert id == selected.id
     assert Decimal.equal?(amount, "10")
+
+    assert {:ok, %{cleared_count: 0, total_count: 1}} =
+             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
   end
 
   test "a resolved entry header cannot hide an incomplete selected line", ctx do
@@ -246,6 +347,9 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
       end
 
     assert error.entry_count == 3
+
+    assert {:error, :unresolved_currency} =
+             Reconciliation.progress(ctx.reconciliation, ctx.cash, ctx.actor)
   end
 
   defp reconciliation!(tenant, account, opening, ending) do

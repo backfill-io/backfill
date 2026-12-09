@@ -12,7 +12,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   Data-loading functions accept and return a socket.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, send_update: 2]
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -23,6 +23,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.Reports.Reconciliation
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
 
@@ -559,43 +560,63 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
+  def handle_toggle_cleared(_params, %{assigns: %{reconciliation: nil}} = socket),
+    do: {:noreply, socket}
+
   def handle_toggle_cleared(%{"id" => entry_id}, socket) do
-    reconciliation = socket.assigns.reconciliation
-    cleared_ids = socket.assigns.cleared_ids
-    tenant = socket.assigns.tenant
+    assigns = socket.assigns
+    reconciliation = assigns.reconciliation
+    opts = [tenant: assigns.tenant.id, actor: assigns.actor]
 
-    if reconciliation do
-      if MapSet.member?(cleared_ids, entry_id) do
-        case Banking.remove_reconciled_transaction(reconciliation, entry_id,
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, updated} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, updated)
-             |> assign(:cleared_ids, MapSet.delete(cleared_ids, entry_id))}
+    result =
+      cond do
+        MapSet.member?(assigns.cleared_ids, entry_id) ->
+          Banking.remove_reconciled_transaction(reconciliation, entry_id, opts)
 
-          {:error, _} ->
-            {:noreply, socket}
-        end
-      else
-        case Banking.add_reconciled_transaction(reconciliation, entry_id,
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, updated} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, updated)
-             |> assign(:cleared_ids, MapSet.put(cleared_ids, entry_id))}
+        Enum.any?(
+          assigns.register.transactions,
+          &(&1.entry_id == entry_id and clearable_entry?(reconciliation, &1))
+        ) ->
+          Banking.add_reconciled_transaction(reconciliation, entry_id, opts)
 
-          {:error, _} ->
-            {:noreply, socket}
-        end
+        true ->
+          {:error, :ineligible_entry}
       end
-    else
-      {:noreply, socket}
+
+    case result do
+      {:ok, updated} ->
+        {:noreply, assign_reconciliation(socket, updated)}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not update the cleared selection")}
+    end
+  end
+
+  def clearable_entry?(statement, txn) do
+    txn.entry_status == :posted and is_nil(txn.reverses_entry_id) and
+      Date.compare(txn.entry_date, statement.statement_start_date) != :lt and
+      Date.compare(txn.entry_date, statement.statement_end_date) != :gt
+  end
+
+  def assign_reconciliation(socket, nil) do
+    assign(socket, reconciliation: nil, cleared_ids: MapSet.new(), reconciliation_progress: nil)
+  end
+
+  def assign_reconciliation(socket, reconciliation) do
+    socket =
+      assign(socket,
+        reconciliation: reconciliation,
+        cleared_ids: MapSet.new(reconciliation.reconciled_transaction_ids || [])
+      )
+
+    case Reconciliation.progress(reconciliation, socket.assigns.account, socket.assigns.actor) do
+      {:ok, progress} ->
+        assign(socket, :reconciliation_progress, progress)
+
+      {:error, _reason} ->
+        socket
+        |> assign(:reconciliation_progress, nil)
+        |> put_flash(:error, "Could not calculate the statement's cleared balance")
     end
   end
 

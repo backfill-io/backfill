@@ -8,10 +8,73 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   opening balance, and manual bank account creation with opening balance.
   """
 
-  alias Backfill.Resources.Finance.Account
-  alias Backfill.Resources.Finance.JournalEntry
+  alias Backfill.Banking.CurrencyReconciliation
+  alias Backfill.Domains.Banking
+  alias Backfill.Ledger.Reports.Reconciliation
+  alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
   require Ash.Query
+
+  @doc "Completes a GL statement under lock, optionally posting the reviewed adjustment amount."
+  def complete_reconciliation(tenant, account, reconciliation_id, adjustment, opts) do
+    actor = Keyword.fetch!(opts, :actor)
+    read_opts = [tenant: tenant.id, actor: actor, authorize?: true]
+
+    query =
+      BankReconciliation
+      |> Ash.Query.filter(
+        status == "in_progress" and gl_account_id == ^account.id and is_nil(bank_account_id)
+      )
+      |> Ash.Query.lock(:for_update)
+
+    Ash.transact(
+      BankReconciliation,
+      fn ->
+        with {:ok, statement} <-
+               Banking.get_bank_reconciliation(
+                 reconciliation_id,
+                 Keyword.put(read_opts, :query, query)
+               ),
+             {:ok, progress} <- Reconciliation.progress(statement, account, actor),
+             :ok <- check_difference(statement, progress, adjustment),
+             {:ok, params} <-
+               adjustment_params(tenant, account, adjustment, statement.statement_end_date, opts),
+             {:ok, completed} <-
+               Banking.complete_bank_reconciliation(statement, params, read_opts) do
+          completed
+        end
+      end,
+      tenant: tenant.id
+    )
+  end
+
+  @doc "Checks the cleared difference against this GL statement's currency tolerances."
+  def statement_balanced?(%BankReconciliation{} = statement, %{difference: difference}) do
+    CurrencyReconciliation.balanced?(%{
+      statement
+      | difference: difference,
+        functional_difference: difference
+    })
+  end
+
+  def statement_balanced?(_statement, _progress), do: false
+
+  defp check_difference(statement, progress, :without_adjustment) do
+    if statement_balanced?(statement, progress), do: :ok, else: {:balance_changed, statement}
+  end
+
+  defp check_difference(statement, %{difference: current}, reviewed) do
+    if Decimal.equal?(current, reviewed) and not Decimal.equal?(current, 0),
+      do: :ok,
+      else: {:balance_changed, statement}
+  end
+
+  defp adjustment_params(_tenant, _account, :without_adjustment, _date, _opts), do: {:ok, %{}}
+
+  defp adjustment_params(tenant, account, amount, date, opts) do
+    with {:ok, entry} <- create_balance_adjustment(tenant, account, amount, date, opts),
+         do: {:ok, %{adjustment_je_id: entry.id}}
+  end
 
   @doc """
   Creates a journal entry that adjusts the given account's balance by `adjustment`
@@ -83,7 +146,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   def get_or_create_opening_balance_equity(tenant, actor) do
     case Account
          |> Ash.Query.filter(slot == "opening_balance_equity")
-         |> Ash.read_one(tenant: tenant.id) do
+         |> Ash.read_one(tenant: tenant.id, actor: actor) do
       {:ok, nil} ->
         case Account
              |> Ash.Query.filter(type == "equity")
@@ -92,7 +155,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                  name == "Opening Bal Equity" or
                  code == "3900"
              )
-             |> Ash.read_one(tenant: tenant.id) do
+             |> Ash.read_one(tenant: tenant.id, actor: actor) do
           {:ok, nil} ->
             {:ok, account} =
               Ash.create(

@@ -8,15 +8,16 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   opening balance, and manual bank account creation with opening balance.
   """
 
-  alias Ash.Changeset
+  alias Ash.{Changeset, Query}
+  alias Ash.Error.Changes.InvalidAttribute
   alias Backfill.Banking.CurrencyReconciliation
-  alias Backfill.Domains.Banking
+  alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
-  require Ash.Query
+  require Query
 
   @doc "Completes a GL statement under lock, optionally posting the reviewed adjustment amount."
   def complete_reconciliation(tenant, account, reconciliation_id, adjustment, opts) do
@@ -25,10 +26,10 @@ defmodule Backfill.Ledger.BalanceAdjustment do
 
     query =
       BankReconciliation
-      |> Ash.Query.filter(
+      |> Query.filter(
         status == "in_progress" and gl_account_id == ^account.id and is_nil(bank_account_id)
       )
-      |> Ash.Query.lock(:for_update)
+      |> Query.lock(:for_update)
 
     Ash.transact(
       BankReconciliation,
@@ -105,9 +106,27 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     * `:actor` — the actor for authorization (required for policy checks)
   """
   def create_balance_adjustment(tenant, account, adjustment, as_of_date, opts \\ []) do
-    actor = opts[:actor]
-    opening_balance_equity = get_or_create_opening_balance_equity(tenant, actor)
+    read_opts = [tenant: tenant.id, actor: opts[:actor], authorize?: true]
+    post_opts = Keyword.merge(read_opts, Keyword.take(opts, [:context]))
 
+    Ash.transact(
+      JournalEntry,
+      fn ->
+        # Keep account types and active status stable until both lines are posted.
+        locked = Query.lock(Account, "FOR SHARE")
+
+        with {:ok, target} <-
+               Ledger.get_canonical_account(account.id, Keyword.put(read_opts, :query, locked)),
+             {:ok, offset} <- opening_balance_equity(locked, read_opts),
+             :ok <- validate_offset(target, offset),
+             {:ok, entry} <-
+               post_adjustment(tenant, target, offset, adjustment, as_of_date, post_opts) do
+          entry
+        end
+      end, tenant: tenant.id)
+  end
+
+  defp post_adjustment(tenant, account, opening_balance_equity, adjustment, as_of_date, opts) do
     amount = Decimal.abs(adjustment)
 
     {bank_debit, bank_credit, equity_debit, equity_credit} =
@@ -143,13 +162,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
       ]
     }
 
-    changeset_opts =
-      [tenant: tenant.id, actor: actor, context: opts[:context]]
-      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-
-    JournalEntry
-    |> Ash.Changeset.for_create(:create, entry_params, changeset_opts)
-    |> Ash.create()
+    Ledger.create_journal_entry(entry_params, opts)
   end
 
   @doc "Whether the adjustment debits the account being reconciled."
@@ -159,77 +172,70 @@ defmodule Backfill.Ledger.BalanceAdjustment do
       else: not Decimal.gt?(amount, 0)
   end
 
-  @doc """
-  Finds or creates the Opening Balance Equity account for the given tenant.
-  """
-  def get_or_create_opening_balance_equity(tenant, actor) do
-    case Account
-         |> Ash.Query.filter(slot == "opening_balance_equity")
-         |> Ash.read_one(tenant: tenant.id, actor: actor) do
-      {:ok, nil} ->
-        case Account
-             |> Ash.Query.filter(type == "equity")
-             |> Ash.Query.filter(
-               name == "Opening Balance Equity" or
-                 name == "Opening Bal Equity" or
-                 code == "3900"
-             )
-             |> Ash.read_one(tenant: tenant.id, actor: actor) do
-          {:ok, nil} ->
-            {:ok, account} =
-              Ash.create(
-                Account,
-                %{
-                  tenant_id: tenant.id,
-                  source_system: "manual",
-                  source_id: "opening_balance_equity",
-                  name: "Opening Balance Equity",
-                  code: "3900",
-                  type: "equity",
-                  sub_type: "retained_earnings",
-                  slot: "opening_balance_equity",
-                  active: true
-                },
-                tenant: tenant.id,
-                actor: actor
-              )
+  defp opening_balance_equity(locked, opts) do
+    # The slot is unique among active accounts. An archived assignment can coexist with it.
+    configured =
+      locked
+      |> Query.filter(slot == "opening_balance_equity")
+      |> Query.sort(active: :desc_nils_last, id: :asc)
+      |> Query.limit(1)
 
-            account
-
-          {:ok, account} ->
-            account
-
-          {:error, _} ->
-            create_opening_balance_equity_account(tenant, actor)
-        end
-
-      {:ok, account} ->
-        account
-
-      {:error, _} ->
-        create_opening_balance_equity_account(tenant, actor)
+    case Ash.read_one(configured, opts) do
+      {:ok, nil} -> legacy_opening_balance_equity(locked, opts)
+      result -> result
     end
   end
 
-  defp create_opening_balance_equity_account(tenant, actor) do
-    {:ok, account} =
-      Ash.create(
-        Account,
-        %{
-          tenant_id: tenant.id,
-          source_system: "manual",
-          source_id: "opening_balance_equity_#{System.system_time(:millisecond)}",
-          name: "Opening Balance Equity",
-          code: "3900",
-          type: "equity",
-          sub_type: "retained_earnings",
-          slot: "opening_balance_equity",
-          active: true
-        },
-        tenant: tenant.id,
-        actor: actor
+  defp legacy_opening_balance_equity(locked, opts) do
+    candidates =
+      locked
+      |> Query.filter(
+        active == true and type == "equity" and
+          (name in ["Opening Balance Equity", "Opening Bal Equity"] or code == "3900")
+      )
+      |> Query.limit(2)
+
+    case Ash.read(candidates, opts) do
+      {:ok, []} ->
+        Ledger.create_canonical_account(
+          %{
+            tenant_id: opts[:tenant],
+            source_system: "manual",
+            source_id: Ash.UUID.generate(),
+            name: "Opening Balance Equity",
+            code: "3900",
+            type: "equity",
+            sub_type: "opening_balance",
+            slot: "opening_balance_equity",
+            active: true
+          },
+          opts
+        )
+
+      {:ok, [account]} ->
+        {:ok, account}
+
+      {:ok, [_, _]} ->
+        invalid_offset(
+          "Multiple equity accounts match. Assign the Opening Balance Equity slot to the intended account."
+        )
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp validate_offset(%{id: id}, %{id: id}),
+    do:
+      invalid_offset(
+        "An account cannot offset itself. Choose a different Opening Balance Equity account."
       )
 
-    account
-  end
+  defp validate_offset(_target, %{active: true, type: "equity"}), do: :ok
+
+  defp validate_offset(_target, _offset),
+    do: invalid_offset("Opening Balance Equity must be an active equity account.")
+
+  defp invalid_offset(message),
+    do: {:error, InvalidAttribute.exception(field: :offset_account_id, message: message)}
 end

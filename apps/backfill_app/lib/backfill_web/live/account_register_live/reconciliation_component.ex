@@ -163,7 +163,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         send(
           self(),
           {:put_flash, :error,
-           Data.reconciliation_error_message(reason, "Could not start the reconciliation.")}
+           Data.register_error_message(reason, "Could not start the reconciliation.")}
         )
 
         {:noreply, socket}
@@ -204,7 +204,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           send(
             self(),
             {:put_flash, :error,
-             Data.reconciliation_error_message(reason, "Could not complete the reconciliation.")}
+             Data.register_error_message(reason, "Could not complete the reconciliation.")}
           )
 
           {:noreply, socket}

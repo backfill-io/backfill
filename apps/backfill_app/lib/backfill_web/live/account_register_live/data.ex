@@ -541,9 +541,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
            |> load_transactions()}
 
         {:error, reason} ->
-          message =
-            PeriodLock.period_closed_reason(reason) ||
-              "Failed to create adjustment: #{inspect(reason)}"
+          message = register_error_message(reason, "Could not post the balance adjustment.")
 
           {:noreply,
            socket
@@ -575,23 +573,29 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     {:noreply, socket}
   end
 
-  def reconciliation_error_message(:unresolved_currency, _fallback),
+  def register_error_message(:unresolved_currency, _fallback),
     do: "Ledger currency is unresolved for the statement balances"
 
-  def reconciliation_error_message(reason, fallback) do
+  def register_error_message(reason, fallback) do
     errors =
       case reason do
         %Ash.Error.Invalid{errors: errors} -> errors
         error -> [error]
       end
 
-    Enum.find_value(errors, fallback, fn
+    Enum.find_value(errors, PeriodLock.period_closed_reason(reason) || fallback, fn
       %Ash.Error.Changes.InvalidAttribute{field: :gl_account_id, message: message}
       when is_binary(message) ->
         message <> " Cancel this form and choose Reconcile account to resume the draft."
 
       %Ash.Error.Changes.InvalidAttribute{field: field, message: message}
-      when field in [:statement_start_date, :statement_end_date, :status, :functional_currency] and
+      when field in [
+             :statement_start_date,
+             :statement_end_date,
+             :status,
+             :functional_currency,
+             :offset_account_id
+           ] and
              is_binary(message) ->
         message
 

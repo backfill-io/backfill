@@ -206,11 +206,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
       {:error, reason} ->
         message =
-          PeriodLock.period_closed_reason(reason) ||
-            Data.reconciliation_error_message(
-              reason,
-              "Could not post the reconciliation adjustment."
-            )
+          Data.register_error_message(reason, "Could not post the reconciliation adjustment.")
 
         {:noreply, put_flash(socket, :error, message)}
     end

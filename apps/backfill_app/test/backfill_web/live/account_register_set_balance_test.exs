@@ -16,18 +16,13 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
       Backfill.Repo.put_tenant(ctx.tenant.id)
       account = gl_account!(ctx.tenant, %{type: unquote(type), sub_type: unquote(sub_type)})
 
-      offset =
-        gl_account!(ctx.tenant, %{
-          name: "Opening Balance Equity",
-          type: "equity",
-          sub_type: "opening_balance",
-          slot: "opening_balance_equity"
-        })
+      offset = opening_balance_equity!(ctx.tenant)
 
       {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{account.id}")
       actor = ctx.conn.assigns.actor
 
       set_balance(view, ~D[2026-01-01], "12.50")
+      assert has_element?(view, "#flash-success", "Balance adjusted successfully")
 
       assert Decimal.equal?(
                Explorer.balance(ctx.tenant.id, actor, account.id, ~D[2026-01-01]).balance,
@@ -35,6 +30,7 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
              )
 
       set_balance(view, ~D[2026-01-02], "-2.75")
+      assert has_element?(view, "#flash-success", "Balance adjusted successfully")
 
       assert Decimal.equal?(
                Explorer.balance(ctx.tenant.id, actor, account.id, ~D[2026-01-02]).balance,
@@ -48,6 +44,36 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
     end
   end
 
+  test "Set Balance explains why an equity account cannot offset itself", %{
+    tenant: tenant,
+    conn: conn
+  } do
+    Backfill.Repo.put_tenant(tenant.id)
+
+    offset = opening_balance_equity!(tenant)
+
+    {:ok, view, _} = live(conn, ~p"/ledger/accounts/#{offset.id}")
+    set_balance(view, ~D[2026-01-01], "12.50")
+
+    assert has_element?(
+             view,
+             "#flash-error",
+             "An account cannot offset itself. Choose a different Opening Balance Equity account."
+           )
+
+    assert has_element?(view, "form[phx-submit='save_set_balance']")
+    assert [] == Ledger.list_journal_entries!(tenant: tenant.id, actor: conn.assigns.actor)
+  end
+
+  defp opening_balance_equity!(tenant) do
+    gl_account!(tenant, %{
+      name: "Opening Balance Equity",
+      type: "equity",
+      sub_type: "opening_balance",
+      slot: "opening_balance_equity"
+    })
+  end
+
   defp set_balance(view, date, amount) do
     view |> element("button[phx-click='open_set_balance_modal']") |> render_click()
 
@@ -57,8 +83,6 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
       balance: amount
     })
     |> render_submit()
-
-    assert has_element?(view, "#flash-success", "Balance adjusted successfully")
   end
 
   defp assert_journal(entry, debit_id, credit_id, amount) do

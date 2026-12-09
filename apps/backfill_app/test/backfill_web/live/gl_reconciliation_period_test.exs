@@ -34,6 +34,26 @@ defmodule BackfillWeb.GLReconciliationPeriodTest do
     assert Decimal.equal?(statement.ending_book_balance, 125)
   end
 
+  test "a fractional-cent cleared difference cannot be previewed as a rounded adjustment", ctx do
+    deposit = deposit!(ctx, ~D[2026-01-03], Decimal.new("0.996"))
+
+    {:ok, view, _} =
+      live(
+        ctx.conn,
+        ~p"/ledger/accounts/#{ctx.cash.id}?start_date=2026-01-01&end_date=2026-01-31"
+      )
+
+    begin_statement(view, "2026-01-01", "2026-01-31", "1.00")
+    view |> element(checkbox(deposit)) |> render_click()
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+
+    assert has_element?(view, "#flash-error", "USD amounts can have at most 2 decimal places")
+    refute has_element?(view, "#reconciliation-adjustment-form")
+
+    assert [%{status: "in_progress", adjustment_je_id: nil}] =
+             Banking.list_gl_reconciliations_for_account!(ctx.cash.id, tenant: ctx.tenant.id)
+  end
+
   test "an inverted period leaves the form open and creates no statement", ctx do
     {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.cash.id}")
     begin_statement(view, "2026-02-10", "2026-02-01", "10")

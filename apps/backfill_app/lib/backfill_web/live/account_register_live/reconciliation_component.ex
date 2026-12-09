@@ -118,32 +118,18 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   @impl true
   def handle_event("update_reconcile_form", params, socket) do
-    form = socket.assigns.reconcile_form
-
-    new_form =
-      form
-      |> Map.put(
-        "statement_start_date",
-        params["statement_start_date"] || form["statement_start_date"]
-      )
-      |> Map.put("statement_end_date", params["statement_end_date"] || form["statement_end_date"])
-      |> Map.put(
-        "statement_ending_balance",
-        params["statement_ending_balance"] || form["statement_ending_balance"]
-      )
-
-    {:noreply, assign(socket, :reconcile_form, new_form)}
+    {:noreply, update_reconcile_form(socket, params)}
   end
 
   @impl true
-  def handle_event("begin_reconciliation", _params, socket) do
+  def handle_event("begin_reconciliation", params, socket) do
+    socket = update_reconcile_form(socket, params)
     tenant = socket.assigns.tenant
     account = socket.assigns.account
     form = socket.assigns.reconcile_form
 
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
-         {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
          {:ok, reconciliation} <-
            ReconciliationOpening.start_statement(
              tenant,
@@ -151,7 +137,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
              socket.assigns.actor,
              start_date,
              end_date,
-             statement_balance
+             unformat_balance(form["statement_ending_balance"])
            ) do
       send(self(), {:reconciliation_started, reconciliation})
       send(self(), {:put_flash, :info, "Reconciliation started"})
@@ -165,10 +151,6 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
            Data.register_error_message(reason, "Could not start the reconciliation.")}
         )
 
-        {:noreply, socket}
-
-      _invalid_input ->
-        send(self(), {:put_flash, :error, "Invalid date or balance format"})
         {:noreply, socket}
     end
   end
@@ -217,23 +199,26 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   def handle_event(
         "show_adjustment",
         _params,
-        %{assigns: %{reconciliation: %{statement_end_date: date}}} = socket
+        %{assigns: %{reconciliation: statement, progress: %{difference: difference}}} = socket
       ) do
     opts =
       Keyword.put(statement_opts(socket), :query,
         select: [:books_closed_through, :closing_date_enforcement]
       )
 
-    case Platform.get_tenant(socket.assigns.tenant.id, opts) do
-      {:ok, tenant} ->
-        period = adjustment_period(tenant, date, socket.assigns.actor)
-        {:noreply, assign(socket, :adjustment_period, period)}
+    with {:ok, _amount} <- BalanceAdjustment.cast_adjustment(statement, difference),
+         {:ok, tenant} <- Platform.get_tenant(socket.assigns.tenant.id, opts) do
+      period = adjustment_period(tenant, statement.statement_end_date, socket.assigns.actor)
+      {:noreply, assign(socket, :adjustment_period, period)}
+    else
+      {:error, reason} ->
+        message =
+          Data.register_error_message(
+            reason,
+            "Could not check the closing date for this adjustment."
+          )
 
-      {:error, _reason} ->
-        send(
-          self(),
-          {:put_flash, :error, "Could not check the closing date for this adjustment."}
-        )
+        send(self(), {:put_flash, :error, message})
 
         {:noreply, assign(socket, :adjustment_period, nil)}
     end
@@ -273,7 +258,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     ~H"""
     <div>
       <%= if @reconciling && is_nil(@reconciliation) do %>
-        <.reconciliation_setup_modal form={@reconcile_form} myself={@myself} />
+        <.reconciliation_setup_modal form={@reconcile_form} currency={@tenant.functional_currency} myself={@myself} />
       <% end %>
 
       <%= if @reconciliation && @progress do %>
@@ -304,6 +289,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # ===========================================================================
 
   attr(:form, :map, required: true)
+  attr(:currency, :string, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_setup_modal(assigns) do
@@ -349,19 +335,16 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           </div>
 
           <div>
-            <label class="label">
-              <span class="label-text font-medium">Statement Ending Balance</span>
+            <label for="reconciliation-ending-balance" class="label">
+              <span class="label-text font-medium">Statement Ending Balance ({@currency})</span>
             </label>
-            <div class="relative">
-              <span class="absolute left-3 top-1/2 -translate-y-1/2 text-base-content/50">$</span>
-              <input
-                type="text"
-                name="statement_ending_balance"
-                value={@form["statement_ending_balance"]}
-                placeholder="0.00"
-                class="input input-bordered w-full pl-7"
-              />
-            </div>
+            <input
+              id="reconciliation-ending-balance"
+              type="text"
+              name="statement_ending_balance"
+              value={@form["statement_ending_balance"]}
+              class="input input-bordered w-full"
+            />
             <p class="text-xs text-base-content/50 mt-1">
               Enter the ending balance from your bank or credit card statement.
             </p>
@@ -610,15 +593,20 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   defp format_balance_for_input(%Decimal{} = balance), do: Decimal.to_string(balance)
   defp format_balance_for_input(_), do: ""
 
-  defp parse_decimal(str) when is_binary(str) do
-    str
-    |> String.replace(",", "")
-    |> String.replace("$", "")
-    |> String.trim()
-    |> Decimal.parse()
+  defp update_reconcile_form(socket, params) do
+    form = socket.assigns.reconcile_form
+    assign(socket, :reconcile_form, Map.merge(form, Map.take(params, Map.keys(form))))
   end
 
-  defp parse_decimal(_), do: :error
+  defp unformat_balance(value) when is_binary(value) do
+    number = value |> String.trim() |> String.replace(~r/\A([+-]?)\$\s*/, "\\1")
+
+    if Regex.match?(~r/\A[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\z/, number),
+      do: String.replace(number, ",", ""),
+      else: number
+  end
+
+  defp unformat_balance(_), do: nil
 
   defp adjustment_period(tenant, date, actor) do
     cond do

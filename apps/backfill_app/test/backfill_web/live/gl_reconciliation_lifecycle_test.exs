@@ -35,6 +35,41 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 10)
   end
 
+  test "Begin validates the submitted ending balance and lets the user correct it", ctx do
+    view = open_register(ctx)
+    start(view)
+    dates = %{statement_start_date: "2026-01-01", statement_end_date: "2026-01-31"}
+
+    for {amount, message} <- [
+          {"100O.00", "Enter a valid amount"},
+          {"1.004", "USD amounts can have at most 2 decimal places"},
+          {"1,00.00", "Enter a valid amount"},
+          {"1$00.00", "Enter a valid amount"}
+        ] do
+      view
+      |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, amount))
+      |> render_submit()
+
+      assert has_element?(view, "#flash-error", message)
+
+      assert has_element?(
+               view,
+               "#reconcile-form input[name=statement_ending_balance][value='#{amount}']"
+             )
+
+      assert [] = statements(ctx)
+    end
+
+    view
+    |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, "-$1,234.50"))
+    |> render_submit()
+
+    assert [%{status: "in_progress", statement_currency: "USD"} = statement] = statements(ctx)
+    assert Decimal.equal?(statement.statement_ending_balance, "-1234.50")
+    assert Decimal.equal?(statement.functional_statement_ending_balance, "-1234.50")
+    assert [] == Ledger.list_journal_entries!(ctx.opts)
+  end
+
   test "confirming a USD adjustment after the ledger switches to EUR leaves the draft open",
        ctx do
     view = open_register(ctx)

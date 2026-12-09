@@ -592,6 +592,11 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       when field in [
              :statement_start_date,
              :statement_end_date,
+             :statement_ending_balance,
+             :functional_statement_ending_balance,
+             :functional_ending_book_balance,
+             :functional_difference,
+             :adjustment_amount,
              :status,
              :functional_currency,
              :offset_account_id

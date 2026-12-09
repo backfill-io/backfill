@@ -2118,7 +2118,10 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
         fx_rate: 1,
         functional_statement_ending_balance: 0,
         functional_ending_book_balance: 0
-      }, tenant: ctx.tenant.id, actor: ctx.actor)
+      },
+      tenant: ctx.tenant.id,
+      actor: ctx.actor
+    )
   end
 
   test "legacy posted row records one unattributed baseline and chains authenticated successors",

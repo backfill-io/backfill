@@ -30,6 +30,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
   alias Ash.Changeset
   alias Ash.Error.Changes.InvalidAttribute
+  alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
   alias Backfill.Ledger.Validations.GLStatementAmount
 
@@ -353,7 +354,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
       change(
         after_action(fn _changeset, statement, context ->
-          Backfill.Ledger.BalanceAdjustment.verify_completed_statement(statement, context.actor)
+          BalanceAdjustment.verify_completed_statement(statement, context.actor)
         end),
         where: [present(:gl_account_id), absent(:bank_account_id)]
       )

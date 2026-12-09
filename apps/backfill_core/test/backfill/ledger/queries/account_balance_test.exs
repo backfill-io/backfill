@@ -4,6 +4,7 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
   use Backfill.DataCase, async: false
 
   alias Backfill.Domains.Ledger
+  alias Backfill.Ledger.JournalEntryReversal
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.TenantsFixtures
 
@@ -473,7 +474,7 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
       reversal =
         original
         |> Ash.load!(:lines, opts)
-        |> Backfill.Ledger.JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
+        |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
           entry_date: ~D[2025-01-05]
         )
         |> Ledger.create_journal_entry!(opts)
@@ -485,7 +486,12 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
           ctx.tenant.id,
           ctx.cash_id,
           ~D[2025-01-01],
-          ~D[2025-01-31], status_filter: filter, page_size: 1, page: page, sort_order: order)
+          ~D[2025-01-31],
+          status_filter: filter,
+          page_size: 1,
+          page: page,
+          sort_order: order
+        )
       end
 
       for {filter, page, order, entry, running} <- [

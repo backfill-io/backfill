@@ -17,11 +17,8 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
   alias Backfill.TenantContext
 
-  # All statuses that appear in the GL (for display/listing)
+  # Both sides of a reversal affect the books on their respective entry dates.
   @gl_statuses [:posted, :pending_reversal, :reversed]
-  # Reversed originals and their posted reversal entries both remain part of the
-  # immutable GL; their entry dates determine when they net to zero.
-  @active_gl_statuses @gl_statuses
   @default_page_size 50
   @max_page_size 200
 
@@ -185,8 +182,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     TenantContext.with(tenant_id, fn ->
       CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, start_date, end_date)
 
-      statuses =
-        if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
+      statuses = balance_statuses(opts)
 
       query =
         from(l in JournalEntryLine,
@@ -262,8 +258,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     TenantContext.with(tenant_id, fn ->
       CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, nil, as_of_date)
 
-      statuses =
-        if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
+      statuses = balance_statuses(opts)
 
       query =
         from(l in JournalEntryLine,
@@ -338,7 +333,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       page = max(1, opts[:page] || 1)
       page_size = min(opts[:page_size] || @default_page_size, @max_page_size)
       sort_order = if opts[:sort_order] == :desc, do: :desc, else: :asc
-      book_statuses = if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
+      book_statuses = balance_statuses(opts)
 
       display_statuses =
         if opts[:status_filter] in ["", "draft"], do: [:draft | @gl_statuses], else: book_statuses
@@ -453,6 +448,10 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       )
 
     Repo.one(query) || %{name: nil, type: nil, code: nil}
+  end
+
+  defp balance_statuses(opts) do
+    if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
   end
 
   defp filter_register_lines(query, "posted"),

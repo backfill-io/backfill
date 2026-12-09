@@ -5,6 +5,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
@@ -1407,7 +1408,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       actor = Backfill.Actor.new(ctx.user, tenant, ctx.tenant_user)
 
       assert {:ok, report} =
-               Backfill.Banking.ReconciliationReport.read(tenant.id, actor, saved.id)
+               ReconciliationReport.read(tenant.id, actor, saved.id)
 
       assert report.balanced?
       assert Enum.map(report.cleared_transactions, & &1.entry_id) == [last.id]

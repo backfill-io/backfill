@@ -10,6 +10,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
 
   alias Ash.{Changeset, Query}
   alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Forbidden
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
@@ -83,7 +84,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
          )}
 
       {:error, :forbidden} ->
-        {:error, Ash.Error.Forbidden.exception([])}
+        {:error, Forbidden.exception([])}
 
       {:error, error} ->
         {:error, error}

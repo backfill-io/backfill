@@ -202,7 +202,9 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
                ctx.tenant,
                ctx.account,
                Decimal.new(10),
-               ~D[2026-02-01], actor: ctx.actor)
+               ~D[2026-02-01],
+               actor: ctx.actor
+             )
 
     assert {:error, error} =
              Banking.complete_bank_reconciliation(draft, %{adjustment_je_id: entry.id}, ctx.opts)

@@ -1,0 +1,162 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule Backfill.Ledger.Reports.ReconciliationTest do
+  use Backfill.DataCase, async: true
+
+  alias Backfill.Actor
+  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.Reports.Reconciliation
+  alias Backfill.Ledger.UnresolvedCurrencyError
+  alias Backfill.TenantsFixtures
+
+  setup do
+    tenant = TenantsFixtures.tenant_fixture()
+    cash = account!(tenant, "Cash", "asset")
+    offset_account = account!(tenant, "Revenue", "revenue")
+
+    reconciliation =
+      Banking.create_gl_reconciliation!(
+        %{
+          tenant_id: tenant.id,
+          gl_account_id: cash.id,
+          statement_start_date: ~D[2025-01-01],
+          statement_end_date: ~D[2025-01-31],
+          statement_currency: "USD",
+          functional_currency: "USD",
+          fx_rate: 1,
+          beginning_balance: 10,
+          statement_ending_balance: 220,
+          functional_statement_ending_balance: 220,
+          functional_ending_book_balance: 220
+        },
+        tenant: tenant.id
+      )
+
+    %{
+      tenant: tenant,
+      actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
+      cash: cash,
+      offset_account: offset_account,
+      reconciliation: reconciliation
+    }
+  end
+
+  test "includes every eligible line and its functional amount through the statement end", ctx do
+    debits =
+      for i <- 1..201, do: %{account_id: ctx.cash.id, debit_amount: 1, memo: "Cash line #{i}"}
+
+    batch =
+      entry!(
+        ctx,
+        ~D[2025-01-01],
+        debits ++ [%{account_id: ctx.offset_account.id, credit_amount: 201}]
+      )
+
+    credit_lines = [
+      %{account_id: ctx.cash.id, credit_amount: 4},
+      %{account_id: ctx.offset_account.id, debit_amount: 4}
+    ]
+
+    credit = entry!(ctx, ~D[2025-01-31], credit_lines)
+    outstanding = entry!(ctx, ~D[2025-01-31], credit_lines)
+
+    for date <- [~D[2024-12-31], ~D[2025-02-01]], do: entry!(ctx, date, credit_lines)
+
+    for status <- [:draft, :reversed, :pending_reversal],
+        do: entry!(ctx, ~D[2025-01-15], credit_lines, %{status: status})
+
+    entry!(ctx, ~D[2025-01-15], credit_lines, %{reverses_entry_id: batch.id})
+
+    reconciliation =
+      Banking.update_bank_reconciliation!(
+        ctx.reconciliation,
+        %{reconciled_transaction_ids: [batch.id, credit.id]},
+        tenant: ctx.tenant.id
+      )
+
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, reconciliation)
+    assert length(report.cleared) == 202
+
+    assert Enum.map(Enum.take(report.cleared, 201), & &1.line_memo) ==
+             Enum.map(1..201, &"Cash line #{&1}")
+
+    assert List.last(report.cleared).entry_id == credit.id
+    assert Decimal.equal?(List.last(report.cleared).amount, "-4")
+    assert Enum.map(report.outstanding, & &1.entry_id) == [outstanding.id]
+    assert Decimal.equal?(report.opening, "10")
+    assert Decimal.equal?(report.cleared_total, "197")
+    assert Decimal.equal?(report.cleared_balance, "207")
+    assert Decimal.equal?(report.statement_balance, "220")
+    assert Decimal.equal?(report.difference, "13")
+  end
+
+  test "refuses a foreign reconciliation, an unauthorized actor, or a bank-feed reconciliation",
+       ctx do
+    %{tenant: tenant, reconciliation: reconciliation} = ctx
+    other = TenantsFixtures.tenant_fixture()
+
+    for actor <- [
+          nil,
+          Actor.for_api_client(tenant, scopes: ["banking:read"]),
+          Actor.for_api_client(other, scopes: ["finance:read"])
+        ] do
+      assert {:error, :forbidden} = Reconciliation.generate(tenant.id, actor, reconciliation)
+    end
+
+    assert {:error, :forbidden} =
+             Reconciliation.generate(
+               other.id,
+               Actor.for_api_client(other, scopes: ["finance:read"]),
+               reconciliation
+             )
+
+    assert {:error, :not_gl_reconciliation} =
+             Reconciliation.generate(tenant.id, ctx.actor, %{
+               reconciliation
+               | bank_account_id: Ash.UUID.generate()
+             })
+
+    assert {:error, :missing_gl_account} =
+             Reconciliation.generate(tenant.id, ctx.actor, %{reconciliation | gl_account_id: nil})
+  end
+
+  test "preserves the guard against unresolved functional amounts", ctx do
+    entry!(
+      ctx,
+      ~D[2025-01-05],
+      [
+        %{account_id: ctx.cash.id, debit_amount: 10},
+        %{account_id: ctx.offset_account.id, credit_amount: 10}
+      ],
+      %{currency: "EUR"}
+    )
+
+    assert_raise UnresolvedCurrencyError, fn ->
+      Reconciliation.generate(ctx.tenant.id, ctx.actor, ctx.reconciliation)
+    end
+  end
+
+  defp account!(tenant, name, type) do
+    Ledger.create_canonical_account!(
+      %{tenant_id: tenant.id, source_system: "test", source_id: name, name: name, type: type},
+      tenant: tenant.id
+    )
+  end
+
+  defp entry!(ctx, date, lines, attrs \\ %{}) do
+    lines =
+      lines
+      |> Enum.with_index(1)
+      |> Enum.map(fn {line, i} ->
+        Map.merge(line, %{line_number: i, tenant_id: ctx.tenant.id})
+      end)
+
+    Ledger.create_journal_entry!(
+      Map.merge(
+        %{tenant_id: ctx.tenant.id, status: :posted, entry_date: date, lines: lines},
+        attrs
+      ),
+      tenant: ctx.tenant.id
+    )
+  end
+end

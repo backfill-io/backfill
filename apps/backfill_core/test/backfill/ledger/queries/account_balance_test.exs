@@ -447,6 +447,65 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
       assert Decimal.equal?(txn.running_balance, Decimal.new("700.00"))
     end
 
+    test "filters before paging while retaining posted balances across hidden rows", ctx do
+      opts = [tenant: ctx.tenant.id]
+
+      deposit = fn day, status, amount ->
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: ctx.tenant.id,
+            entry_date: Date.new!(2025, 1, day),
+            status: status,
+            lines: [
+              %{line_number: 1, account_id: ctx.cash_id, debit_amount: amount},
+              %{line_number: 2, account_id: ctx.revenue_id, credit_amount: amount}
+            ]
+          },
+          opts
+        )
+      end
+
+      deposit.(1, :posted, 10)
+      first_draft = deposit.(2, :draft, 99)
+      original = deposit.(3, :posted, 20)
+      second_draft = deposit.(4, :draft, 88)
+
+      reversal =
+        original
+        |> Ash.load!(:lines, opts)
+        |> Backfill.Ledger.JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
+          entry_date: ~D[2025-01-05]
+        )
+        |> Ledger.create_journal_entry!(opts)
+
+      Ledger.mark_reversed_journal_entry!(original, opts)
+
+      read = fn filter, page, order ->
+        AccountBalance.transactions_by_id(
+          ctx.tenant.id,
+          ctx.cash_id,
+          ~D[2025-01-01],
+          ~D[2025-01-31], status_filter: filter, page_size: 1, page: page, sort_order: order)
+      end
+
+      for {filter, page, order, entry, running} <- [
+            {"draft", 1, :asc, first_draft, 10},
+            {"draft", 1, :desc, second_draft, 30},
+            {"reversed", 1, :asc, original, 30},
+            {"reversed", 2, :asc, reversal, 10}
+          ] do
+        assert %{transactions: [row], total_count: 2, total_pages: 2} =
+                 result = read.(filter, page, order)
+
+        assert row.entry_id == entry.id
+        assert Decimal.equal?(row.running_balance, running)
+        assert Decimal.equal?(result.closing_balance, 10)
+      end
+
+      assert read.("posted", 1, :asc).total_count == 1
+      assert read.("", 1, :asc).total_count == 5
+    end
+
     test "supports pagination", %{tenant: tenant, cash_id: cash_id} do
       # Create 5 entries
       for i <- 1..5 do

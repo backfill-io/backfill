@@ -150,20 +150,27 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       end
     end
 
-    test "filter_status filters by status", %{conn: conn, account: account} do
-      {:ok, view, _html} = live(conn, ~p"/ledger/accounts/#{account.id}")
+    test "the status selector displays drafts without changing the book balance", ctx do
+      draft =
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: ctx.tenant.id,
+            entry_date: Date.utc_today(),
+            status: :draft,
+            memo: "Draft office expense",
+            lines: [
+              %{line_number: 1, account_id: ctx.account.id, debit_amount: 25},
+              %{line_number: 2, account_id: ctx.expense_account.id, credit_amount: 25}
+            ]
+          },
+          tenant: ctx.tenant.id
+        )
 
-      # Filter by "all" status
-      if has_element?(view, "[phx-click='filter_status']") do
-        view
-        |> element("[phx-click='filter_status'][phx-value-status='all']")
-        |> render_click()
-
-        html = render(view)
-        assert html =~ "Cash Account" or html =~ "Account Register"
-      else
-        assert true
-      end
+      {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.account.id}")
+      form(view, "form[phx-change=filter_status]", %{status: "draft"}) |> render_change()
+      assert has_element?(view, ~s(tr[phx-value-entry-id="#{draft.id}"]))
+      refute has_element?(view, ~s(tr[phx-value-entry-id="#{ctx.journal_entry.id}"]))
+      assert has_element?(view, "tr", "$100.00")
     end
 
     test "open_set_balance_modal opens modal", %{conn: conn, account: account} do

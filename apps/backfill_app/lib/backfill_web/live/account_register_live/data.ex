@@ -77,7 +77,8 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
           end_date,
           page: page,
           page_size: page_size,
-          sort_order: socket.assigns.sort_order
+          sort_order: socket.assigns.sort_order,
+          status_filter: socket.assigns.status_filter
         )
 
       socket =
@@ -86,11 +87,10 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         |> load_eligible_ids(register.transactions)
 
       grouped =
-        register.transactions
-        |> group_reversed_transactions(
+        group_reversed_transactions(
+          register.transactions,
           MapSet.union(socket.assigns.eligible_ids, socket.assigns.cleared_ids)
         )
-        |> filter_by_status(socket.assigns.status_filter)
 
       socket
       |> assign(:register, register)
@@ -189,24 +189,6 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   defp selectable_pair_member?(txn, reversal, ids) do
     txn.entry_id in ids or txn.reverses_entry_id in ids or
       (reversal != nil and reversal.entry_id in ids)
-  end
-
-  defp filter_by_status(grouped, ""), do: grouped
-
-  defp filter_by_status(grouped, "reversed") do
-    Enum.filter(grouped, fn
-      {:reversed_group, _, _} -> true
-      {:active, txn} -> txn.entry_status == :reversed or not is_nil(txn.reverses_entry_id)
-    end)
-  end
-
-  defp filter_by_status(grouped, status_str) do
-    status = String.to_existing_atom(status_str)
-
-    Enum.filter(grouped, fn
-      {:active, txn} -> txn.entry_status == status
-      {:reversed_group, _, _} -> false
-    end)
   end
 
   # ============================================================================

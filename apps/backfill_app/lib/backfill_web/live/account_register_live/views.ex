@@ -71,7 +71,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                   <ul tabindex="0" class="dropdown-content z-10 menu p-1 shadow-lg bg-base-100 rounded-lg border border-neutral w-52 mt-1">
                     <li>
                       <button phx-click="start_reconciliation" disabled={@reconciliation != nil} class="text-base-content">
-                        <.icon name="hero-play" class="size-4" /> Start Reconciliation
+                        <.icon name="hero-play" class="size-4" /> Reconcile account
                       </button>
                     </li>
                     <li>

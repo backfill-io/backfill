@@ -564,6 +564,31 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     {:noreply, socket}
   end
 
+  def reconciliation_error_message(:unresolved_currency, _fallback),
+    do: "Ledger currency is unresolved for the statement balances"
+
+  def reconciliation_error_message(reason, fallback) do
+    errors =
+      case reason do
+        %Ash.Error.Invalid{errors: errors} -> errors
+        error -> [error]
+      end
+
+    Enum.find_value(errors, fallback, fn
+      %Ash.Error.Changes.InvalidAttribute{field: :gl_account_id, message: message}
+      when is_binary(message) ->
+        message <> " Cancel this form and choose Reconcile account to resume the draft."
+
+      %Ash.Error.Changes.InvalidAttribute{field: field, message: message}
+      when field in [:statement_start_date, :statement_end_date, :status, :functional_currency] and
+             is_binary(message) ->
+        message
+
+      _error ->
+        nil
+    end)
+  end
+
   def handle_export_csv(socket) do
     visible_transactions = visible_transactions_from_groups(socket.assigns.grouped_transactions)
 
@@ -592,7 +617,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   def handle_toggle_cleared(%{"id" => entry_id}, socket) do
     assigns = socket.assigns
     reconciliation = assigns.reconciliation
-    opts = [tenant: assigns.tenant.id, actor: assigns.actor]
+    opts = [tenant: assigns.tenant.id, actor: assigns.actor, authorize?: true]
 
     result =
       cond do
@@ -616,8 +641,28 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       {:ok, updated} ->
         {:noreply, assign_reconciliation(socket, updated)}
 
-      {:error, _} ->
+      {:error, :ineligible_entry} ->
         {:noreply, put_flash(socket, :error, "Could not update the cleared selection")}
+
+      {:error, _reason} ->
+        socket =
+          case Banking.open_gl_reconciliation(assigns.account.id, opts) do
+            {:ok, %{id: id} = current} when id == reconciliation.id ->
+              assign_reconciliation(socket, current)
+
+            {:ok, _other_or_closed} ->
+              socket |> assign_reconciliation(nil) |> load_transactions()
+
+            {:error, _reason} ->
+              socket
+          end
+
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Could not update the cleared selection. Review the current statement."
+         )}
     end
   end
 

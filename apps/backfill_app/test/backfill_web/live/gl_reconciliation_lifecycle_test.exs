@@ -1,0 +1,124 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.GLReconciliationLifecycleTest do
+  use BackfillWeb.ConnCase
+
+  import BackfillWeb.ReconciliationFixtures
+  import Phoenix.LiveViewTest
+
+  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.Explorer
+
+  setup [:register_and_log_in_user]
+
+  setup %{tenant: tenant, conn: conn} do
+    Backfill.Repo.put_tenant(tenant.id)
+    %{cash: gl_account!(tenant), opts: [tenant: tenant.id, actor: conn.assigns.actor]}
+  end
+
+  test "starting the same completed January again leaves a single adjustment", ctx do
+    view = open_register(ctx)
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], "10")
+    post_adjustment(view)
+
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], "10")
+
+    assert has_element?(view, "#flash-error")
+    refute has_element?(view, "button[phx-click='show_adjustment']")
+    assert [%{status: "completed", adjustment_je_id: id}] = statements(ctx)
+    assert [%{id: ^id}] = Ledger.list_journal_entries!(ctx.opts)
+    assert Decimal.equal?(book_balance(ctx, ~D[2026-01-31]), 10)
+  end
+
+  test "February waits for January and uses January's completed ending balance", ctx do
+    january_tab = open_register(ctx)
+    february_tab = open_register(ctx)
+    start(january_tab)
+    start(february_tab)
+    submit_period(january_tab, ~D[2026-01-01], ~D[2026-01-31], "10")
+    submit_period(february_tab, ~D[2026-02-01], ~D[2026-02-28], "10")
+
+    assert has_element?(february_tab, "#flash-error", "open reconciliation")
+    assert has_element?(february_tab, "#reconcile-form")
+    february_tab |> element("button[phx-click='cancel_reconciliation']") |> render_click()
+    assert [%{statement_end_date: ~D[2026-01-31], status: "in_progress"}] = statements(ctx)
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+
+    post_adjustment(january_tab)
+    start(january_tab)
+    submit_period(january_tab, ~D[2026-02-01], ~D[2026-02-28], "10")
+    january_tab |> element("button[phx-click='complete_reconciliation']") |> render_click()
+    assert render(january_tab) =~ "Reconciliation completed successfully"
+
+    assert [january, february] = Enum.sort_by(statements(ctx), & &1.statement_end_date, Date)
+    assert january.status == "completed"
+    assert february.status == "completed"
+    assert Decimal.equal?(february.beginning_balance, 10)
+    assert is_nil(february.adjustment_je_id)
+    assert [%{id: id}] = Ledger.list_journal_entries!(ctx.opts)
+    assert january.adjustment_je_id == id
+    assert Decimal.equal?(book_balance(ctx, ~D[2026-02-28]), 10)
+  end
+
+  test "a fresh tab resumes the saved January draft and can explicitly discard it", ctx do
+    first_tab = open_register(ctx)
+    start(first_tab)
+    submit_period(first_tab, ~D[2026-01-01], ~D[2026-01-31], "10")
+    assert [%{id: draft_id}] = statements(ctx)
+
+    next_tab = open_register(ctx)
+    start(next_tab)
+    refute has_element?(next_tab, "#reconcile-form")
+    assert has_element?(next_tab, "button[phx-click='show_adjustment']")
+    assert [%{id: ^draft_id, status: "in_progress"}] = statements(ctx)
+
+    next_tab
+    |> element("button[phx-click='discard_reconciliation'][data-confirm]")
+    |> render_click()
+
+    refute Enum.any?(statements(ctx), &(&1.status == "in_progress"))
+    start(next_tab)
+    submit_period(next_tab, ~D[2026-02-01], ~D[2026-02-28], "0")
+
+    assert Enum.any?(
+             statements(ctx),
+             &(&1.statement_end_date == ~D[2026-02-28] and &1.status == "in_progress")
+           )
+
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  defp open_register(ctx) do
+    {:ok, view, _html} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.cash.id}")
+    view
+  end
+
+  defp start(view),
+    do: view |> element("button[phx-click='start_reconciliation']") |> render_click()
+
+  defp submit_period(view, first, last, ending_balance) do
+    form =
+      form(view, "#reconcile-form", %{
+        statement_start_date: Date.to_iso8601(first),
+        statement_end_date: Date.to_iso8601(last),
+        statement_ending_balance: ending_balance
+      })
+
+    render_change(form)
+    render_submit(form)
+  end
+
+  defp post_adjustment(view) do
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+    assert render(view) =~ "Reconciliation completed with adjustment entry"
+  end
+
+  defp statements(ctx), do: Banking.list_gl_reconciliations_for_account!(ctx.cash.id, ctx.opts)
+
+  defp book_balance(ctx, date) do
+    Explorer.balance(ctx.tenant.id, ctx.conn.assigns.actor, ctx.cash.id, date).balance
+  end
+end

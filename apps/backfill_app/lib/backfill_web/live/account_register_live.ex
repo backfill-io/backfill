@@ -128,17 +128,13 @@ defmodule BackfillWeb.AccountRegisterLive do
   end
 
   @impl true
-  def handle_info(
-        {:reconciliation_started,
-         %{reconciliation: reconciliation, date_from: date_from, date_to: date_to}},
-        socket
-      ) do
+  def handle_info({:reconciliation_started, reconciliation}, socket) do
     {:noreply,
      socket
      |> Data.assign_reconciliation(reconciliation)
      |> Data.load_carried_entries(1)
-     |> assign(:start_date, date_from)
-     |> assign(:end_date, date_to)
+     |> assign(:start_date, reconciliation.statement_start_date)
+     |> assign(:end_date, reconciliation.statement_end_date)
      |> assign(:page, 1)
      |> Data.load_transactions()}
   end
@@ -154,8 +150,12 @@ defmodule BackfillWeb.AccountRegisterLive do
   end
 
   @impl true
-  def handle_info({:reconciliation_cancelled}, socket) do
-    {:noreply, socket |> Data.assign_reconciliation(nil) |> Data.load_transactions()}
+  def handle_info({:reconciliation_discarded}, socket) do
+    {:noreply,
+     socket
+     |> Data.assign_reconciliation(nil)
+     |> put_flash(:info, "Reconciliation draft discarded.")
+     |> Data.load_transactions()}
   end
 
   @impl true
@@ -208,7 +208,10 @@ defmodule BackfillWeb.AccountRegisterLive do
       {:error, reason} ->
         message =
           PeriodLock.period_closed_reason(reason) ||
-            "Failed to create adjustment entry: #{inspect(reason)}"
+            Data.reconciliation_error_message(
+              reason,
+              "Could not post the reconciliation adjustment."
+            )
 
         {:noreply, put_flash(socket, :error, message)}
     end

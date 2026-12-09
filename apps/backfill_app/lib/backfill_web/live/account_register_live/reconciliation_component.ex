@@ -13,11 +13,11 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   ## Communication with parent
 
   Sends these messages to the parent LiveView via `send/2`:
-  - `{:reconciliation_started, %{reconciliation: ..., date_from: ..., date_to: ...}}`
+  - `{:reconciliation_started, reconciliation}`
   - `{:create_adjustment_and_complete, params}`
   - `{:reconciliation_completed, reconciliation}`
   - `{:reconciliation_balance_changed, reconciliation}`
-  - `{:reconciliation_cancelled}`
+  - `{:reconciliation_discarded}`
   - `{:put_flash, kind, msg}`
   """
   use BackfillWeb, :live_component
@@ -25,39 +25,45 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.ReconciliationOpening
+  alias BackfillWeb.AccountRegisterLive.Data
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
-  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2, format_date: 1]
 
   @impl true
-  def update(%{action: :start} = assigns, socket) do
-    register = assigns[:register] || socket.assigns[:register]
+  def update(%{action: :start, register: register}, socket) do
+    case Banking.open_gl_reconciliation(socket.assigns.account.id, statement_opts(socket)) do
+      {:ok, nil} ->
+        end_date = Date.add(Date.beginning_of_month(Date.utc_today()), -1)
+        closing = if register, do: register.closing_balance, else: Decimal.new(0)
 
-    today = Date.utc_today()
-    end_of_last_month = Date.add(Date.beginning_of_month(today), -1)
-    start_of_last_month = Date.beginning_of_month(end_of_last_month)
+        {:ok,
+         assign(socket,
+           reconciling: true,
+           show_adjustment_modal: false,
+           reconcile_form: %{
+             "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(end_date)),
+             "statement_end_date" => Date.to_iso8601(end_date),
+             "statement_ending_balance" => format_balance_for_input(closing)
+           }
+         )}
 
-    closing = if register, do: register.closing_balance, else: Decimal.new(0)
+      {:ok, statement} ->
+        send(self(), {:reconciliation_started, statement})
 
-    {:ok,
-     socket
-     |> assign(:reconciling, true)
-     |> assign(:show_adjustment_modal, false)
-     |> assign(:reconcile_form, %{
-       "statement_start_date" => Date.to_iso8601(start_of_last_month),
-       "statement_end_date" => Date.to_iso8601(end_of_last_month),
-       "statement_ending_balance" => format_balance_for_input(closing)
-     })}
-  end
+        send(
+          self(),
+          {:put_flash, :info,
+           "Resumed reconciliation ending #{format_date(statement.statement_end_date)}."}
+        )
 
-  def update(%{action: :cancel}, socket) do
-    send(self(), {:reconciliation_cancelled})
+        {:ok, assign(socket, reconciling: false, show_adjustment_modal: false)}
 
-    {:ok,
-     socket
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+      {:error, _reason} ->
+        send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
+        {:ok, socket}
+    end
   end
 
   def update(assigns, socket) do
@@ -83,12 +89,32 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   @impl true
   def handle_event("cancel_reconciliation", _params, socket) do
-    send(self(), {:reconciliation_cancelled})
+    {:noreply, assign(socket, :reconciling, false)}
+  end
 
-    {:noreply,
-     socket
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+  @impl true
+  def handle_event(
+        "discard_reconciliation",
+        _params,
+        %{assigns: %{reconciliation: nil}} = socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_event("discard_reconciliation", _params, socket) do
+    case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
+      :ok ->
+        send(self(), {:reconciliation_discarded})
+        {:noreply, assign(socket, reconciliation: nil, show_adjustment_modal: false)}
+
+      {:error, _reason} ->
+        send(
+          self(),
+          {:put_flash, :error,
+           "Could not discard the draft. Reload the register to check its current status."}
+        )
+
+        {:noreply, socket}
+    end
   end
 
   @impl true
@@ -119,41 +145,27 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
          {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         {:ok, attrs} <-
-           ReconciliationOpening.snapshot(
+         {:ok, reconciliation} <-
+           ReconciliationOpening.start_statement(
              tenant,
              account,
              socket.assigns.actor,
              start_date,
              end_date,
              statement_balance
-           ),
-         {:ok, reconciliation} <-
-           Banking.create_gl_reconciliation(attrs, tenant: tenant.id, actor: socket.assigns.actor) do
-      send(
-        self(),
-        {:reconciliation_started,
-         %{reconciliation: reconciliation, date_from: start_date, date_to: end_date}}
-      )
-
+           ) do
+      send(self(), {:reconciliation_started, reconciliation})
       send(self(), {:put_flash, :info, "Reconciliation started"})
 
       {:noreply, assign(socket, :reconciling, false)}
     else
-      {:error, %Ash.Error.Changes.InvalidAttribute{field: :statement_end_date, message: message}} ->
-        send(self(), {:put_flash, :error, message})
-        {:noreply, socket}
-
-      {:error, :unresolved_currency} ->
+      {:error, reason} ->
         send(
           self(),
-          {:put_flash, :error, "Ledger currency is unresolved for the statement balances"}
+          {:put_flash, :error,
+           Data.reconciliation_error_message(reason, "Could not start the reconciliation.")}
         )
 
-        {:noreply, socket}
-
-      {:error, reason} ->
-        send(self(), {:put_flash, :error, "Failed to start reconciliation: #{inspect(reason)}"})
         {:noreply, socket}
 
       _invalid_input ->
@@ -191,7 +203,8 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         {:error, reason} ->
           send(
             self(),
-            {:put_flash, :error, "Failed to complete reconciliation: #{inspect(reason)}"}
+            {:put_flash, :error,
+             Data.reconciliation_error_message(reason, "Could not complete the reconciliation.")}
           )
 
           {:noreply, socket}
@@ -248,9 +261,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         />
       <% end %>
 
-      <button :if={@reconciliation && is_nil(@progress)} type="button" phx-click="cancel_reconciliation" phx-target={@myself} class="btn btn-ghost">
-        Cancel reconciliation
-      </button>
+      <.discard_button :if={@reconciliation && is_nil(@progress)} myself={@myself} />
 
       <%= if @show_adjustment_modal && @reconciliation && @progress do %>
         <.adjustment_confirmation_modal
@@ -408,14 +419,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           </div>
 
           <div class="flex items-center gap-2">
-            <button
-              type="button"
-              phx-click="cancel_reconciliation"
-              phx-target={@myself}
-              class="btn btn-sm btn-ghost"
-            >
-              Cancel
-            </button>
+            <.discard_button myself={@myself} />
             <%= if not @is_balanced do %>
               <button
                 type="button"
@@ -440,6 +444,21 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
       </div>
     </div>
     """
+  end
+
+  attr(:myself, :any, required: true)
+
+  defp discard_button(assigns) do
+    ~H"""
+    <button type="button" phx-click="discard_reconciliation" phx-target={@myself} class="btn btn-sm btn-ghost"
+      data-confirm="Discard this reconciliation draft and its cleared selections?">
+      Discard draft
+    </button>
+    """
+  end
+
+  defp statement_opts(socket) do
+    [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor, authorize?: true]
   end
 
   attr(:reconciliation, :map, required: true)

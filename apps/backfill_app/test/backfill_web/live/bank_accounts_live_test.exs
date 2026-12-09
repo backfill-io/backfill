@@ -1019,6 +1019,32 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ "Bank" or html =~ transaction.merchant_name
     end
 
+    test "a transaction detail link only opens within its own bank account", %{
+      conn: conn,
+      tenant: tenant,
+      transaction: transaction
+    } do
+      other_account =
+        Banking.create_bank_account!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "test",
+            source_id: "other-account",
+            institution_name: "Test Bank",
+            name: "Savings",
+            account_type: "savings",
+            currency: "USD"
+          },
+          tenant: tenant.id
+        )
+
+      {:ok, view, _html} =
+        live(conn, ~p"/banking/#{other_account.id}/transactions/#{transaction.id}")
+
+      assert has_element?(view, "#assistant-page-context[data-id='']")
+      refute has_element?(view, "#detail-account-select-input")
+    end
+
     test "excludes transaction", %{
       conn: conn,
       bank_account: bank_account,

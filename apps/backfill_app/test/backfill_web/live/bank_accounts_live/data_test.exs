@@ -109,6 +109,45 @@ defmodule BackfillWeb.BankAccountsLive.DataTest do
       assert result.assigns.status_counts == %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
       assert result.assigns.flash["error"] =~ "Could not load bank transactions"
     end
+
+    test "excluded and reconciled tabs leave document links empty", %{
+      socket: socket,
+      account: account
+    } do
+      for status <- [:excluded, :reconciled] do
+        transaction =
+          Banking.ingest_bank_transaction!(
+            %{
+              tenant_id: account.tenant_id,
+              bank_account_id: account.id,
+              canonical: %{
+                "source_system" => "test",
+                "source_id" => Ash.UUID.generate(),
+                "status" => status,
+                "amount" => "5",
+                "currency" => "USD",
+                "posted_at" => ~U[2026-03-02 00:00:00Z]
+              }
+            },
+            tenant: account.tenant_id
+          )
+
+        result =
+          socket
+          |> Phoenix.Component.assign(:status_filter, status)
+          |> Data.load_filtered_transactions()
+
+        assert [row] = result.assigns.transactions
+        assert row.id == transaction.id
+
+        assert %{
+                 linked_document: nil,
+                 linked_expense: nil,
+                 linked_sales_receipt: nil,
+                 linked_bank_transfer: nil
+               } = row
+      end
+    end
   end
 
   describe "parse_date/2" do
@@ -129,36 +168,6 @@ defmodule BackfillWeb.BankAccountsLive.DataTest do
     test "returns default for invalid date string" do
       default = ~D[2025-01-01]
       assert Data.parse_date("not-a-date", default) == default
-    end
-  end
-
-  # ===========================================================================
-  # maybe_attach_linked_expenses/3 (non-DB path)
-  # ===========================================================================
-
-  describe "maybe_attach_linked_expenses/3 for non-posted statuses" do
-    test "adds nil linked documents for excluded status" do
-      txns = [%{status: :excluded}]
-
-      result = Data.maybe_attach_linked_expenses(txns, "excluded", "tenant-id")
-
-      txn = hd(result)
-      assert Map.get(txn, :linked_document) == nil
-      assert Map.get(txn, :linked_expense) == nil
-      assert Map.get(txn, :linked_sales_receipt) == nil
-      assert Map.get(txn, :linked_bank_transfer) == nil
-    end
-
-    test "adds nil linked documents for reconciled status" do
-      txns = [%{status: :reconciled}]
-
-      result = Data.maybe_attach_linked_expenses(txns, "reconciled", "tenant-id")
-
-      txn = hd(result)
-      assert Map.has_key?(txn, :linked_document)
-      assert Map.has_key?(txn, :linked_expense)
-      assert Map.has_key?(txn, :linked_sales_receipt)
-      assert Map.has_key?(txn, :linked_bank_transfer)
     end
   end
 end

@@ -22,8 +22,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   alias Backfill.Finance.BankTransactionRegister
   import BackfillWeb.Helpers.BankAccounts, only: [transaction_display_name: 2]
 
-  require Ash.Query
-
   @doc """
   Loads all bank accounts for the tenant and assigns to socket.
   Additionally loads unlinked GL accounts with bank/credit_card slots.
@@ -103,7 +101,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
         transactions =
           rows
           |> sort_display_names(filters[:sort_field], filters[:sort_direction])
-          |> maybe_attach_linked_expenses(assigns.status_filter, tenant_id, actor)
+          |> maybe_attach_linked_documents(assigns.status_filter, tenant_id, actor)
 
         socket
         |> Phoenix.Component.assign(transactions: transactions, status_counts: counts)
@@ -124,23 +122,14 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   defp sort_display_names(rows, _field, _direction), do: rows
 
-  @doc """
-  Attaches linked documents (expense, sales_receipt, bank_transfer) to transactions.
-  Loads for "posted" and "pending" statuses (pending may have documents from unposting).
-  """
-  def maybe_attach_linked_expenses(transactions, status, tenant_id, actor \\ nil)
-
-  def maybe_attach_linked_expenses(transactions, status, tenant_id, actor)
-      when status in [:posted, :pending, "posted", "pending"] do
+  # Pending transactions can retain document links after unposting.
+  defp maybe_attach_linked_documents(transactions, status, tenant_id, actor)
+       when status in [:posted, :pending, "posted", "pending"] do
     attach_linked_documents(transactions, tenant_id, actor)
   end
 
-  def maybe_attach_linked_expenses(transactions, _status, _tenant_id, _actor) do
-    transactions
-    |> Enum.map(&Map.put(&1, :linked_document, nil))
-    |> Enum.map(&Map.put(&1, :linked_expense, nil))
-    |> Enum.map(&Map.put(&1, :linked_sales_receipt, nil))
-    |> Enum.map(&Map.put(&1, :linked_bank_transfer, nil))
+  defp maybe_attach_linked_documents(transactions, _status, _tenant_id, _actor) do
+    Enum.map(transactions, &with_linked_document(&1, nil))
   end
 
   defp attach_linked_documents([], _tenant_id, _actor), do: []
@@ -175,12 +164,17 @@ defmodule BackfillWeb.BankAccountsLive.Data do
           edge -> %{id: edge.target_document_id, type: edge.target_document_type}
         end
 
-      txn
-      |> Map.put(:linked_document, linked_document)
-      |> Map.put(:linked_expense, nil)
-      |> Map.put(:linked_sales_receipt, nil)
-      |> Map.put(:linked_bank_transfer, nil)
+      with_linked_document(txn, linked_document)
     end)
+  end
+
+  defp with_linked_document(transaction, linked_document) do
+    Map.merge(transaction, %{
+      linked_document: linked_document,
+      linked_expense: nil,
+      linked_sales_receipt: nil,
+      linked_bank_transfer: nil
+    })
   end
 
   @doc """
@@ -304,58 +298,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   end
 
   @doc """
-  Loads GL accounts suitable for bank account linking.
-
-  Returns accounts with 'bank' or 'credit_card' slots, plus asset/liability accounts
-  that don't already have a bank account linked.
-  """
-  def load_gl_accounts_for_bank_account(tenant) do
-    require Ash.Query
-    alias Backfill.Resources.Finance.Account
-
-    # Get accounts with bank or credit_card slots
-    slotted_accounts =
-      Account
-      |> Ash.Query.filter(slot in ["bank", "credit_card"])
-      |> Ash.read!(tenant: tenant.id)
-
-    # Get asset and liability accounts
-    asset_accounts =
-      case Ledger.list_accounts_by_type("asset", tenant: tenant.id) do
-        {:ok, accounts} -> accounts
-        _ -> []
-      end
-
-    liability_accounts =
-      case Ledger.list_accounts_by_type("liability", tenant: tenant.id) do
-        {:ok, accounts} -> accounts
-        _ -> []
-      end
-
-    # Get existing bank accounts to filter out already-linked GL accounts
-    existing_gl_ids =
-      case Banking.list_bank_accounts(tenant: tenant.id) do
-        {:ok, bank_accounts} ->
-          bank_accounts
-          |> Enum.map(& &1.gl_account_id)
-          |> Enum.reject(&is_nil/1)
-          |> MapSet.new()
-
-        _ ->
-          MapSet.new()
-      end
-
-    # Combine and dedupe, filtering out already-linked accounts
-    all_accounts =
-      (slotted_accounts ++ asset_accounts ++ liability_accounts)
-      |> Enum.uniq_by(& &1.id)
-      |> Enum.reject(fn acct -> MapSet.member?(existing_gl_ids, acct.id) end)
-      |> Enum.sort_by(& &1.code)
-
-    all_accounts
-  end
-
-  @doc """
   Creates a manual bank account from form data.
 
   Form data should include:
@@ -365,7 +307,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   """
   def create_manual_bank_account(tenant, form, actor) do
     require Logger
-    alias Backfill.Resources.Finance.Account
 
     account_type = form["account_type"] || "checking"
     name = form["name"]
@@ -414,8 +355,6 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   # Otherwise, auto-create a matching GL account based on bank account type.
   defp resolve_or_create_gl_account(tenant, gl_account_id, name, account_type, actor)
        when gl_account_id in [nil, ""] do
-    alias Backfill.Resources.Finance.Account
-
     {gl_type, gl_sub_type} = gl_type_for_bank_account(account_type)
 
     case Ledger.create_canonical_account(
@@ -437,9 +376,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   end
 
   defp resolve_or_create_gl_account(tenant, gl_account_id, _name, _account_type, actor) do
-    alias Backfill.Resources.Finance.Account
-
-    case Ash.get(Account, gl_account_id, tenant: tenant.id, actor: actor) do
+    case Ledger.get_canonical_account(gl_account_id, tenant: tenant.id, actor: actor) do
       {:ok, account} -> {:ok, account.id, account.code}
       {:error, _} -> {:error, "Selected GL account not found"}
     end
@@ -458,7 +395,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
   - transaction_type: "expense", "deposit", etc.
   """
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
-  def create_manual_transaction(tenant, bank_account, form, actor \\ nil) do
+  def create_manual_transaction(tenant, bank_account, form, actor) do
     require Logger
 
     date_string = form["date"]

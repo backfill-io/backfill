@@ -42,6 +42,33 @@ defmodule BackfillWeb.BankAccountFormLiveTest do
       %{bank_account: bank_account}
     end
 
+    test "account detail and settings require the caller's banking read permission", %{
+      bank_account: account,
+      tenant: tenant
+    } do
+      actor = Backfill.Actor.for_api_client(tenant, scopes: ["finance:read"])
+
+      for {view, action, params} <- [
+            {BackfillWeb.BankAccountFormLive, :edit, %{"account_id" => account.id}},
+            {BackfillWeb.BankAccountsLive, :show_account, %{"account_id" => account.id}},
+            {BackfillWeb.BankAccountsLive, :show_transaction,
+             %{"account_id" => account.id, "txn_id" => Ash.UUID.generate()}}
+          ] do
+        socket =
+          Phoenix.Component.assign(
+            %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}},
+            actor: actor,
+            tenant: tenant,
+            live_action: action,
+            status_filter: :pending
+          )
+
+        assert {:noreply, socket} = view.handle_params(params, "", socket)
+        assert {:live, :redirect, %{to: "/banking"}} = socket.redirected
+        assert Phoenix.Flash.get(socket.assigns.flash, :error) == "Bank account not found"
+      end
+    end
+
     test "refreshes import dates without replacing unsaved settings", %{
       conn: conn,
       bank_account: bank_account,
@@ -194,7 +221,7 @@ defmodule BackfillWeb.BankAccountFormLiveTest do
     end
   end
 
-  describe "delete bank account" do
+  describe "delete or unlink a connected bank account" do
     setup %{tenant: tenant} do
       # Create a bank account with FC metadata
       {:ok, bank_account} =
@@ -217,6 +244,64 @@ defmodule BackfillWeb.BankAccountFormLiveTest do
       %{bank_account: bank_account}
     end
 
+    setup do
+      test_pid = self()
+
+      stripe_plug = fn conn ->
+        send(test_pid, {:stripe_request, conn.method, conn.request_path})
+        Plug.Conn.send_resp(conn, 200, "{}")
+      end
+
+      for {key, value} <- [
+            stripe_api_key: "sk_test_fake_key",
+            stripe_req_options: [plug: stripe_plug, retry: false]
+          ] do
+        previous = Application.fetch_env(:backfill_core, key)
+
+        on_exit(fn ->
+          case previous do
+            {:ok, value} -> Application.put_env(:backfill_core, key, value)
+            :error -> Application.delete_env(:backfill_core, key)
+          end
+        end)
+
+        Application.put_env(:backfill_core, key, value)
+      end
+
+      :ok
+    end
+
+    test "banking read permission cannot remove or disconnect an account", %{
+      tenant: tenant,
+      bank_account: account
+    } do
+      actor = Backfill.Actor.for_api_client(tenant, scopes: ["banking:read"])
+      opts = [tenant: tenant.id, actor: actor]
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: %{},
+          flash: %{},
+          actor: actor,
+          tenant: tenant,
+          bank_account: account
+        }
+      }
+
+      for event <- ["delete", "unlink"] do
+        assert {:noreply, result} =
+                 BackfillWeb.BankAccountFormLive.handle_event(event, %{}, socket)
+
+        assert Phoenix.Flash.get(result.assigns.flash, :error) =~ "Failed to #{event}"
+        assert result.redirected == nil
+        persisted = Banking.get_bank_account!(account.id, opts)
+        assert persisted.status == :active
+        assert persisted.source_id == account.source_id
+        assert persisted.metadata == %{"fc_account_id" => "fca_test_delete"}
+        refute_received {:stripe_request, _method, _path}
+      end
+    end
+
     test "deletes bank account and redirects to banking page", %{
       conn: conn,
       bank_account: bank_account,
@@ -232,6 +317,9 @@ defmodule BackfillWeb.BankAccountFormLiveTest do
       # Should redirect to banking page
       flash = assert_redirect(view, ~p"/banking")
       assert flash["success"] == "Bank account deleted"
+
+      assert_received {:stripe_request, "POST",
+                       "/v1/financial_connections/accounts/fca_test_delete/disconnect"}
 
       # Verify account is deleted
       {:ok, accounts} = Backfill.Domains.Banking.list_bank_accounts(tenant: tenant.id)

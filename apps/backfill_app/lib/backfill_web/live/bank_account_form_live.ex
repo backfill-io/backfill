@@ -285,11 +285,10 @@ defmodule BackfillWeb.BankAccountFormLive do
     tenant = socket.assigns.tenant
     bank_account = socket.assigns.bank_account
 
-    # First, disconnect from Stripe FC if this is an FC-linked account
-    disconnect_from_stripe_fc(bank_account)
-
-    case Banking.delete_bank_account(bank_account, tenant: tenant.id) do
+    case Banking.delete_bank_account(bank_account, tenant: tenant.id, actor: socket.assigns.actor) do
       :ok ->
+        disconnect_from_stripe_fc(bank_account)
+
         {:noreply,
          socket
          |> put_flash(:success, "Bank account deleted")
@@ -305,13 +304,13 @@ defmodule BackfillWeb.BankAccountFormLive do
     tenant = socket.assigns.tenant
     bank_account = socket.assigns.bank_account
 
-    disconnect_from_stripe_fc(bank_account)
-
     case Banking.unlink_bank_account(bank_account,
            tenant: tenant.id,
            actor: socket.assigns[:actor]
          ) do
       {:ok, updated} ->
+        disconnect_from_stripe_fc(bank_account)
+
         {:noreply,
          socket
          |> assign(:bank_account, updated)
@@ -447,10 +446,12 @@ defmodule BackfillWeb.BankAccountFormLive do
   defp load_bank_account(socket, id) do
     tenant = socket.assigns.tenant
 
-    case Banking.get_bank_account(id, tenant: tenant.id) do
+    opts = [tenant: tenant.id, actor: socket.assigns.actor]
+
+    case Banking.get_bank_account(id, opts) do
       {:ok, bank_account} ->
         # Load GL accounts for dropdown - filter to appropriate types
-        gl_accounts = load_gl_accounts(tenant, bank_account.account_type)
+        gl_accounts = load_gl_accounts(bank_account.account_type, opts)
 
         # Build hierarchical options for searchable select
         # Accounts are already filtered by type in load_gl_accounts, so no additional filter needed
@@ -476,7 +477,7 @@ defmodule BackfillWeb.BankAccountFormLive do
     end
   end
 
-  defp load_gl_accounts(tenant, account_type) do
+  defp load_gl_accounts(account_type, opts) do
     # For credit cards, show liability accounts; for bank accounts, show asset accounts
     gl_type =
       case account_type do
@@ -484,7 +485,7 @@ defmodule BackfillWeb.BankAccountFormLive do
         _ -> "asset"
       end
 
-    case Ledger.list_accounts_by_type(gl_type, tenant: tenant.id) do
+    case Ledger.list_accounts_by_type(gl_type, opts) do
       {:ok, accounts} -> accounts
       {:error, _} -> []
     end

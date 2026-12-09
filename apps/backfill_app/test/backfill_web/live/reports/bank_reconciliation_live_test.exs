@@ -1,0 +1,117 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
+  use BackfillWeb.ConnCase
+
+  import BackfillWeb.ReconciliationFixtures
+  import Phoenix.LiveViewTest
+
+  alias Backfill.Actor
+  alias Backfill.Domains.Banking
+  alias Backfill.Ledger.Reports.Export
+  alias BackfillWeb.ReportsLive.Reconciliation
+  alias Phoenix.LiveView.{Socket, Utils}
+
+  setup [:register_and_log_in_user]
+
+  setup %{tenant: tenant} do
+    Backfill.Repo.put_tenant(tenant.id)
+    %{bank: bank_account!(tenant)}
+  end
+
+  test "a feed statement without a GL account shows saved balances, selected rows and a downloadable PDF",
+       %{conn: conn, tenant: tenant, bank: bank} do
+    assert is_nil(bank.gl_account_id)
+    deposit = transaction!(bank, "Card settlement", "83.42", "USD")
+    charge = transaction!(bank, "International purchase", "-17.60", "EUR")
+    transaction!(bank, "Unselected purchase", "-10", "USD")
+
+    statement =
+      tenant
+      |> reconciliation!(bank, %{
+        statement_ending_balance: "120.50",
+        functional_statement_ending_balance: "120.50",
+        ending_book_balance: "115.00",
+        functional_ending_book_balance: "115.00",
+        fee_amount: "1.50",
+        difference: "4.00"
+      })
+      |> Banking.add_reconciled_transaction!(deposit.id, tenant: tenant.id)
+      |> Banking.add_reconciled_transaction!(charge.id, tenant: tenant.id)
+      |> Banking.complete_bank_reconciliation!(tenant: tenant.id)
+
+    {:ok, view, html} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
+    assert html =~ bank.name
+    assert has_element?(view, "tbody tr", "Card settlement")
+    assert has_element?(view, "tbody td", "$83.42")
+    assert has_element?(view, "tbody tr", "International purchase")
+    assert has_element?(view, "tbody td", "-€17.60")
+    refute html =~ "Unselected purchase"
+    refute html =~ "Cleared Total"
+    assert html =~ "Outstanding items were not recorded"
+
+    text =
+      html
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#reconciliation-report")
+      |> LazyHTML.text()
+
+    assert text =~ ~r/Statement Ending Balance\s*\$120\.50/
+    assert text =~ ~r/Book Balance\s*\$115\.00/
+    assert text =~ ~r/Fees\s*\$1\.50/
+    assert text =~ ~r/Difference\s*\$4\.00/
+
+    render_click(element(view, "button[phx-click=export_pdf]"))
+    assert_push_event(view, "download_url", %{url: url})
+    export_id = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+    path = Export.pdf_file_path_for_export(tenant.id, export_id)
+    on_exit(fn -> File.rm(path) end)
+    assert "%PDF-" <> _ = conn |> get(url) |> response(200)
+  end
+
+  test "finance and banking access are both required to open a feed report and export a previously loaded one",
+       %{tenant: tenant, bank: bank} do
+    statement = completed_reconciliation!(tenant, bank)
+    params = %{"id" => statement.id}
+    actor = Actor.for_api_client(tenant, scopes: ["banking:read", "finance:read"])
+    socket = %Socket{assigns: %{__changed__: %{}, flash: %{}, tenant: tenant, actor: actor}}
+    {:noreply, loaded} = Reconciliation.handle_params(params, "", socket)
+    assert loaded.assigns.report.account_name == bank.name
+
+    for scope <- ["finance:read", "banking:read"] do
+      actor = Actor.for_api_client(tenant, scopes: [scope])
+      restricted = Phoenix.Component.assign(socket, :actor, actor)
+      cached = Phoenix.Component.assign(loaded, :actor, actor)
+
+      for result <- [
+            Reconciliation.handle_params(params, "", restricted),
+            Reconciliation.handle_event("export_pdf", %{}, cached)
+          ] do
+        assert {:noreply, denied} = result
+        assert denied.assigns.report == nil
+        assert denied.assigns.flash["error"] == "Reconciliation not found"
+        assert {:live, :redirect, %{to: "/reports/reconciliation"}} = denied.redirected
+        assert Utils.get_push_events(denied) == []
+      end
+    end
+  end
+
+  defp transaction!(bank, description, amount, currency) do
+    Banking.ingest_bank_transaction!(
+      %{
+        tenant_id: bank.tenant_id,
+        bank_account_id: bank.id,
+        canonical: %{
+          "source_system" => "test",
+          "source_id" => Ecto.UUID.generate(),
+          "description" => description,
+          "amount" => amount,
+          "currency" => currency,
+          "posted_at" => ~U[2026-01-10 12:00:00Z],
+          "status" => "posted"
+        }
+      },
+      tenant: bank.tenant_id
+    )
+  end
+end

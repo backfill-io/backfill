@@ -44,6 +44,7 @@
 #v(16pt)
 
 // Cleared Transactions
+<%= @feed_note %>
 <%= @cleared_section %>
 
 #v(12pt)
@@ -60,17 +61,7 @@
   #grid(
     columns: (1fr, auto),
     row-gutter: 8pt,
-    [Opening Balance], [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[<%= @opening_balance %>]]],
-    [\+ Cleared Items], [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[<%= @cleared_total %>]]],
-  )
-  #v(6pt)
-  #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
-  #v(6pt)
-  #grid(
-    columns: (1fr, auto),
-    row-gutter: 8pt,
-    [#text(weight: "bold")[\= Cleared Balance]], [#align(right)[#text(weight: "bold", font: ("IBM Plex Mono", "Courier New"))[<%= @cleared_balance %>]]],
-    [Statement Balance], [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[<%= @statement_balance_summary %>]]],
+    <%= @summary_rows %>
   )
   #v(6pt)
   #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))

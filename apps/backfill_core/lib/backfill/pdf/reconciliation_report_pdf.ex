@@ -24,20 +24,25 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
 
   defp build_assigns(data, company_name) do
     currency = data.statement_currency
+    missing_count = Map.get(data, :missing_count, 0)
+
+    balanced? =
+      Map.get_lazy(data, :balanced?, fn -> data.difference && Decimal.eq?(data.difference, 0) end)
 
     %{
       company_name_markup: company_name_markup(company_name),
       account_name: escape(data.account_name),
       date_range:
         "#{Helpers.format_date(data.statement_start_date)} to #{Helpers.format_date(data.statement_end_date)}",
-      status_badge: render_status(data.difference),
+      status_badge: render_status(balanced?),
       statement_balance: Helpers.format_amount(data.statement_balance, currency),
       cleared_section:
         render_transaction_section(
           "Cleared Transactions",
           data.cleared_transactions,
           data.cleared_total,
-          currency
+          currency,
+          missing_count
         ),
       outstanding_section:
         render_transaction_section(
@@ -46,13 +51,19 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
           nil,
           currency
         ),
-      opening_balance: Helpers.format_amount(data.opening_balance, currency),
-      cleared_total: Helpers.format_amount(data.cleared_total, currency),
-      cleared_balance: Helpers.format_amount(data.cleared_balance, currency),
-      statement_balance_summary: Helpers.format_amount(data.statement_balance, currency),
+      summary_rows:
+        Enum.map_join(summary(data), "\n", fn {label, amount} ->
+          "[#{escape(label)}], [#align(right)[#text(font: (\"IBM Plex Mono\", \"Courier New\"))[#{Helpers.format_amount(amount, currency)}]]],"
+        end),
+      feed_note:
+        if(is_nil(data.outstanding_transactions) and data.cleared_transactions != [],
+          do:
+            "Cleared items show the current details of the bank transactions saved with this reconciliation.",
+          else: ""
+        ),
       difference: Helpers.format_amount(data.difference, currency),
       difference_color:
-        if(Decimal.eq?(data.difference, Decimal.new(0)),
+        if(balanced?,
           do: ~s'rgb("#166534")',
           else: ~s'rgb("#dc2626")'
         ),
@@ -61,38 +72,72 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
     }
   end
 
+  defp summary(%{summary: rows}), do: rows
+
+  defp summary(data) do
+    [
+      {"Opening Balance", data.opening_balance},
+      {"+ Cleared Items", data.cleared_total},
+      {"= Cleared Balance", data.cleared_balance},
+      {"Statement Balance", data.statement_balance}
+    ]
+  end
+
   defp company_name_markup(""), do: ""
 
   defp company_name_markup(name) do
     "#text(size: 11pt, weight: \"medium\", fill: rgb(\"#6b7280\"))[#{escape(name)}]\n"
   end
 
-  defp render_status(difference) do
-    if Decimal.eq?(difference, Decimal.new(0)) do
+  defp render_status(nil), do: "Difference unavailable"
+
+  defp render_status(true),
+    do:
       ~s'#box(fill: rgb("#dcfce7"), inset: (x: 10pt, y: 6pt), radius: 5pt)[#text(weight: "medium", size: 10pt, fill: rgb("#166534"))[✓ Balanced]]'
-    else
+
+  defp render_status(false),
+    do:
       ~s'#box(fill: rgb("#fef3c7"), inset: (x: 10pt, y: 6pt), radius: 5pt)[#text(weight: "medium", size: 10pt, fill: rgb("#92400e"))[⚠ Unbalanced]]'
-    end
+
+  defp render_transaction_section(title, transactions, total, currency, missing_count \\ 0)
+
+  defp render_transaction_section(title, nil, _total, _currency, _missing_count) do
+    """
+    #block(inset: (x: 5pt), text(weight: "bold", size: 10pt)[#{escape(title)}])
+    #text(size: 9pt)[Outstanding items were not recorded with this bank reconciliation.]
+    """
   end
 
-  defp render_transaction_section(title, transactions, total, currency) do
+  defp render_transaction_section(title, transactions, total, currency, missing_count) do
+    count = length(transactions) + missing_count
+
+    note =
+      if missing_count > 0,
+        do: "Saved transactions with unavailable details: #{missing_count}",
+        else: ""
+
     if Enum.empty?(transactions) do
       """
-      #block(inset: (x: 5pt), text(weight: "bold", size: 10pt, fill: rgb("#374151"))[#{escape(title)} (0)])
+      #block(inset: (x: 5pt), text(weight: "bold", size: 10pt, fill: rgb("#374151"))[#{escape(title)} (#{count})])
       #v(5pt)
-      #block(inset: (x: 5pt), text(size: 9pt, fill: rgb("#9ca3af"), style: "italic")[No items])
+      #block(inset: (x: 5pt), text(size: 9pt, fill: rgb("#9ca3af"), style: "italic")[#{if note == "", do: "No items", else: note}])
       """
     else
       rows =
         transactions
         |> Enum.map_join("\n    ", fn txn ->
-          amount = transaction_net_amount(txn)
+          amount =
+            Helpers.format_amount(
+              transaction_net_amount(txn),
+              Map.get(txn, :currency) || currency
+            )
+
           memo = txn.line_memo || txn.entry_memo || "-"
 
           """
           table.cell(stroke: (bottom: 0.5pt + rgb("#f3f4f6")))[#{Helpers.format_date(txn.entry_date)}],
             table.cell(stroke: (bottom: 0.5pt + rgb("#f3f4f6")))[#{escape(memo)}],
-            table.cell(stroke: (bottom: 0.5pt + rgb("#f3f4f6")), align: right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(amount, currency)}]],
+            table.cell(stroke: (bottom: 0.5pt + rgb("#f3f4f6")), align: right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{amount}]],
           """
         end)
 
@@ -107,7 +152,8 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
         end
 
       """
-      #block(inset: (x: 5pt), text(weight: "bold", size: 10pt, fill: rgb("#374151"))[#{escape(title)} (#{length(transactions)})])
+      #block(inset: (x: 5pt), text(weight: "bold", size: 10pt, fill: rgb("#374151"))[#{escape(title)} (#{count})])
+      #{note}
       #v(5pt)
       #table(
         columns: (auto, 1fr, 120pt),
@@ -165,6 +211,8 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
       """
     end
   end
+
+  defp transaction_net_amount(%{amount: amount}), do: amount
 
   defp transaction_net_amount(txn) do
     zero = Decimal.new(0)

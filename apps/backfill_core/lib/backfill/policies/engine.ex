@@ -1669,7 +1669,12 @@ defmodule Backfill.Policies.Engine do
         lines: lines_with_tenant
       })
 
-    case Ledger.create_journal_entry(entry_attrs, tenant: run.tenant_id) do
+    # Return journal validation errors to the transition so it can roll back the
+    # entire posting and record the failure against this run and manifest.
+    case Ledger.create_journal_entry(entry_attrs,
+           tenant: run.tenant_id,
+           rollback_on_error?: false
+         ) do
       {:ok, journal_entry} ->
         :ok = transition_checkpoint(:after_replacement)
 

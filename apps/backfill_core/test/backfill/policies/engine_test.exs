@@ -9,6 +9,7 @@ defmodule Backfill.Policies.EngineTest do
 
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Workflow
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Policies.Engine
   alias Backfill.Policies.Registry
   alias Backfill.Resources.CanonicalVersion
@@ -239,8 +240,16 @@ defmodule Backfill.Policies.EngineTest do
           updated_at: DateTime.utc_now()
         })
 
-      assert {:ok, [{:error, _reason}]} =
+      assert {:ok, [{:error, reason}]} =
                Engine.run_for_canonical(Map.put(version, :document, doc))
+
+      assert PeriodLock.period_closed?(reason)
+
+      refute Repo.exists?(
+               from(entry in JournalEntry,
+                 where: entry.canonical_document_version_id == ^version.id
+               )
+             )
 
       assert [run] =
                Workflow.list_policy_runs!(

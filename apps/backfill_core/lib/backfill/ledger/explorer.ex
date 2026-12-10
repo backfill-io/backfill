@@ -54,9 +54,9 @@ defmodule Backfill.Ledger.Explorer do
     AccountBalance.transactions_by_id(tenant_id, account_id, start_date, end_date, opts)
   end
 
-  def balance(tenant_id, actor, account_id, date) do
+  def balance(tenant_id, actor, account_id, date, opts \\ []) do
     Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
-    AccountBalance.balance_as_of_by_id(tenant_id, account_id, date)
+    AccountBalance.balance_as_of_by_id(tenant_id, account_id, date, opts)
   end
 
   defp apply_filters(query, filters) do

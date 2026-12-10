@@ -13,7 +13,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
 
   Sends these messages to the parent LiveView via `send/2`:
   - `{:reconciliation_started, %{reconciliation: ..., date_from: ..., date_to: ...}}`
-  - `{:reconciliation_toggled}` — parent should reload transactions
+  - `{:reconciliation_toggled, reconciliation}` — refreshes the saved selections and transactions
   - `{:reconciliation_completed}`
   - `{:reconciliation_cancelled}`
   - `{:put_flash, kind, msg}`
@@ -23,6 +23,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
   alias Backfill.Finance.BankTransactionSuccessorService
+  alias BackfillWeb.Live.UserAuthHooks
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
@@ -30,22 +31,29 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
 
   @impl true
   def update(%{action: :start} = assigns, socket) do
-    # Triggered by parent via send_update to open the reconciliation modal
     account = assigns[:account] || socket.assigns.account
 
-    today = Date.utc_today()
-    end_of_last_month = Date.add(Date.beginning_of_month(today), -1)
-    start_of_last_month = Date.beginning_of_month(end_of_last_month)
+    case open_statement(account, socket.assigns.actor) do
+      {:ok, nil} ->
+        last = Date.add(Date.beginning_of_month(Date.utc_today()), -1)
 
-    {:ok,
-     socket
-     |> assign(:reconciling, true)
-     |> assign(:reconcile_form, %{
-       "statement_start_date" => Date.to_iso8601(start_of_last_month),
-       "statement_end_date" => Date.to_iso8601(end_of_last_month),
-       "statement_ending_balance" => format_balance_for_input(account.current_balance)
-     })
-     |> assign(:reconciled_in_session, MapSet.new())}
+        {:ok,
+         assign(socket,
+           reconciling: true,
+           reconcile_form: %{
+             "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(last)),
+             "statement_end_date" => Date.to_iso8601(last),
+             "statement_ending_balance" => format_balance_for_input(account.current_balance)
+           }
+         )}
+
+      {:ok, statement} ->
+        {:ok, show_statement(socket, statement)}
+
+      {:error, _reason} ->
+        send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
+        {:ok, socket}
+    end
   end
 
   def update(%{action: :cancel}, socket) do
@@ -54,8 +62,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     {:ok,
      socket
      |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)
-     |> assign(:reconciled_in_session, MapSet.new())}
+     |> assign(:reconciliation, nil)}
   end
 
   def update(%{action: :update_form, params: params}, socket) do
@@ -77,26 +84,63 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   end
 
   def update(assigns, socket) do
+    account_changed? =
+      socket.assigns[:account] != nil && socket.assigns.account.id != assigns.account.id
+
     socket =
       socket
       |> assign(:tenant, assigns.tenant)
       |> assign(:actor, assigns.actor)
+      |> assign(:user_token, assigns.user_token)
+      |> assign(:impersonation_token, assigns.impersonation_token)
       |> assign(:account, assigns.account)
       |> assign(:transactions, assigns[:transactions] || [])
 
     socket =
-      if socket.assigns[:initialized] do
+      if socket.assigns[:initialized] && not account_changed? do
         socket
       else
         socket
         |> assign(:reconciling, false)
         |> assign(:reconciliation, nil)
         |> assign(:reconcile_form, default_reconcile_form())
-        |> assign(:reconciled_in_session, MapSet.new())
         |> assign(:initialized, true)
+        |> resume_open_statement()
       end
 
     {:ok, socket}
+  end
+
+  defp open_statement(account, actor) do
+    Banking.open_feed_reconciliation(account.id,
+      tenant: account.tenant_id,
+      actor: actor,
+      authorize?: true
+    )
+  end
+
+  defp resume_open_statement(socket) do
+    with true <- connected?(socket),
+         {:ok, statement} when not is_nil(statement) <-
+           open_statement(socket.assigns.account, socket.assigns.actor) do
+      show_statement(socket, statement)
+    else
+      _ -> socket
+    end
+  end
+
+  defp show_statement(socket, statement) do
+    send(
+      self(),
+      {:reconciliation_started,
+       %{
+         reconciliation: statement,
+         date_from: statement.statement_start_date,
+         date_to: statement.statement_end_date
+       }}
+    )
+
+    assign(socket, reconciliation: statement, reconciling: false)
   end
 
   @impl true
@@ -106,8 +150,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     {:noreply,
      socket
      |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)
-     |> assign(:reconciled_in_session, MapSet.new())}
+     |> assign(:reconciliation, nil)}
   end
 
   @impl true
@@ -130,189 +173,174 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   end
 
   @impl true
-  def handle_event("begin_reconciliation", _params, socket) do
-    tenant = socket.assigns.tenant
-    account = socket.assigns.account
-    form = socket.assigns.reconcile_form
+  def handle_event("begin_reconciliation", params, socket) do
+    UserAuthHooks.with_fresh_actor(socket, &begin_reconciliation(&1, params))
+  end
+
+  def handle_event("toggle_reconciled", %{"id" => id}, socket) do
+    UserAuthHooks.with_fresh_actor(socket, &toggle_reconciled(&1, id))
+  end
+
+  def handle_event("complete_reconciliation", _params, socket) do
+    UserAuthHooks.with_fresh_actor(socket, &complete_reconciliation/1)
+  end
+
+  def handle_event("discard_reconciliation", _params, socket) do
+    UserAuthHooks.with_fresh_actor(socket, &discard_reconciliation/1)
+  end
+
+  defp discard_reconciliation(%{assigns: %{reconciliation: nil}} = socket), do: {:noreply, socket}
+
+  defp discard_reconciliation(socket) do
+    %{reconciliation: draft, actor: actor} = socket.assigns
+
+    case Banking.destroy_bank_reconciliation(draft,
+           tenant: draft.tenant_id,
+           actor: actor,
+           authorize?: true
+         ) do
+      :ok ->
+        send(self(), {:reconciliation_cancelled})
+        send(self(), {:put_flash, :info, "Reconciliation draft discarded."})
+        {:noreply, assign(socket, reconciliation: nil, reconciling: false)}
+
+      {:error, _} ->
+        fail(socket, "Review the current draft and undo its selections before discarding.")
+    end
+  end
+
+  defp begin_reconciliation(socket, params) do
+    %{account: account, actor: actor} = socket.assigns
+
+    form =
+      Map.merge(
+        socket.assigns.reconcile_form,
+        Map.take(params, Map.keys(socket.assigns.reconcile_form))
+      )
+
+    socket = assign(socket, :reconcile_form, form)
 
     with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
          {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
-         {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         {:ok, book_balance} <-
-           CurrencyReconciliation.book_balance(
-             account,
+         {%Decimal{coef: coef} = amount, ""} when is_integer(coef) <-
+           parse_decimal(form["statement_ending_balance"]),
+         {:ok, reconciliation} <-
+           CurrencyReconciliation.start_statement(
+             account.id,
+             actor.tenant,
              start_date,
              end_date,
-             tenant.id,
-             socket.assigns.actor
-           ),
-         {:ok, snapshot} <-
-           CurrencyReconciliation.snapshot(
-             tenant.id,
-             account.currency,
-             tenant.functional_currency,
-             end_date,
-             statement_balance,
-             book_balance
+             amount,
+             actor
            ) do
-      case Banking.create_bank_reconciliation(
-             Map.merge(snapshot, %{
-               tenant_id: tenant.id,
-               bank_account_id: account.id,
-               statement_start_date: start_date,
-               statement_end_date: end_date,
-               beginning_balance: account.current_balance
-             }),
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
-        {:ok, reconciliation} ->
-          send(
-            self(),
-            {:reconciliation_started,
-             %{reconciliation: reconciliation, date_from: start_date, date_to: end_date}}
-          )
+      send(
+        self(),
+        {:put_flash, :info,
+         "Reconciliation started. Difference: #{format_currency(reconciliation.difference, reconciliation.statement_currency)}"}
+      )
 
-          send(
-            self(),
-            {:put_flash, :info,
-             "Reconciliation started. Difference: #{format_currency(snapshot.difference, snapshot.statement_currency)}"}
-          )
-
-          {:noreply, assign(socket, :reconciliation, reconciliation)}
-
-        {:error, reason} ->
-          send(
-            self(),
-            {:put_flash, :error, "Failed to start reconciliation: #{inspect(reason)}"}
-          )
-
-          {:noreply, socket}
-      end
+      {:noreply, show_statement(socket, reconciliation)}
     else
       {:error, {:currency_mismatch, mismatch}} ->
-        send(
-          self(),
-          {:put_flash, :error,
-           "Transaction #{mismatch.transaction_id} is #{mismatch.got}; expected #{mismatch.expected}."}
+        fail(
+          socket,
+          "Transaction #{mismatch.transaction_id} is #{mismatch.got}; expected #{mismatch.expected}."
         )
 
-        {:noreply, socket}
-
       {:error, reason} when reason in [:rate_unavailable, :stale_rate] ->
-        send(self(), {:put_flash, :error, "A current FX rate is required for reconciliation."})
-        {:noreply, socket}
+        fail(socket, "A current FX rate is required for reconciliation.")
+
+      {:error, %Ash.Error.Changes.InvalidAttribute{message: message}} ->
+        fail(socket, message)
+
+      {:error, %Ash.Error.Forbidden{}} ->
+        fail(socket, "You do not have permission to start this reconciliation.")
+
+      {:error, reason} when reason != :invalid_format and reason != :invalid_date ->
+        fail(socket, "Failed to start reconciliation: #{inspect(reason)}")
 
       _ ->
-        send(self(), {:put_flash, :error, "Invalid date or balance format"})
-        {:noreply, socket}
+        fail(socket, "Invalid date or balance format")
     end
   end
 
-  @impl true
-  def handle_event("toggle_reconciled", %{"id" => transaction_id}, socket) do
-    tenant = socket.assigns.tenant
-    reconciliation = socket.assigns.reconciliation
-    reconciled_in_session = socket.assigns.reconciled_in_session
+  defp toggle_reconciled(%{assigns: %{reconciliation: nil}} = socket, _id), do: {:noreply, socket}
 
-    if reconciliation do
-      transaction = Enum.find(socket.assigns.transactions, &(&1.id == transaction_id))
+  defp toggle_reconciled(socket, id) do
+    %{reconciliation: statement, transactions: transactions, tenant: tenant, actor: actor} =
+      socket.assigns
 
-      if transaction do
-        if MapSet.member?(reconciled_in_session, transaction_id) do
-          case BankTransactionSuccessorService.unreconcile(
-                 transaction,
-                 tenant,
-                 successor_opts(socket, reconciliation, transaction, :unreconcile)
-               ) do
-            {:ok, _} ->
-              send(self(), {:reconciliation_toggled})
+    case Enum.find(transactions, &(&1.id == id)) do
+      nil ->
+        {:noreply, socket}
 
-              {:noreply,
-               assign(
-                 socket,
-                 :reconciled_in_session,
-                 MapSet.delete(reconciled_in_session, transaction_id)
-               )}
-
-            {:error, reason} ->
-              send(
-                self(),
-                {:put_flash, :error, "Transaction could not be unreconciled: #{inspect(reason)}"}
-              )
-
-              {:noreply, socket}
+      transaction ->
+        result =
+          if id in statement.reconciled_transaction_ids do
+            BankTransactionSuccessorService.unreconcile(
+              transaction,
+              tenant,
+              successor_opts(socket, statement, transaction, :unreconcile)
+            )
+          else
+            BankTransactionSuccessorService.reconcile(
+              transaction,
+              tenant,
+              successor_opts(socket, statement, transaction, :reconcile)
+            )
           end
+
+        with {:ok, _transaction} <- result,
+             {:ok, saved} <-
+               Banking.get_bank_reconciliation(statement.id,
+                 tenant: tenant.id,
+                 actor: actor,
+                 authorize?: true
+               ) do
+          send(self(), {:reconciliation_toggled, saved})
+          {:noreply, assign(socket, :reconciliation, saved)}
         else
-          case BankTransactionSuccessorService.reconcile(
-                 transaction,
-                 tenant,
-                 successor_opts(socket, reconciliation, transaction, :reconcile)
-               ) do
-            {:ok, _} ->
-              send(self(), {:reconciliation_toggled})
-
-              {:noreply,
-               assign(
-                 socket,
-                 :reconciled_in_session,
-                 MapSet.put(reconciled_in_session, transaction_id)
-               )}
-
-            {:error, reason} ->
-              send(
-                self(),
-                {:put_flash, :error, "Transaction could not be reconciled: #{inspect(reason)}"}
-              )
-
-              {:noreply, socket}
-          end
+          {:error, reason} -> fail(socket, "Could not update reconciliation: #{inspect(reason)}")
         end
-      else
-        {:noreply, socket}
-      end
-    else
-      {:noreply, socket}
     end
   end
 
-  @impl true
-  def handle_event("complete_reconciliation", _params, socket) do
-    tenant = socket.assigns.tenant
-    reconciliation = socket.assigns.reconciliation
+  defp complete_reconciliation(%{assigns: %{reconciliation: nil}} = socket),
+    do: {:noreply, socket}
 
-    if reconciliation do
-      case Banking.complete_bank_reconciliation(reconciliation, %{},
-             tenant: tenant.id,
-             actor: socket.assigns.actor
-           ) do
-        {:ok, _} ->
-          send(self(), {:reconciliation_completed})
-          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+  defp complete_reconciliation(socket) do
+    %{reconciliation: statement, account: account, actor: actor} = socket.assigns
 
-          {:noreply,
-           socket
-           |> assign(:reconciling, false)
-           |> assign(:reconciliation, nil)
-           |> assign(:reconciled_in_session, MapSet.new())}
+    case CurrencyReconciliation.complete_statement(statement, account.id, actor) do
+      {:ok, {:completed, _statement}} ->
+        send(self(), {:reconciliation_completed})
+        send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+        {:noreply, assign(socket, reconciling: false, reconciliation: nil)}
 
-        {:error, reason} ->
-          send(
-            self(),
-            {:put_flash, :error, "Failed to complete reconciliation: #{inspect(reason)}"}
-          )
+      {:ok, {:review, updated}} ->
+        send(self(), {:reconciliation_toggled, updated})
 
-          {:noreply, socket}
-      end
-    else
-      {:noreply, socket}
+        send(
+          self(),
+          {:put_flash, :info, "Review the refreshed balance and selections before completing."}
+        )
+
+        {:noreply, assign(socket, :reconciliation, updated)}
+
+      {:error, error} ->
+        fail(socket, "Failed to complete reconciliation: #{Exception.message(error)}")
     end
+  end
+
+  defp fail(socket, message) do
+    send(self(), {:put_flash, :error, message})
+    {:noreply, socket}
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <div>
+    <div id="bank-reconciliation-component">
       <%= if @reconciling && is_nil(@reconciliation) do %>
         <.reconciliation_setup_modal form={@reconcile_form} myself={@myself} />
       <% end %>
@@ -320,8 +348,6 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
       <%= if @reconciliation do %>
         <.reconciliation_status_bar
           reconciliation={@reconciliation}
-          reconciled_count={MapSet.size(@reconciled_in_session)}
-          transactions={@transactions}
           myself={@myself}
         />
       <% end %>
@@ -417,20 +443,16 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   end
 
   attr(:reconciliation, :map, required: true)
-  attr(:reconciled_count, :integer, required: true)
-  attr(:transactions, :list, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_status_bar(assigns) do
     difference = assigns.reconciliation.difference || Decimal.new(0)
     is_balanced = CurrencyReconciliation.balanced?(assigns.reconciliation)
-    total_transactions = length(assigns.transactions)
 
     assigns =
       assigns
       |> assign(:difference, difference)
       |> assign(:is_balanced, is_balanced)
-      |> assign(:total_transactions, total_transactions)
 
     ~H"""
     <div class="fixed bottom-0 left-0 right-0 z-40 bg-base-200 border-t border-neutral shadow-lg">
@@ -481,7 +503,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
 
           <div class="flex items-center gap-4">
             <span class="text-sm text-base-content/60">
-              <span class="font-medium">{@reconciled_count}</span> of {@total_transactions} reconciled
+              <span class="font-medium">{@reconciliation.transaction_count}</span> bank transactions selected
             </span>
             <%= if @is_balanced do %>
               <span class="badge badge-success gap-1">
@@ -491,6 +513,16 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
           </div>
 
           <div class="flex items-center gap-2">
+            <button
+              :if={@reconciliation.reconciled_transaction_ids == []}
+              type="button"
+              phx-click="discard_reconciliation"
+              phx-target={@myself}
+              data-confirm="Discard this reconciliation draft?"
+              class="btn btn-sm btn-ghost"
+            >
+              Discard draft
+            </button>
             <button
               type="button"
               phx-click="cancel_reconciliation"
@@ -503,10 +535,9 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
               type="button"
               phx-click="complete_reconciliation"
               phx-target={@myself}
-              disabled={not @is_balanced}
               class="btn btn-sm btn-primary"
             >
-              <.icon name="hero-check" class="size-4 mr-1" /> Complete Reconciliation
+              <.icon name="hero-check" class="size-4 mr-1" /> {if @is_balanced, do: "Complete Reconciliation", else: "Refresh Book Balance"}
             </button>
           </div>
         </div>

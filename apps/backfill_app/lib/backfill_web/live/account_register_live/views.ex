@@ -50,7 +50,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             </div>
             <%= if @register do %>
               <p class="text-sm text-base-content/60 mt-1">
-                {@register.total_count} transactions
+                {@register.total_count} journal {if @register.total_count == 1, do: "line", else: "lines"}
                 <%= if @show_balance do %>
                   • Opening: {Formatting.format_currency(@register.opening_balance, @tenant.functional_currency)}
                   • Closing: {Formatting.format_currency(@register.closing_balance, @tenant.functional_currency)}
@@ -71,7 +71,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                   <ul tabindex="0" class="dropdown-content z-10 menu p-1 shadow-lg bg-base-100 rounded-lg border border-neutral w-52 mt-1">
                     <li>
                       <button phx-click="start_reconciliation" disabled={@reconciliation != nil} class="text-base-content">
-                        <.icon name="hero-play" class="size-4" /> Start Reconciliation
+                        <.icon name="hero-play" class="size-4" /> Reconcile account
                       </button>
                     </li>
                     <li>
@@ -195,10 +195,39 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
 
         <%!-- Transactions Table --%>
         <div class="flex-1 overflow-auto">
+          <section
+            :if={@reconciliation && (@carried_page.entries != [] or @carried_page.number > 1)}
+            id="earlier-outstanding"
+            aria-labelledby="earlier-outstanding-heading"
+            class="border-b border-neutral bg-base-100 px-6 py-4"
+          >
+            <h2 id="earlier-outstanding-heading" class="font-semibold">Earlier outstanding items</h2>
+            <ul class="mt-2 divide-y divide-neutral">
+              <li :for={entry <- @carried_page.entries}>
+                <label class="flex items-center gap-4 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={entry.entry_id in @cleared_ids}
+                    phx-click="toggle_cleared"
+                    phx-value-id={entry.entry_id}
+                    class="checkbox checkbox-sm checkbox-success"
+                  />
+                  <span>{format_date(entry.entry_date)}</span>
+                  <span>{entry.line_memo || entry.entry_memo || Formatting.truncate_id(entry.entry_id)}</span>
+                  <span class="ml-auto font-mono">{Formatting.format_currency(entry.amount, @tenant.functional_currency)}</span>
+                </label>
+              </li>
+            </ul>
+            <nav :if={@carried_page.number > 1 or @carried_page.more?} aria-label="Earlier outstanding pages" class="mt-3 flex items-center gap-3">
+              <button type="button" class="btn btn-sm" phx-click="carried_page" phx-value-direction="previous" disabled={@carried_page.number == 1}>Previous</button>
+              <span class="text-sm">Page {@carried_page.number}</span>
+              <button type="button" class="btn btn-sm" phx-click="carried_page" phx-value-direction="next" disabled={not @carried_page.more?}>Next</button>
+            </nav>
+          </section>
           <%= if length(@register.transactions) == 0 do %>
             <div class="flex flex-col items-center justify-center h-64 text-base-content/50">
               <.icon name="hero-document-text" class="size-12 mb-3 opacity-50" />
-              <p class="text-sm">No transactions in this date range</p>
+              <p class="text-sm">No journal lines in this date range</p>
             </div>
           <% else %>
             <table class="w-full">
@@ -256,6 +285,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                         show_balance={@show_balance}
                         reconciliation={@reconciliation}
                         cleared_ids={@cleared_ids}
+                        eligible_ids={@eligible_ids}
+                        carried_page_ids={@carried_page.ids}
                         previously_reconciled_ids={@previously_reconciled_ids}
                         books_closed_through={@books_closed_through}
                         functional_currency={@tenant.functional_currency}
@@ -264,6 +295,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                       <.reversed_row
                         txn={txn}
                         reversal={reversal}
+                        previously_reconciled_ids={@previously_reconciled_ids}
                         show_balance={@show_balance}
                         reconciliation={@reconciliation}
                         books_closed_through={@books_closed_through}
@@ -299,7 +331,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             total_pages={@register.total_pages}
             per_page={@register.page_size}
             total_count={@register.total_count}
-            record_name="transactions"
+            record_name="journal lines"
           />
         <% end %>
       <% else %>
@@ -318,11 +350,13 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           module={ReconciliationComponent}
           id="register-reconciliation"
           tenant={@tenant}
-          actor={assigns[:actor]}
+          actor={@actor}
+          user_token={@user_token}
+          impersonation_token={@impersonation_token}
           account={@account}
           register={@register}
-          cleared_ids={@cleared_ids}
-          books_closed_through={@books_closed_through}
+          reconciliation={@reconciliation}
+          progress={@reconciliation_progress}
         />
       <% end %>
 
@@ -463,6 +497,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   attr(:show_balance, :boolean, required: true)
   attr(:reconciliation, :any, default: nil)
   attr(:cleared_ids, :any, required: true)
+  attr(:eligible_ids, :any, required: true)
+  attr(:carried_page_ids, :any, required: true)
   attr(:previously_reconciled_ids, :any, required: true)
   attr(:books_closed_through, :any, default: nil)
   attr(:functional_currency, :string, required: true)
@@ -471,13 +507,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
     is_cleared =
       assigns.reconciliation && MapSet.member?(assigns.cleared_ids, assigns.txn.entry_id)
 
-    is_previously_reconciled =
-      MapSet.member?(assigns.previously_reconciled_ids, assigns.txn.entry_id)
-
-    assigns =
-      assigns
-      |> assign(:is_cleared, is_cleared)
-      |> assign(:is_previously_reconciled, is_previously_reconciled)
+    assigns = assign(assigns, :is_cleared, is_cleared)
 
     ~H"""
     <tr
@@ -491,12 +521,15 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
       <%= if @reconciliation do %>
         <td class="px-3 py-3 text-center" phx-click-stop>
           <input
+            :if={@txn.entry_id not in @carried_page_ids}
             type="checkbox"
             checked={@is_cleared}
+            disabled={not @is_cleared and @txn.entry_id not in @eligible_ids}
             phx-click="toggle_cleared"
             phx-value-id={@txn.entry_id}
             class="checkbox checkbox-sm checkbox-success"
           />
+          <span :if={@txn.entry_id in @carried_page_ids} class="text-base-content/60" title="Select in Earlier outstanding items">—</span>
         </td>
       <% end %>
       <td class="px-6 py-3 text-sm text-base-content">
@@ -516,11 +549,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           <span class={["px-2 py-0.5 text-xs font-medium rounded", status_badge_class(@txn.entry_status)]}>
             {@txn.entry_status}
           </span>
-          <%= if @is_previously_reconciled do %>
-            <span class="px-1.5 py-0.5 text-xs font-medium rounded bg-success/15 text-success" title="Reconciled">
-              R
-            </span>
-          <% end %>
+          <.reconciled_badge :if={@txn.entry_id in @previously_reconciled_ids} />
         </div>
       </td>
       <td class="px-6 py-3 text-sm text-base-content text-right font-mono">
@@ -544,6 +573,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
 
   attr(:txn, :map, required: true)
   attr(:reversal, :map, default: nil)
+  attr(:previously_reconciled_ids, :any, required: true)
   attr(:show_balance, :boolean, required: true)
   attr(:reconciliation, :any, default: nil)
   attr(:books_closed_through, :any, default: nil)
@@ -584,6 +614,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         <span class="px-2 py-0.5 text-xs font-medium rounded bg-base-300 text-base-content/50 line-through">
           {@txn.entry_status}
         </span>
+        <.reconciled_badge :if={@txn.entry_id in @previously_reconciled_ids} />
       </td>
       <td class="px-6 py-2 text-sm text-base-content/50 text-right font-mono line-through">
         <%= if @txn.debit_amount do %>
@@ -622,6 +653,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
             <div class="flex items-center gap-4">
               <span class="font-medium text-base-content/60">Reversal:</span>
               <span class="font-mono">{@reversal.entry_number || Formatting.truncate_id(@reversal.entry_id)}</span>
+              <.reconciled_badge :if={@reversal.entry_id in @previously_reconciled_ids} />
               <span>
                 DR {if @reversal.debit_amount, do: Formatting.format_currency(@reversal.debit_amount, @functional_currency), else: "—"}
                 / CR {if @reversal.credit_amount, do: Formatting.format_currency(@reversal.credit_amount, @functional_currency), else: "—"}
@@ -638,6 +670,14 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
       </td>
     </tr>
+    """
+  end
+
+  defp reconciled_badge(assigns) do
+    ~H"""
+    <span class="px-1.5 py-0.5 text-xs font-medium rounded bg-success/15 text-success" title="Reconciled">
+      R
+    </span>
     """
   end
 

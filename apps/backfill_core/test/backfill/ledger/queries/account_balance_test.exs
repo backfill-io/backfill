@@ -4,6 +4,7 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
   use Backfill.DataCase, async: false
 
   alias Backfill.Domains.Ledger
+  alias Backfill.Ledger.JournalEntryReversal
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.TenantsFixtures
 
@@ -44,20 +45,47 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
         tenant: tenant.id
       )
 
-    Ledger.create_canonical_account!(
+    expense =
+      Ledger.create_canonical_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "manual",
+          source_id: "expense",
+          code: "5000",
+          name: "Rent Expense",
+          type: "expense",
+          active: true
+        },
+        tenant: tenant.id
+      )
+
+    %{tenant: tenant, cash_id: cash.id, revenue_id: revenue.id, expense_id: expense.id}
+  end
+
+  test "unresolved currency blocks only the affected account in the register", ctx do
+    Ledger.create_journal_entry!(
       %{
-        tenant_id: tenant.id,
-        source_system: "manual",
-        source_id: "expense",
-        code: "5000",
-        name: "Rent Expense",
-        type: "expense",
-        active: true
+        tenant_id: ctx.tenant.id,
+        entry_date: ~D[2025-01-12],
+        status: :posted,
+        currency: "EUR",
+        lines: [
+          %{line_number: 1, account_id: ctx.expense_id, debit_amount: 10},
+          %{line_number: 2, account_id: ctx.revenue_id, credit_amount: 10}
+        ]
       },
-      tenant: tenant.id
+      tenant: ctx.tenant.id
     )
 
-    %{tenant: tenant, cash_id: cash.id, revenue_id: revenue.id}
+    for read <- [
+          &AccountBalance.balance_as_of_by_id(ctx.tenant.id, &1, ~D[2025-01-31]),
+          &AccountBalance.transactions_by_id(ctx.tenant.id, &1, ~D[2025-01-01], ~D[2025-01-31]),
+          &AccountBalance.period_activity_by_id(ctx.tenant.id, &1, ~D[2025-01-01], ~D[2025-01-31])
+        ] do
+      assert %{account_id: id} = read.(ctx.cash_id)
+      assert id == ctx.cash_id
+      assert_raise Backfill.Ledger.UnresolvedCurrencyError, fn -> read.(ctx.revenue_id) end
+    end
   end
 
   describe "balance_as_of/4" do
@@ -418,6 +446,97 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
 
       [txn] = result.transactions
       assert Decimal.equal?(txn.running_balance, Decimal.new("700.00"))
+    end
+
+    test "filters before paging while retaining posted balances across hidden rows", ctx do
+      opts = [tenant: ctx.tenant.id]
+
+      deposit = fn day, status, amount ->
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: ctx.tenant.id,
+            entry_date: Date.new!(2025, 1, day),
+            status: status,
+            lines: [
+              %{line_number: 1, account_id: ctx.cash_id, debit_amount: amount},
+              %{line_number: 2, account_id: ctx.revenue_id, credit_amount: amount}
+            ]
+          },
+          opts
+        )
+      end
+
+      deposit.(1, :posted, 10)
+      first_draft = deposit.(2, :draft, 99)
+      original = deposit.(3, :posted, 20)
+      second_draft = deposit.(4, :draft, 88)
+
+      reversal =
+        original
+        |> Ash.load!(:lines, opts)
+        |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id,
+          entry_date: ~D[2025-01-05]
+        )
+        |> Ledger.create_journal_entry!(opts)
+
+      Ledger.mark_reversed_journal_entry!(original, opts)
+
+      read = fn filter, page, order ->
+        AccountBalance.transactions_by_id(
+          ctx.tenant.id,
+          ctx.cash_id,
+          ~D[2025-01-01],
+          ~D[2025-01-31],
+          status_filter: filter,
+          page_size: 1,
+          page: page,
+          sort_order: order
+        )
+      end
+
+      for {filter, page, order, entry, running} <- [
+            {"draft", 1, :asc, first_draft, 10},
+            {"draft", 1, :desc, second_draft, 30},
+            {"reversed", 1, :asc, original, 30},
+            {"reversed", 2, :asc, reversal, 10}
+          ] do
+        assert %{transactions: [row], total_count: 2, total_pages: 2} =
+                 result = read.(filter, page, order)
+
+        assert row.entry_id == entry.id
+        assert Decimal.equal?(row.running_balance, running)
+        assert Decimal.equal?(result.closing_balance, 10)
+      end
+
+      assert read.("posted", 1, :asc).total_count == 1
+      assert read.("", 1, :asc).total_count == 5
+    end
+
+    test "a filtered page past the end still counts each matching account line", ctx do
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: ctx.tenant.id,
+          entry_date: ~D[2025-01-15],
+          status: :draft,
+          lines: [
+            %{line_number: 1, account_id: ctx.cash_id, debit_amount: 15},
+            %{line_number: 2, account_id: ctx.cash_id, debit_amount: 35},
+            %{line_number: 3, account_id: ctx.revenue_id, credit_amount: 50}
+          ]
+        },
+        tenant: ctx.tenant.id
+      )
+
+      assert %{transactions: [], total_count: 2, total_pages: 2} =
+               AccountBalance.transactions_by_id(
+                 ctx.tenant.id,
+                 ctx.cash_id,
+                 ~D[2025-01-01],
+                 ~D[2025-01-31],
+                 status_filter: "draft",
+                 page_size: 1,
+                 page: 3
+               )
     end
 
     test "supports pagination", %{tenant: tenant, cash_id: cash_id} do

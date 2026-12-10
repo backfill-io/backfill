@@ -120,7 +120,8 @@ defmodule BackfillWeb.Components.ListPage.DataTable do
   attr(:show_detail, :boolean, default: false, doc: "Whether detail pane is open")
   attr(:row_click_event, :string, default: "select_record", doc: "Event name for row clicks")
   attr(:sort_event, :string, default: "sort_change", doc: "Event name for sort changes")
-  attr(:toggle_select_event, :string, default: "toggle_select", doc: "Event for checkbox toggle")
+  attr(:toggle_select_event, :any, default: "toggle_select", doc: "Event for checkbox toggle")
+  attr(:row_selectable?, :any, default: nil, doc: "Optional predicate for row checkboxes")
   attr(:select_all_event, :string, default: "select_all", doc: "Event for select all")
   attr(:toggle_group_event, :string, default: "toggle_group", doc: "Event for group collapse")
   attr(:empty_icon, :string, default: "hero-table-cells", doc: "Icon for empty state")
@@ -196,6 +197,7 @@ defmodule BackfillWeb.Components.ListPage.DataTable do
                   <th class="px-4 py-3 w-10">
                     <input
                       type="checkbox"
+                      :if={@select_all_event}
                       aria-label="Select all rows"
                       checked={@all_selected}
                       phx-click={@select_all_event}
@@ -276,6 +278,7 @@ defmodule BackfillWeb.Components.ListPage.DataTable do
                               type="checkbox"
                               aria-label="Select row"
                               checked={is_checked}
+                              disabled={@row_selectable? && !@row_selectable?.(record)}
                               phx-click={@toggle_select_event}
                               phx-value-id={record_id}
                               class="checkbox checkbox-sm transition-opacity duration-0 group-[.phx-click-loading]:opacity-0 group-[.phx-click-loading]:delay-150"
@@ -311,6 +314,7 @@ defmodule BackfillWeb.Components.ListPage.DataTable do
                           type="checkbox"
                           aria-label="Select row"
                           checked={is_checked}
+                              disabled={@row_selectable? && !@row_selectable?.(record)}
                           phx-click={@toggle_select_event}
                           phx-value-id={record_id}
                           class="checkbox checkbox-sm transition-opacity duration-0 group-[.phx-click-loading]:opacity-0 group-[.phx-click-loading]:delay-150"

@@ -12,7 +12,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   Data-loading functions accept and return a socket.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, send_update: 2]
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -23,8 +23,12 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.Reports.Reconciliation
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
+
+  @carried_page_size 10
+  @empty_carried_page %{number: 1, entries: [], ids: MapSet.new(), more?: false}
 
   # ============================================================================
   # Data Loading (socket → socket)
@@ -73,13 +77,20 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
           end_date,
           page: page,
           page_size: page_size,
-          sort_order: socket.assigns.sort_order
+          sort_order: socket.assigns.sort_order,
+          status_filter: socket.assigns.status_filter
         )
 
+      socket =
+        socket
+        |> refresh_open_reconciliation()
+        |> load_eligible_ids(register.transactions)
+
       grouped =
-        register.transactions
-        |> group_reversed_transactions()
-        |> filter_by_status(socket.assigns.status_filter)
+        group_reversed_transactions(
+          register.transactions,
+          MapSet.union(socket.assigns.eligible_ids, socket.assigns.cleared_ids)
+        )
 
       socket
       |> assign(:register, register)
@@ -88,86 +99,76 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
+  defp refresh_open_reconciliation(%{assigns: %{reconciliation: nil}} = socket), do: socket
+
+  defp refresh_open_reconciliation(socket) do
+    socket
+    |> assign_reconciliation(socket.assigns.reconciliation)
+    |> load_carried_entries(socket.assigns.carried_page.number)
+  end
+
+  defp load_eligible_ids(%{assigns: %{reconciliation: nil}} = socket, _transactions), do: socket
+
+  defp load_eligible_ids(socket, transactions) do
+    ids = Enum.map(transactions, & &1.entry_id)
+
+    case Reconciliation.eligible_ids_on_page(
+           socket.assigns.reconciliation,
+           ids,
+           socket.assigns.actor
+         ) do
+      {:ok, eligible_ids} ->
+        assign(socket, :eligible_ids, eligible_ids)
+
+      {:error, _reason} ->
+        socket
+        |> assign(:eligible_ids, MapSet.new())
+        |> put_flash(:error, "Could not load eligible statement entries")
+    end
+  end
+
   defp load_previously_reconciled_ids(socket) do
     account = socket.assigns.account
 
     if is_cash_account?(account) do
-      tenant_id = socket.assigns.tenant.id
+      ids = Enum.map(socket.assigns.register.transactions, & &1.entry_id)
 
-      case Banking.list_gl_reconciliations_for_account(account.id,
-             tenant: tenant_id,
-             actor: socket.assigns[:actor]
-           ) do
-        {:ok, reconciliations} ->
-          completed = Enum.filter(reconciliations, &(&1.status == :completed))
-
-          ids =
-            completed
-            |> Enum.flat_map(& &1.reconciled_transaction_ids)
-            |> MapSet.new()
-
-          socket
-          |> assign(:previously_reconciled_ids, ids)
-          |> assign(:completed_reconciliations, completed)
-
-        {:error, _} ->
-          socket
+      case Reconciliation.previously_cleared_ids_on_page(account, ids, socket.assigns.actor) do
+        {:ok, cleared_ids} -> assign(socket, :previously_reconciled_ids, cleared_ids)
+        {:error, _reason} -> assign(socket, :previously_reconciled_ids, MapSet.new())
       end
     else
       socket
     end
   end
 
-  # Group transactions: pair reversed entries with their reversals into
-  # collapsed groups, leave active entries as standalone.
-  defp group_reversed_transactions(transactions) do
-    # Build lookup: entry_id -> reversal txn
-    reversal_lookup =
-      transactions
-      |> Enum.filter(& &1.reverses_entry_id)
-      |> Map.new(&{&1.reverses_entry_id, &1})
+  defp group_reversed_transactions(transactions, selectable_ids) do
+    by_entry = Enum.group_by(transactions, & &1.entry_id)
+    by_original = Enum.group_by(transactions, & &1.reverses_entry_id)
 
-    # IDs of reversal txns (so we skip them in the main loop)
-    reversal_entry_ids =
-      MapSet.new(reversal_lookup, fn {_k, v} -> v.entry_id end)
+    # A collapsed row shows one original line and its matching reversal line.
+    # Keep longer chains, unmatched lines and selectable entries individually visible.
+    reversals =
+      for {id, [original]} <- by_entry,
+          is_nil(original.reverses_entry_id) and
+            original.entry_status in [:reversed, :pending_reversal],
+          [reversal] <- [by_original[id]],
+          reversal.entry_status in [:posted, :draft] and
+            reversal.line_number == original.line_number,
+          id not in selectable_ids and reversal.entry_id not in selectable_ids,
+          into: %{},
+          do: {id, reversal}
+
+    grouped_reversal_ids = MapSet.new(reversals, fn {_id, txn} -> txn.entry_id end)
 
     Enum.flat_map(transactions, fn txn ->
+      reversal = reversals[txn.entry_id]
+
       cond do
-        # This is a reversal row — skip it, it's shown under its parent
-        txn.entry_id in reversal_entry_ids and txn.reverses_entry_id != nil ->
-          []
-
-        # This entry was reversed — collapse it with its reversal
-        txn.entry_status in [:reversed, :pending_reversal] and
-            Map.has_key?(reversal_lookup, txn.entry_id) ->
-          [{:reversed_group, txn, reversal_lookup[txn.entry_id]}]
-
-        # Standalone reversed without a matching reversal on this page
-        txn.entry_status in [:reversed] ->
-          [{:reversed_group, txn, nil}]
-
-        # Active entry
-        true ->
-          [{:active, txn}]
+        reversal -> [{:reversed_group, txn, reversal}]
+        txn.entry_id in grouped_reversal_ids -> []
+        true -> [{:active, txn}]
       end
-    end)
-  end
-
-  defp filter_by_status(grouped, ""), do: grouped
-
-  defp filter_by_status(grouped, "reversed") do
-    Enum.filter(grouped, fn
-      {:reversed_group, _, _} -> true
-      _ -> false
-    end)
-  end
-
-  defp filter_by_status(grouped, status_str) do
-    status = String.to_existing_atom(status_str)
-
-    Enum.filter(grouped, fn
-      {:active, txn} -> txn.entry_status == status
-      {:reversed_group, _, _} -> false
     end)
   end
 
@@ -503,9 +504,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
            |> load_transactions()}
 
         {:error, reason} ->
-          message =
-            PeriodLock.period_closed_reason(reason) ||
-              "Failed to create adjustment: #{inspect(reason)}"
+          message = register_error_message(reason, "Could not post the balance adjustment.")
 
           {:noreply,
            socket
@@ -537,6 +536,42 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     {:noreply, socket}
   end
 
+  def register_error_message(:unresolved_currency, _fallback),
+    do: "Ledger currency is unresolved for the statement balances"
+
+  def register_error_message(reason, fallback) do
+    errors =
+      case reason do
+        %Ash.Error.Invalid{errors: errors} -> errors
+        error -> [error]
+      end
+
+    Enum.find_value(errors, PeriodLock.period_closed_reason(reason) || fallback, fn
+      %Ash.Error.Changes.InvalidAttribute{field: :gl_account_id, message: message}
+      when is_binary(message) ->
+        message <> " Cancel this form and choose Reconcile account to resume the draft."
+
+      %Ash.Error.Changes.InvalidAttribute{field: field, message: message}
+      when field in [
+             :statement_start_date,
+             :statement_end_date,
+             :statement_ending_balance,
+             :functional_statement_ending_balance,
+             :functional_ending_book_balance,
+             :functional_difference,
+             :adjustment_amount,
+             :status,
+             :functional_currency,
+             :offset_account_id
+           ] and
+             is_binary(message) ->
+        message
+
+      _error ->
+        nil
+    end)
+  end
+
   def handle_export_csv(socket) do
     visible_transactions = visible_transactions_from_groups(socket.assigns.grouped_transactions)
 
@@ -559,43 +594,130 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
+  def handle_toggle_cleared(_params, %{assigns: %{reconciliation: nil}} = socket),
+    do: {:noreply, socket}
+
   def handle_toggle_cleared(%{"id" => entry_id}, socket) do
-    reconciliation = socket.assigns.reconciliation
-    cleared_ids = socket.assigns.cleared_ids
-    tenant = socket.assigns.tenant
+    assigns = socket.assigns
+    reconciliation = assigns.reconciliation
+    opts = [tenant: assigns.tenant.id, actor: assigns.actor, authorize?: true]
 
-    if reconciliation do
-      if MapSet.member?(cleared_ids, entry_id) do
-        case Banking.remove_reconciled_transaction(reconciliation, entry_id,
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, updated} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, updated)
-             |> assign(:cleared_ids, MapSet.delete(cleared_ids, entry_id))}
+    result =
+      cond do
+        MapSet.member?(assigns.cleared_ids, entry_id) ->
+          Banking.remove_reconciled_transaction(reconciliation, entry_id, opts)
 
-          {:error, _} ->
-            {:noreply, socket}
-        end
-      else
-        case Banking.add_reconciled_transaction(reconciliation, entry_id,
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, updated} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, updated)
-             |> assign(:cleared_ids, MapSet.put(cleared_ids, entry_id))}
+        entry_id in assigns.eligible_ids or entry_id in assigns.carried_page.ids ->
+          with {:ok, ids} <-
+                 Reconciliation.eligible_ids_on_page(reconciliation, [entry_id], assigns.actor),
+               true <- MapSet.member?(ids, entry_id) do
+            Banking.add_reconciled_transaction(reconciliation, entry_id, opts)
+          else
+            _ -> {:error, :ineligible_entry}
+          end
 
-          {:error, _} ->
-            {:noreply, socket}
-        end
+        true ->
+          {:error, :ineligible_entry}
       end
-    else
-      {:noreply, socket}
+
+    case result do
+      {:ok, updated} ->
+        {:noreply, assign_reconciliation(socket, updated)}
+
+      {:error, :ineligible_entry} ->
+        {:noreply, put_flash(socket, :error, "Could not update the cleared selection")}
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> refresh_open_reconciliation(opts)
+         |> put_flash(
+           :error,
+           "Could not update the cleared selection. Review the current statement."
+         )}
+    end
+  end
+
+  defp refresh_open_reconciliation(socket, opts) do
+    statement_id = socket.assigns.reconciliation.id
+
+    case Banking.open_gl_reconciliation(socket.assigns.account.id, opts) do
+      {:ok, %{id: ^statement_id} = current} ->
+        assign_reconciliation(socket, current)
+
+      {:ok, _other_or_closed} ->
+        socket |> assign_reconciliation(nil) |> load_transactions()
+
+      {:error, _reason} ->
+        socket
+    end
+  end
+
+  def assign_reconciliation(socket, nil) do
+    assign(socket,
+      reconciliation: nil,
+      cleared_ids: MapSet.new(),
+      eligible_ids: MapSet.new(),
+      carried_page: @empty_carried_page,
+      reconciliation_progress: nil
+    )
+  end
+
+  def assign_reconciliation(socket, reconciliation) do
+    socket =
+      assign(socket,
+        reconciliation: reconciliation,
+        cleared_ids: MapSet.new(reconciliation.reconciled_transaction_ids || [])
+      )
+
+    case Reconciliation.progress(reconciliation, socket.assigns.account, socket.assigns.actor) do
+      {:ok, progress} ->
+        assign(socket, :reconciliation_progress, progress)
+
+      {:error, _reason} ->
+        socket
+        |> assign(:reconciliation_progress, nil)
+        |> put_flash(:error, "Could not calculate the statement's cleared balance")
+    end
+  end
+
+  def handle_carried_page(%{"direction" => direction}, socket) do
+    page = socket.assigns.carried_page
+
+    case direction do
+      "previous" when page.number > 1 ->
+        {:noreply, load_carried_entries(socket, page.number - 1)}
+
+      "next" when page.more? ->
+        {:noreply, load_carried_entries(socket, page.number + 1)}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp load_carried_entries(socket, page) do
+    statement = socket.assigns.reconciliation
+
+    case Reconciliation.carried_entries(
+           statement,
+           socket.assigns.account,
+           socket.assigns.actor,
+           page,
+           @carried_page_size
+         ) do
+      {:ok, %{entries: entries, more?: more?}} ->
+        assign(socket, :carried_page, %{
+          number: page,
+          entries: entries,
+          ids: MapSet.new(entries, & &1.entry_id),
+          more?: more?
+        })
+
+      {:error, _} ->
+        socket
+        |> assign(:carried_page, %{@empty_carried_page | number: page})
+        |> put_flash(:error, "Could not load earlier outstanding entries")
     end
   end
 

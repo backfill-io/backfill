@@ -10,18 +10,15 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   - Support pagination for high-volume accounts
   """
 
-  import Ecto.Query, only: [from: 2, dynamic: 2]
+  import Ecto.Query, only: [from: 1, from: 2, subquery: 1]
 
   alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
   alias Backfill.TenantContext
 
-  # All statuses that appear in the GL (for display/listing)
+  # Both sides of a reversal affect the books on their respective entry dates.
   @gl_statuses [:posted, :pending_reversal, :reversed]
-  # Reversed originals and their posted reversal entries both remain part of the
-  # immutable GL; their entry dates determine when they net to zero.
-  @active_gl_statuses @gl_statuses
   @default_page_size 50
   @max_page_size 200
 
@@ -183,10 +180,9 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       )
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, start_date, end_date)
+      CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, start_date, end_date)
 
-      statuses =
-        if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
+      statuses = balance_statuses(opts)
 
       query =
         from(l in JournalEntryLine,
@@ -260,10 +256,15 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   def balance_as_of_by_id(tenant_id, account_id, %Date{} = as_of_date, opts \\ [])
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, nil, as_of_date)
+      CurrencyResolution.ensure_account_resolved!(
+        tenant_id,
+        account_id,
+        nil,
+        as_of_date,
+        opts[:currency]
+      )
 
-      statuses =
-        if opts[:include_draft], do: [:draft | @active_gl_statuses], else: @active_gl_statuses
+      statuses = balance_statuses(opts)
 
       query =
         from(l in JournalEntryLine,
@@ -322,7 +323,9 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   @doc """
   Get paginated transaction history for an account by ID with running balances.
-  Preferred over transactions/5 since account_code is optional.
+  The register's status filter controls which lines appear on each page. Running
+  and closing balances include posted activity across all pages and statuses.
+  Pass `:include_draft` to include draft activity in the balances as well.
   """
   def transactions_by_id(
         tenant_id,
@@ -333,61 +336,51 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       )
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, nil, end_date)
-
       page = max(1, opts[:page] || 1)
       page_size = min(opts[:page_size] || @default_page_size, @max_page_size)
-      sort_order = opts[:sort_order] || :asc
-      statuses = if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
+      sort_order = if opts[:sort_order] == :desc, do: :desc, else: :asc
+      book_statuses = balance_statuses(opts)
 
-      # Get account info
+      display_statuses =
+        if opts[:status_filter] in ["", "draft"], do: [:draft | @gl_statuses], else: book_statuses
+
       account = get_account_info_by_id(tenant_id, account_id)
-      account_type = account[:type]
+      opening = balance_as_of_by_id(tenant_id, account_id, Date.add(start_date, -1), opts)
+      closing = balance_as_of_by_id(tenant_id, account_id, end_date, opts)
 
-      # Calculate opening balance (day before start_date)
-      opening_date = Date.add(start_date, -1)
-      opening = balance_as_of_by_id(tenant_id, account_id, opening_date, opts)
-      opening_balance = opening.balance
-
-      # Get total count for pagination
-      total_count =
-        count_transactions_by_id(tenant_id, account_id, start_date, end_date, statuses)
-
-      # Get paginated transactions
-      # When descending, use desc SQL ordering so page 1 gets the most recent rows
-      sql_offset = (page - 1) * page_size
-
-      order_clause =
-        if sort_order == :desc do
-          [
-            desc: dynamic([l, e], e.entry_date),
-            desc: dynamic([l, e], e.inserted_at),
-            desc: dynamic([l, e], l.line_number)
-          ]
-        else
-          [
-            asc: dynamic([l, e], e.entry_date),
-            asc: dynamic([l, e], e.inserted_at),
-            asc: dynamic([l, e], l.line_number)
-          ]
-        end
-
-      lines =
+      period_lines =
         from(l in JournalEntryLine,
           join: e in JournalEntry,
           on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
+          where: l.tenant_id == ^tenant_id and l.account_id == ^account_id,
+          where: e.status in ^display_statuses,
+          where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
+        )
+
+      # Compute the book balance before applying the display filter or pagination.
+      # A draft can be visible in the register without changing a posted balance.
+      lines =
+        from([l, e] in period_lines,
           left_join: cv in "canonical_versions",
           on: cv.id == e.canonical_document_version_id,
-          where: l.tenant_id == ^tenant_id,
-          where: l.account_id == ^account_id,
-          where: e.status in ^statuses,
-          where: e.entry_date >= ^start_date,
-          where: e.entry_date <= ^end_date,
-          order_by: ^order_clause,
-          offset: ^sql_offset,
-          limit: ^page_size,
+          windows: [
+            chronological: [order_by: [e.entry_date, e.inserted_at, e.id, l.line_number, l.id]]
+          ],
           select: %{
             entry_id: e.id,
+            inserted_at: e.inserted_at,
+            line_number: l.line_number,
+            line_id: l.id,
+            running_debits:
+              over(
+                filter(sum(l.functional_debit_amount), e.status in ^book_statuses),
+                :chronological
+              ),
+            running_credits:
+              over(
+                filter(sum(l.functional_credit_amount), e.status in ^book_statuses),
+                :chronological
+              ),
             entry_number: e.entry_number,
             entry_date: e.entry_date,
             entry_memo: e.memo,
@@ -407,61 +400,44 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
             document_type: cv.document_type
           }
         )
+
+      visible = filter_register_lines(from(row in subquery(lines)), opts[:status_filter])
+      total_count = register_line_count(period_lines, opts[:status_filter])
+
+      order =
+        Enum.map(
+          [:entry_date, :inserted_at, :entry_id, :line_number, :line_id],
+          &{sort_order, &1}
+        )
+
+      transactions =
+        from(row in visible,
+          order_by: ^order,
+          offset: ^((page - 1) * page_size),
+          limit: ^page_size
+        )
         |> Repo.all()
+        |> Enum.map(fn row ->
+          change = calculate_balance(account[:type], row.running_debits, row.running_credits)
 
-      # For running balance calculation, we always need chronological order.
-      # When desc, sort fetched rows back to ascending, compute running balances,
-      # then reverse for display.
-      chronological_lines =
-        if sort_order == :desc, do: Enum.reverse(lines), else: lines
-
-      # Calculate the chronological offset (how many rows come before these
-      # chronologically) so we can compute the correct starting balance.
-      chrono_offset =
-        if sort_order == :desc do
-          max(0, total_count - page * page_size)
-        else
-          sql_offset
-        end
-
-      starting_balance =
-        if chrono_offset == 0 do
-          opening_balance
-        else
-          balance_before_page_by_id(
-            tenant_id,
-            account_id,
-            account_type,
-            opening_balance,
-            start_date,
-            end_date,
-            chrono_offset,
-            statuses
-          )
-        end
-
-      transactions_with_running =
-        add_running_balances(chronological_lines, account_type, starting_balance)
-
-      # Reverse back to descending for display
-      display_transactions =
-        if sort_order == :desc,
-          do: Enum.reverse(transactions_with_running),
-          else: transactions_with_running
-
-      # Closing balance = opening + net of ALL entries in the range.
-      # Uses the same statuses as the transaction query for consistency.
-      closing = balance_as_of_by_id(tenant_id, account_id, end_date, opts)
+          row
+          |> Map.drop([:running_debits, :running_credits, :inserted_at, :line_id])
+          |> Map.merge(%{
+            running_balance: Decimal.add(opening.balance, change),
+            debit_amount: positive_amount(row.debit_amount),
+            credit_amount: positive_amount(row.credit_amount)
+          })
+        end)
 
       %{
         account_id: account_id,
         account_code: account[:code],
         account_name: account[:name],
-        account_type: account_type,
+        account_type: account[:type],
         start_date: start_date,
         end_date: end_date,
-        opening_balance: opening_balance,
-        transactions: display_transactions,
+        opening_balance: opening.balance,
+        transactions: transactions,
         closing_balance: closing.balance,
         total_count: total_count,
         page: page,
@@ -484,59 +460,39 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     Repo.one(query) || %{name: nil, type: nil, code: nil}
   end
 
-  defp count_transactions_by_id(tenant_id, account_id, start_date, end_date, statuses) do
-    from(l in JournalEntryLine,
-      join: e in JournalEntry,
-      on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-      where: l.tenant_id == ^tenant_id,
-      where: l.account_id == ^account_id,
-      where: e.status in ^statuses,
-      where: e.entry_date >= ^start_date,
-      where: e.entry_date <= ^end_date,
-      select: count(l.id)
-    )
-    |> Repo.one() || 0
+  defp balance_statuses(opts) do
+    if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
   end
 
-  defp balance_before_page_by_id(
-         tenant_id,
-         account_id,
-         account_type,
-         opening_balance,
-         start_date,
-         end_date,
-         offset,
-         statuses
-       ) do
-    # Fetch all GL entries up to the page offset. Reversed originals and posted
-    # reversal entries both affect the running balance on their entry dates.
-    lines =
-      from(l in JournalEntryLine,
-        join: e in JournalEntry,
-        on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-        where: l.tenant_id == ^tenant_id,
-        where: l.account_id == ^account_id,
-        where: e.status in ^statuses,
-        where: e.entry_date >= ^start_date,
-        where: e.entry_date <= ^end_date,
-        order_by: [asc: e.entry_date, asc: e.inserted_at, asc: l.line_number],
-        limit: ^offset,
-        select: %{
-          debit_amount: l.functional_debit_amount,
-          credit_amount: l.functional_credit_amount,
-          entry_status: e.status,
-          reverses_entry_id: e.reverses_entry_id
-        }
+  defp register_line_count(period_lines, status_filter) do
+    # A window in the count subquery would keep PostgreSQL from pushing down the status filter.
+    statuses =
+      from([_line, e] in period_lines,
+        select: %{entry_status: e.status, reverses_entry_id: e.reverses_entry_id}
       )
-      |> Repo.all()
 
-    Enum.reduce(lines, opening_balance, fn line, acc ->
-      debit = ensure_decimal(line.debit_amount)
-      credit = ensure_decimal(line.credit_amount)
-      change = calculate_balance(account_type, debit, credit)
-      Decimal.add(acc, change)
-    end)
+    statuses
+    |> subquery()
+    |> filter_register_lines(status_filter)
+    |> Repo.aggregate(:count)
   end
+
+  defp filter_register_lines(query, "posted"),
+    do: from(row in query, where: row.entry_status == :posted and is_nil(row.reverses_entry_id))
+
+  defp filter_register_lines(query, "reversed"),
+    do:
+      from(row in query,
+        where: row.entry_status == :reversed or not is_nil(row.reverses_entry_id)
+      )
+
+  defp filter_register_lines(query, "draft"),
+    do: from(row in query, where: row.entry_status == :draft)
+
+  defp filter_register_lines(query, _), do: query
+
+  defp positive_amount(nil), do: nil
+  defp positive_amount(amount), do: if(Decimal.gt?(amount, 0), do: amount)
 
   defp cast_account_id(account_ref) do
     case Ecto.UUID.cast(account_ref) do
@@ -545,35 +501,15 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     end
   end
 
-  defp add_running_balances(lines, account_type, starting_balance) do
-    {transactions, _final} =
-      Enum.map_reduce(lines, starting_balance, fn line, acc ->
-        debit = ensure_decimal(line.debit_amount)
-        credit = ensure_decimal(line.credit_amount)
+  @doc "Whether debits increase this account type's normal balance."
+  def debit_normal?(account_type), do: account_type in ["asset", "expense"]
 
-        change = calculate_balance(account_type, debit, credit)
-        new_balance = Decimal.add(acc, change)
-
-        transaction =
-          Map.merge(line, %{
-            debit_amount: if(Decimal.gt?(debit, 0), do: debit, else: nil),
-            credit_amount: if(Decimal.gt?(credit, 0), do: credit, else: nil),
-            running_balance: new_balance
-          })
-
-        {transaction, new_balance}
-      end)
-
-    transactions
-  end
-
-  defp calculate_balance(account_type, debit_total, credit_total) do
-    # Assets and Expenses have normal debit balances (debit - credit)
-    # Liabilities, Equity, and Revenue have normal credit balances (credit - debit)
-    if account_type in ["asset", "expense"] do
-      Decimal.sub(debit_total, credit_total)
+  @doc "Returns the signed change to an account's normal balance."
+  def calculate_balance(account_type, debit_total, credit_total) do
+    if debit_normal?(account_type) do
+      Decimal.sub(debit_total || 0, credit_total || 0)
     else
-      Decimal.sub(credit_total, debit_total)
+      Decimal.sub(credit_total || 0, debit_total || 0)
     end
   end
 

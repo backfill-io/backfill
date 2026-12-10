@@ -29,8 +29,15 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Ash.Error.Changes.InvalidAttribute
+  alias Backfill.Banking.CurrencyReconciliation
+  alias Backfill.Banking.Validations.StatementAmount
+  alias Backfill.Ledger.BalanceAdjustment
+  alias Backfill.Ledger.Changes.EnsureGLStatementOrder
+  alias Backfill.Ledger.Reports.Reconciliation
 
   @valid_statuses ~w(in_progress completed)
+  @invalid_period_message "Statement end date must be on or after the start date"
 
   postgres do
     table("finance_bank_reconciliations")
@@ -47,6 +54,10 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
     attribute(:tenant_id, :uuid, allow_nil?: false)
     attribute(:bank_account_id, :uuid, allow_nil?: true)
     attribute(:gl_account_id, :uuid, allow_nil?: true)
+
+    attribute(:gl_account_type, :string,
+      description: "Account type used to sign GL statement balances"
+    )
 
     # Statement period
     attribute(:statement_start_date, :date, allow_nil?: false)
@@ -83,6 +94,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
     # Transaction tracking - list of reconciled transaction IDs
     attribute(:reconciled_transaction_ids, {:array, :uuid}, default: [])
+    attribute(:carried_forward_entry_ids, {:array, :uuid}, allow_nil?: false, default: [])
     attribute(:transaction_count, :integer, default: 0)
 
     # Audit
@@ -92,6 +104,114 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   def valid_statuses, do: @valid_statuses
+
+  @doc "Whether a posted feed transaction can be cleared or an existing selection undone."
+  def eligible_feed_selection?(
+        %{status: "in_progress", bank_account_id: account_id} = statement,
+        %{bank_account_id: account_id, status: status, id: id, posted_at: posted_at}
+      )
+      when is_binary(account_id) do
+    selected? = id in (statement.reconciled_transaction_ids || [])
+
+    case status do
+      :posted ->
+        date = DateTime.to_date(posted_at)
+
+        not selected? and Date.compare(date, statement.statement_start_date) != :lt and
+          Date.compare(date, statement.statement_end_date) != :gt
+
+      :reconciled ->
+        selected?
+
+      _ ->
+        false
+    end
+  end
+
+  def eligible_feed_selection?(_statement, _transaction), do: false
+
+  def validate_statement_period(%Date{} = start_date, %Date{} = end_date) do
+    if Date.compare(end_date, start_date) == :lt do
+      {:error,
+       InvalidAttribute.exception(field: :statement_end_date, message: @invalid_period_message)}
+    else
+      :ok
+    end
+  end
+
+  validations do
+    validate(StatementAmount,
+      where: [action_is([:create, :create_for_gl_account, :update, :complete])],
+      only_when_valid?: true
+    )
+
+    validate(compare(:statement_end_date, greater_than_or_equal_to: :statement_start_date),
+      where: [action_is([:create, :create_for_gl_account, :complete])],
+      message: @invalid_period_message
+    )
+
+    validate(compare(:functional_statement_ending_balance, is_equal: :statement_ending_balance),
+      where: [
+        action_is([:create_for_gl_account, :update, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id),
+        compare(:statement_currency, is_equal: :functional_currency)
+      ],
+      only_when_valid?: true,
+      message: "The functional ending must equal the statement ending in the same currency."
+    )
+  end
+
+  changes do
+    change(
+      before_action(fn changeset, context ->
+        CurrencyReconciliation.check_period_available(changeset, Ash.Scope.to_opts(context))
+      end),
+      where: [action_is([:create, :complete]), present(:bank_account_id)]
+    )
+
+    change(
+      fn changeset, _context ->
+        Changeset.change_new_attribute(
+          changeset,
+          :functional_statement_ending_balance,
+          Changeset.get_attribute(changeset, :statement_ending_balance)
+        )
+      end,
+      where: [
+        action_is([:create_for_gl_account, :update, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id),
+        compare(:statement_currency, is_equal: :functional_currency)
+      ]
+    )
+
+    change(Backfill.Ledger.Changes.CheckGLStatementCurrency,
+      where: [
+        action_is([:create_for_gl_account, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id)
+      ]
+    )
+
+    change(
+      fn changeset, _context ->
+        Changeset.filter(
+          changeset,
+          expr(status == "in_progress" and updated_at == ^changeset.data.updated_at)
+        )
+      end,
+      on: [:update],
+      where: [
+        action_is([
+          :update,
+          :add_reconciled_transaction,
+          :remove_reconciled_transaction,
+          :complete
+        ])
+      ]
+    )
+  end
 
   relationships do
     belongs_to(:tenant, Backfill.Resources.Tenant,
@@ -116,7 +236,30 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   actions do
-    defaults([:read, :destroy])
+    defaults([:read])
+
+    destroy :destroy do
+      primary?(true)
+      require_atomic?(false)
+
+      change(fn changeset, _ ->
+        Changeset.filter(
+          changeset,
+          expr(
+            status == "in_progress" and updated_at == ^changeset.data.updated_at and
+              (is_nil(bank_account_id) or reconciled_transaction_ids == [])
+          )
+        )
+      end)
+    end
+
+    destroy :discard_gl_draft do
+      change(
+        filter(
+          expr(not is_nil(gl_account_id) and is_nil(bank_account_id) and status == "in_progress")
+        )
+      )
+    end
 
     create :create do
       primary?(true)
@@ -229,12 +372,16 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       accept([])
       argument(:adjustment_je_id, :uuid)
 
+      change(EnsureGLStatementOrder, where: [present(:gl_account_id), absent(:bank_account_id)])
+
       change(fn changeset, _ctx ->
         adjustment_id = Changeset.get_argument(changeset, :adjustment_je_id)
 
         changeset
         |> Changeset.force_change_attribute(:status, :completed)
-        |> Changeset.force_change_attribute(:completed_at, DateTime.utc_now())
+        |> Changeset.before_action(fn cs ->
+          Changeset.force_change_attribute(cs, :completed_at, DateTime.utc_now())
+        end)
         |> then(fn cs ->
           if adjustment_id do
             Changeset.force_change_attribute(cs, :adjustment_je_id, adjustment_id)
@@ -243,12 +390,48 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
           end
         end)
       end)
+
+      change(
+        after_action(fn _changeset, statement, context ->
+          BalanceAdjustment.verify_completed_statement(statement, context.actor)
+        end),
+        where: [present(:gl_account_id), absent(:bank_account_id)]
+      )
+
+      change(
+        after_action(fn _changeset, statement, context ->
+          CurrencyReconciliation.verify_completed_statement(statement, context.actor)
+        end),
+        where: [present(:bank_account_id)]
+      )
     end
 
     create :create_for_gl_account do
+      require_attributes([:gl_account_id])
+
+      argument(:previous_statement_id, :uuid,
+        description: "Completed statement used to calculate the opening"
+      )
+
+      argument(:opening_read_at, :utc_datetime_usec)
+      argument(:opening_account_type, :string)
+
+      change(EnsureGLStatementOrder)
+
+      change(
+        after_action(fn changeset, statement, context ->
+          Reconciliation.verify_opening(
+            statement,
+            Changeset.get_argument(changeset, :opening_read_at),
+            Ash.Scope.to_opts(context)
+          )
+        end)
+      )
+
       accept([
         :tenant_id,
         :gl_account_id,
+        :carried_forward_entry_ids,
         :statement_start_date,
         :statement_end_date,
         :statement_ending_balance,
@@ -285,6 +468,45 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       argument(:gl_account_id, :uuid, allow_nil?: false)
       filter(expr(gl_account_id == ^arg(:gl_account_id)))
       prepare(build(sort: [statement_end_date: :desc]))
+    end
+
+    read :open_for_bank_account do
+      argument(:bank_account_id, :uuid, allow_nil?: false)
+      filter(expr(bank_account_id == ^arg(:bank_account_id) and status == "in_progress"))
+      prepare(build(sort: [:statement_start_date, :inserted_at, :id], limit: 1))
+    end
+
+    read :open_for_gl_account do
+      argument(:gl_account_id, :uuid, allow_nil?: false)
+
+      filter(
+        expr(
+          gl_account_id == ^arg(:gl_account_id) and is_nil(bank_account_id) and
+            status == "in_progress"
+        )
+      )
+
+      prepare(
+        build(sort: [:statement_start_date, :statement_end_date, :inserted_at, :id], limit: 1)
+      )
+    end
+
+    read :last_completed_for_gl_account do
+      argument(:gl_account_id, :uuid, allow_nil?: false)
+
+      filter(
+        expr(
+          gl_account_id == ^arg(:gl_account_id) and is_nil(bank_account_id) and
+            status == "completed" and statement_start_date <= statement_end_date
+        )
+      )
+
+      prepare(
+        build(
+          sort: [statement_end_date: :desc, completed_at: :desc_nils_last, id: :asc],
+          limit: 1
+        )
+      )
     end
 
     read :in_progress do

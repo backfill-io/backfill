@@ -9,9 +9,9 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
   """
   use BackfillWeb, :live_view
 
-  alias Backfill.Domains.Banking
-  alias Backfill.Ledger.Queries.AccountBalance
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Ledger.Reports.Export, as: ReportExport
+  alias BackfillWeb.BrowserApi
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
   alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
@@ -20,154 +20,74 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
   @impl true
   def mount(_params, _session, socket) do
-    tenant = socket.assigns.selected_tenant
-
-    socket =
-      socket
-      |> assign(:tenant, tenant)
-      |> assign(:current_page, :financial_reports)
-      |> assign(:page_title, "Reconciliation Report")
-      |> assign(:reconciliation, nil)
-      |> assign(:account, nil)
-      |> assign(:cleared, [])
-      |> assign(:outstanding, [])
-      |> assign(:cleared_total, Decimal.new(0))
-      |> assign(:opening, Decimal.new(0))
-      |> assign(:cleared_balance, Decimal.new(0))
-      |> assign(:statement_balance, Decimal.new(0))
-      |> assign(:difference, Decimal.new(0))
-
-    {:ok, socket}
+    {:ok,
+     assign(socket,
+       tenant: socket.assigns.selected_tenant,
+       current_page: :financial_reports,
+       page_title: "Reconciliation Report",
+       report: nil
+     )}
   end
 
   @impl true
   def handle_params(%{"id" => id}, _uri, socket) do
-    {:noreply, load_reconciliation(socket, id)}
-  end
+    case ReconciliationReport.read(socket.assigns.tenant.id, socket.assigns[:actor], id) do
+      {:ok, report} ->
+        {:noreply,
+         assign(socket, report: report, page_title: "Reconciliation • #{report.account_name}")}
 
-  defp load_reconciliation(socket, id) do
-    tenant = socket.assigns.tenant
-
-    case Banking.get_bank_reconciliation(id, tenant: tenant.id) do
-      {:ok, reconciliation} ->
-        reconciliation = Ash.load!(reconciliation, [:gl_account], tenant: tenant.id)
-        account = reconciliation.gl_account
-
-        # Load transactions for the statement period
-        register =
-          AccountBalance.transactions_by_id(
-            tenant.id,
-            reconciliation.gl_account_id,
-            reconciliation.statement_start_date,
-            reconciliation.statement_end_date,
-            page_size: 200,
-            sort_order: :asc
-          )
-
-        compute_report_data(socket, reconciliation, account, register.transactions)
-
-      {:error, _} ->
-        socket
-        |> put_flash(:error, "Reconciliation not found")
-        |> push_navigate(to: ~p"/reports/reconciliation")
+      {:error, reason} ->
+        {:noreply, unavailable(socket, reason)}
     end
   end
 
-  defp compute_report_data(socket, reconciliation, account, transactions) do
-    reconciled_ids = MapSet.new(reconciliation.reconciled_transaction_ids || [])
-    zero = Decimal.new(0)
-
-    cleared =
-      transactions
-      |> Enum.filter(fn txn ->
-        MapSet.member?(reconciled_ids, txn.entry_id) and
-          txn.entry_status not in [:reversed, :pending_reversal] and
-          is_nil(txn.reverses_entry_id)
-      end)
-      |> Enum.sort_by(& &1.entry_date, Date)
-
-    outstanding =
-      transactions
-      |> Enum.filter(fn txn ->
-        not MapSet.member?(reconciled_ids, txn.entry_id) and
-          txn.entry_status not in [:reversed, :pending_reversal] and
-          is_nil(txn.reverses_entry_id)
-      end)
-      |> Enum.sort_by(& &1.entry_date, Date)
-
-    cleared_total =
-      Enum.reduce(cleared, zero, fn txn, acc ->
-        debit = txn.debit_amount || zero
-        credit = txn.credit_amount || zero
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
-
-    opening = reconciliation.beginning_balance || zero
-    cleared_balance = Decimal.add(opening, cleared_total)
-    statement_balance = reconciliation.statement_ending_balance || zero
-    difference = Decimal.sub(statement_balance, cleared_balance)
+  defp unavailable(socket, reason) do
+    message =
+      case reason do
+        :unresolved_currency -> "Ledger currency is unresolved for this statement period"
+        :missing_feed_valuation -> "Valuation is unavailable for this bank statement"
+        _ -> "Reconciliation not found"
+      end
 
     socket
-    |> assign(:reconciliation, reconciliation)
-    |> assign(:account, account)
-    |> assign(
-      :page_title,
-      "Reconciliation • #{(account && account.name) || String.slice(reconciliation.id, 0, 8)}"
-    )
-    |> assign(:cleared, cleared)
-    |> assign(:outstanding, outstanding)
-    |> assign(:cleared_total, cleared_total)
-    |> assign(:opening, opening)
-    |> assign(:cleared_balance, cleared_balance)
-    |> assign(:statement_balance, statement_balance)
-    |> assign(:difference, difference)
+    |> assign(report: nil, page_title: "Reconciliation Report")
+    |> put_flash(:error, message)
+    |> push_navigate(to: ~p"/reports/reconciliation")
   end
 
   @impl true
+  def handle_event("export_pdf", _, %{assigns: %{report: nil}} = socket),
+    do: {:noreply, put_flash(socket, :error, "No report to export")}
+
   def handle_event("export_pdf", _, socket) do
-    reconciliation = socket.assigns.reconciliation
+    %{tenant: tenant, report: %{id: id}} = socket.assigns
 
-    if is_nil(reconciliation) do
-      {:noreply, put_flash(socket, :error, "No report to export")}
+    with {:ok, actor} <-
+           BrowserApi.refresh_actor(
+             socket.assigns[:actor],
+             socket.assigns[:user_token],
+             socket.assigns[:impersonation_token]
+           ),
+         {:ok, report} <- ReconciliationReport.read(tenant.id, actor, id) do
+      export_pdf(assign(socket, actor: actor, report: report), tenant, report)
     else
-      tenant = socket.assigns.tenant
-      account = socket.assigns.account
+      {:error, reason} ->
+        {:noreply, unavailable(socket, reason)}
+    end
+  end
 
-      report_data = %{
-        account_name: (account && account.name) || "Unknown",
-        statement_start_date: reconciliation.statement_start_date,
-        statement_end_date: reconciliation.statement_end_date,
-        statement_balance: socket.assigns.statement_balance,
-        opening_balance: socket.assigns.opening,
-        cleared_transactions: socket.assigns.cleared,
-        outstanding_transactions: socket.assigns.outstanding,
-        cleared_total: socket.assigns.cleared_total,
-        cleared_balance: socket.assigns.cleared_balance,
-        difference: socket.assigns.difference,
-        statement_currency: reconciliation.statement_currency,
-        functional_currency: reconciliation.functional_currency,
-        functional_statement_balance: reconciliation.functional_statement_ending_balance,
-        functional_book_balance: reconciliation.functional_ending_book_balance,
-        functional_difference: reconciliation.functional_difference,
-        fx_residual: reconciliation.fx_residual,
-        adjustment_je_id: reconciliation.adjustment_je_id,
-        completed_at: reconciliation.completed_at
-      }
+  defp export_pdf(socket, tenant, report) do
+    case ReportExport.export_reconciliation_pdf(tenant, report, company_name: tenant.name || "") do
+      {:ok, export_id, file_name} ->
+        url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
 
-      case ReportExport.export_reconciliation_pdf(tenant, report_data,
-             company_name: tenant.name || ""
-           ) do
-        {:ok, export_id, file_name} ->
-          download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+        {:noreply,
+         socket
+         |> push_event("download_url", %{url: url})
+         |> put_flash(:success, "PDF exported")}
 
-          {:noreply,
-           socket
-           |> push_event("download_url", %{url: download_url})
-           |> put_flash(:success, "PDF exported")}
-
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to generate PDF: #{inspect(reason)}")}
-      end
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to generate PDF: #{inspect(reason)}")}
     end
   end
 
@@ -187,7 +107,7 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
       <%!-- Content --%>
       <div class="flex-1 overflow-y-auto p-6">
-        <%= if @reconciliation do %>
+        <%= if @report do %>
           <div class="mb-4">
             <.link navigate={~p"/reports/reconciliation"} class="text-sm text-primary hover:text-primary/80 flex items-center gap-1">
               <.icon name="hero-arrow-left" class="size-4" /> Back to Reconciliation History
@@ -198,12 +118,12 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
             <%!-- Report Header --%>
             <div class="px-6 py-4 border-b border-neutral relative">
               <div class="text-center">
-                <h2 class="text-lg font-bold text-base-content">Reconciliation Report</h2>
+                <h2 class="text-lg font-bold text-base-content">{if @report.draft?, do: "Draft Reconciliation Report", else: "Reconciliation Report"}</h2>
                 <p class="text-sm text-base-content/70 mt-0.5">
-                  {if @account, do: @account.name, else: "Unknown Account"}
+                  {@report.account_name}
                 </p>
                 <p class="text-sm text-base-content/60 mt-0.5">
-                  {format_date(@reconciliation.statement_start_date)} to {format_date(@reconciliation.statement_end_date)}
+                  {format_date(@report.statement_start_date)} to {format_date(@report.statement_end_date)}
                 </p>
               </div>
               <div class="mt-4 flex justify-center lg:absolute lg:right-6 lg:top-4 lg:mt-0 lg:justify-end">
@@ -222,132 +142,49 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
               <div class="flex justify-between items-center bg-base-200 rounded-lg p-4">
                 <span class="text-sm font-medium">Statement Ending Balance</span>
                 <span class="font-mono font-bold text-lg">
-                  {format_currency(@statement_balance, @reconciliation.statement_currency)}
+                  {format_currency(@report.statement_balance, @report.statement_currency)}
                 </span>
               </div>
 
-              <%!-- Cleared Transactions --%>
-              <div>
-                <h3 class="text-sm font-semibold text-base-content/70 mb-2">
-                  Cleared Transactions ({length(@cleared)})
-                </h3>
-                <%= if length(@cleared) > 0 do %>
-                  <div class="border border-neutral/30 rounded-lg overflow-hidden">
-                    <table class="w-full text-sm">
-                      <thead class="bg-base-200/50">
-                        <tr class="text-left text-xs text-base-content/60 uppercase">
-                          <th class="px-4 py-2">Date</th>
-                          <th class="px-4 py-2">Memo</th>
-                          <th class="px-4 py-2 text-right">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <%= for txn <- @cleared do %>
-                          <tr class="border-t border-neutral/20">
-                            <td class="px-4 py-1.5 text-base-content/70">{format_date(txn.entry_date)}</td>
-                            <td class="px-4 py-1.5 truncate max-w-[400px]">{txn.line_memo || txn.entry_memo || "-"}</td>
-                            <td class="px-4 py-1.5 text-right font-mono">
-                              <.transaction_amount
-                                txn={txn}
-                                currency={@reconciliation.statement_currency}
-                              />
-                            </td>
-                          </tr>
-                        <% end %>
-                      </tbody>
-                      <tfoot>
-                        <tr class="border-t border-neutral/30 bg-base-200/30">
-                          <td colspan="2" class="px-4 py-2 font-medium text-sm">Cleared Total</td>
-                          <td class="px-4 py-2 text-right font-mono font-medium">
-                            {format_currency(@cleared_total, @reconciliation.statement_currency)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                <% else %>
-                  <p class="text-sm text-base-content/50 italic">No cleared transactions</p>
-                <% end %>
-              </div>
+              <p :if={is_nil(@report.outstanding_transactions) and @report.cleared_transactions != []} class="text-sm text-base-content/60">
+                Cleared items show the current details of the bank transactions saved with this reconciliation.
+              </p>
+              <.statement_lines
+                title={if @report.gl?, do: "Cleared Journal Lines", else: "Cleared Transactions"}
+                rows={@report.cleared_transactions}
+                currency={@report.statement_currency}
+                total={@report.cleared_total}
+                missing={@report.missing_count}
+                empty_text="No cleared transactions"
+              />
+              <.statement_lines
+                title={if @report.gl?, do: "Outstanding Journal Lines", else: "Outstanding Items"}
+                rows={@report.outstanding_transactions}
+                currency={@report.statement_currency}
+                empty_text="No outstanding items"
+              />
 
-              <%!-- Outstanding Items --%>
-              <div>
-                <h3 class="text-sm font-semibold text-base-content/70 mb-2">
-                  Outstanding Items ({length(@outstanding)})
-                </h3>
-                <%= if length(@outstanding) > 0 do %>
-                  <div class="border border-neutral/30 rounded-lg overflow-hidden">
-                    <table class="w-full text-sm">
-                      <thead class="bg-base-200/50">
-                        <tr class="text-left text-xs text-base-content/60 uppercase">
-                          <th class="px-4 py-2">Date</th>
-                          <th class="px-4 py-2">Memo</th>
-                          <th class="px-4 py-2 text-right">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <%= for txn <- @outstanding do %>
-                          <tr class="border-t border-neutral/20">
-                            <td class="px-4 py-1.5 text-base-content/70">{format_date(txn.entry_date)}</td>
-                            <td class="px-4 py-1.5 truncate max-w-[400px]">{txn.line_memo || txn.entry_memo || "-"}</td>
-                            <td class="px-4 py-1.5 text-right font-mono">
-                              <.transaction_amount
-                                txn={txn}
-                                currency={@reconciliation.statement_currency}
-                              />
-                            </td>
-                          </tr>
-                        <% end %>
-                      </tbody>
-                    </table>
-                  </div>
-                <% else %>
-                  <p class="text-sm text-base-content/50 italic">No outstanding items</p>
-                <% end %>
-              </div>
-
-              <%!-- Summary --%>
               <div class="border border-neutral/30 rounded-lg p-4 space-y-2">
                 <h3 class="text-sm font-semibold text-base-content/70 mb-3">Summary</h3>
-                <div class="flex justify-between text-sm">
-                  <span class="text-base-content/60">Opening Balance</span>
-                  <span class="font-mono">
-                    {format_currency(@opening, @reconciliation.statement_currency)}
-                  </span>
-                </div>
-                <div class="flex justify-between text-sm">
-                  <span class="text-base-content/60">+ Cleared Items</span>
-                  <span class="font-mono">
-                    {format_currency(@cleared_total, @reconciliation.statement_currency)}
-                  </span>
-                </div>
-                <div class="flex justify-between text-sm border-t border-neutral/30 pt-2">
-                  <span class="font-medium">= Cleared Balance</span>
-                  <span class="font-mono font-medium">
-                    {format_currency(@cleared_balance, @reconciliation.statement_currency)}
-                  </span>
-                </div>
-                <div class="flex justify-between text-sm">
-                  <span class="text-base-content/60">Statement Balance</span>
-                  <span class="font-mono">
-                    {format_currency(@statement_balance, @reconciliation.statement_currency)}
-                  </span>
+                <div :for={{label, amount, currency} <- @report.summary} class="flex justify-between text-sm">
+                  <span class="text-base-content/60">{label}</span>
+                  <span class="font-mono">{format_currency(amount, currency)}</span>
                 </div>
                 <div class="flex justify-between text-sm border-t border-neutral/30 pt-2">
                   <span class="font-medium">Difference</span>
-                  <span class={["font-mono font-bold", if(Decimal.equal?(@difference, Decimal.new(0)), do: "text-success", else: "text-error")]}>
-                    {format_currency(@difference, @reconciliation.statement_currency)}
+                  <span class={["font-mono font-bold", if(@report.balanced?, do: "text-success", else: "text-error")]}>
+                    {format_currency(@report.difference, @report.statement_currency)}
                   </span>
                 </div>
               </div>
 
               <%!-- Metadata --%>
               <div class="text-sm text-base-content/60 space-y-1">
-                <%= if @reconciliation.adjustment_je_id do %>
-                  <p>Adjustment Entry: <span class="text-base-content font-mono">{String.slice(@reconciliation.adjustment_je_id, 0, 8)}</span></p>
+                <%= if @report.adjustment_je_id do %>
+                  <p>Adjustment Entry: <span class="text-base-content font-mono">{String.slice(@report.adjustment_je_id, 0, 8)}</span></p>
                 <% end %>
-                <%= if @reconciliation.completed_at do %>
-                  <p>Completed: <span class="text-base-content">{format_datetime(@reconciliation.completed_at)}</span></p>
+                <%= if @report.completed_at do %>
+                  <p>Completed: <span class="text-base-content">{format_datetime(@report.completed_at)}</span></p>
                 <% end %>
               </div>
             </div>
@@ -366,28 +203,57 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
     """
   end
 
-  attr(:txn, :map, required: true)
+  attr(:title, :string, required: true)
+  attr(:rows, :any, required: true)
   attr(:currency, :string, required: true)
+  attr(:empty_text, :string, required: true)
+  attr(:total, :any, default: nil)
+  attr(:missing, :integer, default: 0)
 
-  defp transaction_amount(assigns) do
-    amount =
-      cond do
-        assigns.txn.debit_amount && Decimal.gt?(assigns.txn.debit_amount, Decimal.new(0)) ->
-          assigns.txn.debit_amount
-
-        assigns.txn.credit_amount && Decimal.gt?(assigns.txn.credit_amount, Decimal.new(0)) ->
-          Decimal.negate(assigns.txn.credit_amount)
-
-        true ->
-          Decimal.new(0)
-      end
-
-    assigns = assign(assigns, :amount, amount)
-
+  defp statement_lines(assigns) do
     ~H"""
-    <span class={[Decimal.negative?(@amount) && "text-error"]}>
-      {format_currency(@amount, @currency)}
-    </span>
+    <div>
+      <h3 class="text-sm font-semibold text-base-content/70 mb-2">
+        {@title}<%= if @rows do %> ({length(@rows) + @missing})<% end %>
+      </h3>
+      <p :if={is_nil(@rows)} class="text-sm text-base-content/60">
+        Outstanding items were not recorded with this bank reconciliation.
+      </p>
+      <p :if={@rows == [] and @missing == 0} class="text-sm text-base-content/50 italic">{@empty_text}</p>
+      <p :if={@missing > 0} class="text-sm text-base-content/60">
+        Saved transactions with unavailable details: {@missing}
+      </p>
+      <div :if={is_list(@rows) and @rows != []} class="border border-neutral/30 rounded-lg overflow-hidden">
+        <table class="w-full text-sm">
+          <thead class="bg-base-200/50">
+            <tr class="text-left text-xs text-base-content/60 uppercase">
+              <th class="px-4 py-2">Date</th>
+              <th class="px-4 py-2">Memo</th>
+              <th class="px-4 py-2 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={row <- @rows} class="border-t border-neutral/20">
+              <td class="px-4 py-1.5 text-base-content/70">{format_date(row.entry_date)}</td>
+              <td class="px-4 py-1.5 truncate max-w-[400px]">{row.line_memo || row.entry_memo || "-"}</td>
+              <td class={["px-4 py-1.5 text-right font-mono", Decimal.negative?(row.amount) && "text-error"]}>
+                <%= if currency = Map.get(row, :currency, @currency) do %>
+                  {format_currency(row.amount, currency)}
+                <% else %>
+                  Amount unavailable
+                <% end %>
+              </td>
+            </tr>
+          </tbody>
+          <tfoot :if={@total}>
+            <tr class="border-t border-neutral/30 bg-base-200/30">
+              <td colspan="2" class="px-4 py-2 font-medium text-sm">Cleared Total</td>
+              <td class="px-4 py-2 text-right font-mono font-medium">{format_currency(@total, @currency)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
     """
   end
 end

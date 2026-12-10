@@ -157,6 +157,9 @@ defmodule Backfill.PDF.GenerationSecurityTest do
     }
 
     assert {:ok, "%PDF-" <> _} = ReconciliationReportPDF.generate(report, company_name: @literal)
+
+    report_with_summary = Map.put(report, :summary, [{@literal, amount}])
+    assert {:ok, "%PDF-" <> _} = ReconciliationReportPDF.generate(report_with_summary)
   end
 
   test "1099 vendor names, TINs, and exception descriptions are literal", %{

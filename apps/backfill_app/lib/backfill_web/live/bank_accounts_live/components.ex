@@ -11,6 +11,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   - Categorization panels (inline and bulk)
   """
   use Phoenix.Component
+
   use Phoenix.VerifiedRoutes, endpoint: BackfillWeb.Endpoint, router: BackfillWeb.Router
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
@@ -20,12 +21,14 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   import BackfillWeb.Components.CategorizeFormFields
   import BackfillWeb.Components.ListPage.DetailPane, only: [detail_pane: 1]
 
+  alias Backfill.Resources.Finance.BankReconciliation
   alias BackfillWeb.Components.DateRangePicker
   alias BackfillWeb.Components.FilterPanel
   alias BackfillWeb.Components.ListPage.DataTable
   alias BackfillWeb.Components.RecordPage
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.AccountOptions
+  alias Phoenix.LiveView.JS
 
   # ===========================================================================
   # Public Helpers
@@ -268,7 +271,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   attr(:selected_ids, :any, default: MapSet.new())
   attr(:show_detail, :boolean, default: false)
   attr(:reconciliation, :map, default: nil)
-  attr(:reconciled_in_session, :any, default: MapSet.new())
   attr(:customers, :list, default: [])
   attr(:vendors, :list, default: [])
   attr(:expense_accounts, :list, default: [])
@@ -303,12 +305,14 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       id="transactions-table"
       records={@transactions}
       columns={@columns}
-      selected_ids={@selected_ids}
+      selected_ids={if @reconciliation, do: MapSet.new(@reconciliation.reconciled_transaction_ids), else: @selected_ids}
       selected_id={@selected_id}
       show_detail={@show_detail}
       sort_field={@sort_field}
       sort_dir={@sort_dir}
-      toggle_select_event={if @reconciliation, do: "toggle_reconciled", else: "toggle_select"}
+      toggle_select_event={if @reconciliation, do: JS.push("toggle_reconciled", target: "#bank-reconciliation-component"), else: "toggle_select"}
+      select_all_event={unless @reconciliation, do: "select_all"}
+      row_selectable?={@reconciliation && (&BankReconciliation.eligible_feed_selection?(@reconciliation, &1))}
       empty_icon="hero-banknotes"
       empty_title="No transactions found"
       empty_subtitle="Try adjusting your filters or sync your bank account"
@@ -321,8 +325,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
           expense_accounts={@expense_accounts}
           revenue_accounts={@revenue_accounts}
           transfer_accounts={@transfer_accounts}
-          reconciliation={@reconciliation}
-          reconciled_in_session={@reconciled_in_session}
           status_filter={@status_filter}
         />
       </:row>
@@ -336,8 +338,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   attr(:expense_accounts, :list, default: [])
   attr(:revenue_accounts, :list, default: [])
   attr(:transfer_accounts, :list, default: [])
-  attr(:reconciliation, :map, default: nil)
-  attr(:reconciled_in_session, :any, default: MapSet.new())
   attr(:status_filter, :atom, default: :pending)
 
   defp transaction_row(assigns) do

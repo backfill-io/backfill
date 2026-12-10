@@ -7,7 +7,10 @@ defmodule BackfillWeb.Api.BankTransactions.ControllerTest do
   import Backfill.TenantsFixtures
   import Ash.Query
 
+  alias Backfill.Actor
+  alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Domains.Banking
+  alias Backfill.Finance.BankTransactionSuccessorService
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Resources.Finance.Account
   alias Backfill.Resources.Finance.BankTransaction
@@ -305,6 +308,63 @@ defmodule BackfillWeb.Api.BankTransactions.ControllerTest do
       assert is_nil(response["data"]["reconciled_at"])
     end
 
+    test "preserves a transaction cleared on a completed statement", %{conn: conn} do
+      %{client: client, transaction: txn, draft: draft, opts: opts} = selected_feed_transaction()
+      completed = Banking.complete_bank_reconciliation!(draft, %{}, opts)
+
+      conn =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/bank/transactions/#{txn.id}/unreconcile", "{}")
+
+      assert %{"status" => "error", "code" => "conflict"} = json_response(conn, 409)
+
+      assert %{status: :reconciled, reconciled_at: reconciled_at} =
+               Banking.get_bank_transaction!(txn.id, opts)
+
+      assert reconciled_at == txn.reconciled_at
+      id = txn.id
+
+      assert %{status: "completed", reconciled_transaction_ids: [^id], transaction_count: 1} =
+               Banking.get_bank_reconciliation!(completed.id, opts)
+    end
+
+    test "preserves both statements when two drafts claim a transaction", %{conn: conn} do
+      %{client: client, transaction: txn, draft: january, opts: opts} =
+        selected_feed_transaction()
+
+      {:ok, february} =
+        CurrencyReconciliation.start_statement(
+          txn.bank_account_id,
+          client.tenant,
+          ~D[2026-02-01],
+          ~D[2026-02-28],
+          txn.amount,
+          opts[:actor]
+        )
+
+      # Older statements could contain overlapping selections.
+      Backfill.Repo.with_tenant(client.tenant.id, fn ->
+        february
+        |> Ecto.Changeset.change(reconciled_transaction_ids: [txn.id], transaction_count: 1)
+        |> Backfill.Repo.update!()
+      end)
+
+      conn =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/bank/transactions/#{txn.id}/unreconcile", "{}")
+
+      assert %{"status" => "error", "code" => "conflict"} = json_response(conn, 409)
+      assert Banking.get_bank_transaction!(txn.id, opts).status == :reconciled
+      id = txn.id
+
+      for statement_id <- [january.id, february.id] do
+        assert %{status: "in_progress", reconciled_transaction_ids: [^id], transaction_count: 1} =
+                 Banking.get_bank_reconciliation!(statement_id, opts)
+      end
+    end
+
     test "returns conflict when transaction is not reconciled", %{conn: conn} do
       client = api_client_fixture()
       account = bank_account_fixture(client.tenant)
@@ -443,6 +503,43 @@ defmodule BackfillWeb.Api.BankTransactions.ControllerTest do
 
       assert %{"status" => "error", "code" => "validation_error"} = json_response(conn, 422)
     end
+  end
+
+  defp selected_feed_transaction do
+    client = api_client_fixture()
+    account = bank_account_fixture(client.tenant)
+    actor = Actor.for_api_client(client.tenant, api_client_id: client.id, scopes: client.scopes)
+    opts = [tenant: client.tenant.id, actor: actor]
+
+    txn =
+      bank_transaction_fixture(client.tenant, account, %{
+        status: "posted",
+        posted_at: ~U[2026-01-05 12:00:00Z]
+      })
+
+    {:ok, draft} =
+      CurrencyReconciliation.start_statement(
+        account.id,
+        client.tenant,
+        ~D[2026-01-01],
+        ~D[2026-01-31],
+        txn.amount,
+        actor
+      )
+
+    {:ok, reconciled} =
+      BankTransactionSuccessorService.reconcile(txn, client.tenant,
+        actor: actor,
+        surface: :api,
+        reconciliation: draft
+      )
+
+    %{
+      client: client,
+      transaction: reconciled,
+      draft: Banking.get_bank_reconciliation!(draft.id, opts),
+      opts: opts
+    }
   end
 
   defp bank_account_fixture(tenant, attrs \\ %{}) do

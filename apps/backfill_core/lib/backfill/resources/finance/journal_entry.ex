@@ -129,6 +129,8 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       source_attribute: :reverses_entry_id
     )
 
+    has_many(:reversal_entries, __MODULE__, destination_attribute: :reverses_entry_id)
+
     has_many(:lines, Backfill.Resources.Finance.JournalEntryLine,
       destination_attribute: :journal_entry_id
     )

@@ -3,6 +3,7 @@
 defmodule Backfill.TenantsTest do
   use Backfill.DataCase
 
+  alias Backfill.Actor
   alias Backfill.Domains.{Ledger, Platform}
   alias Backfill.Resources.Tenant
   alias Backfill.Tenants
@@ -35,33 +36,53 @@ defmodule Backfill.TenantsTest do
       {:error, error} = Tenants.create_tenant(%{"name" => "Tenant", "slug" => "BAD SLUG"})
       assert Exception.message(error) =~ "must match the pattern"
     end
+  end
 
-    test "normalizes functional currency and locks it after posting" do
+  describe "update_tenant_functional_currency" do
+    test "the currency lock does not require a writer to read the ledger" do
+      post_journal_entry!(tenant_fixture())
+      tenant = tenant_fixture()
+      writer = Actor.for_api_client(tenant, scopes: ["finance:write"])
+      opts = [actor: writer, tenant: tenant.id, authorize?: true]
+      assert {:error, %Ash.Error.Forbidden{}} = Ledger.list_journal_entries(opts)
+
+      # Only wildcard admins can invoke the action today. Exercise its hooks with the narrower
+      # writer scope so a finance:read dependency in either internal read is observable.
+      changeset =
+        Ash.Changeset.for_update(
+          tenant,
+          :update_functional_currency,
+          %{functional_currency: "EUR"},
+          opts
+        )
+
+      check_lock = fn ->
+        Ash.Changeset.with_hooks(changeset, fn
+          %{valid?: true} = checked -> {:ok, checked.data}
+          invalid -> {:error, invalid.errors}
+        end)
+      end
+
+      assert {:ok, _, _, _} = check_lock.()
+      post_journal_entry!(tenant)
+      assert {:error, errors} = check_lock.()
+
+      assert Exception.message(Ash.Error.to_error_class(errors)) =~
+               "cannot change after the first posted journal entry"
+    end
+
+    test "an admin can change currency until the tenant's first posting" do
       tenant = tenant_fixture(%{functional_currency: "eur"})
       assert tenant.functional_currency == "EUR"
+      actor = Actor.new(nil, tenant, %{role: :admin})
+      opts = [actor: actor, tenant: tenant.id, authorize?: true]
 
-      assert updated =
-               Platform.update_tenant_functional_currency!(
-                 tenant,
-                 %{functional_currency: "gbp"},
-                 authorize?: false
-               )
+      updated =
+        Platform.update_tenant_functional_currency!(tenant, %{functional_currency: "gbp"}, opts)
 
       assert updated.functional_currency == "GBP"
 
-      Repo.put_tenant(tenant.id)
-
-      Ledger.create_journal_entry!(
-        %{
-          tenant_id: tenant.id,
-          entry_date: ~D[2026-07-10],
-          status: :posted,
-          approval_status: :approved,
-          lines: []
-        },
-        authorize?: false,
-        tenant: tenant.id
-      )
+      post_journal_entry!(tenant)
 
       assert_raise Ash.Error.Invalid,
                    ~r/cannot change after the first posted journal entry/,
@@ -69,15 +90,31 @@ defmodule Backfill.TenantsTest do
                      Platform.update_tenant_functional_currency!(
                        updated,
                        %{functional_currency: "USD"},
-                       authorize?: false
+                       opts
                      )
                    end
+
+      assert %{functional_currency: "GBP"} = Platform.get_tenant!(tenant.id, tenant: tenant.id)
+    end
+
+    test "a finance writer without admin:write cannot change currency" do
+      tenant = tenant_fixture()
+      actor = Actor.for_api_client(tenant, scopes: ["finance:write"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Platform.update_tenant_functional_currency(tenant, %{functional_currency: "EUR"},
+                 actor: actor,
+                 tenant: tenant.id,
+                 authorize?: true
+               )
+
+      assert %{functional_currency: "USD"} = Platform.get_tenant!(tenant.id, tenant: tenant.id)
     end
   end
 
   test "atomic tenant updates refresh RLS context outside a transaction" do
     tenant = tenant_fixture()
-    actor = Backfill.Actor.new(nil, tenant, %{role: :admin})
+    actor = Actor.new(nil, tenant, %{role: :admin})
     handler = {__MODULE__, make_ref()}
     caller = self()
 
@@ -192,5 +229,21 @@ defmodule Backfill.TenantsTest do
       # Verify tenant is gone
       assert {:error, :not_found} = Tenants.get_tenant(tenant.id)
     end
+  end
+
+  defp post_journal_entry!(tenant) do
+    Repo.put_tenant(tenant.id)
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant.id,
+        entry_date: ~D[2026-07-10],
+        status: :posted,
+        approval_status: :approved,
+        lines: []
+      },
+      tenant: tenant.id,
+      authorize?: false
+    )
   end
 end

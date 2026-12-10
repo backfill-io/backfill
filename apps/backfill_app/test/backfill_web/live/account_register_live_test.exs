@@ -5,9 +5,11 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.JournalEntryReversal
+  alias BackfillWeb.ReconciliationFixtures
 
-  setup [:register_and_log_in_user]
+  setup context, do: register_and_log_in_user(context, native_session: true)
 
   setup %{tenant: tenant} do
     Backfill.Repo.put_tenant(tenant.id)
@@ -109,6 +111,53 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       assert html =~ "Test entry" or html =~ "100" or html =~ "Cash Account"
     end
 
+    test "a reversal pair expands into three distinct lines when the reversal is reversed", ctx do
+      original = ctx.journal_entry
+      reversal = reverse_entry!(ctx.tenant, original, original.entry_date)
+      path = ~p"/ledger/accounts/#{ctx.account.id}"
+      {:ok, view, _} = live(ctx.conn, path)
+
+      assert has_element?(
+               view,
+               "#rev-detail-#{original.id} button[phx-value-entry-id='#{reversal.id}']"
+             )
+
+      reinstatement = reverse_entry!(ctx.tenant, reversal, reversal.entry_date)
+      render_patch(view, path)
+
+      refute has_element?(view, "tr[id^='rev-detail-']")
+
+      for entry <- [original, reversal, reinstatement] do
+        assert view |> element("tr[phx-value-entry-id='#{entry.id}']") |> render() =~ "$100.00"
+      end
+    end
+
+    test "multi-line reversals keep each register line when the page cuts through both entries",
+         ctx do
+      %{tenant: tenant, account: cash, expense_account: offset} = ctx
+      original = card_entry!(tenant, cash, offset, ~D[2025-01-01], [15, 35])
+      reversal = reverse_entry!(tenant, original, ~D[2025-01-03])
+      path = ~p"/ledger/accounts/#{cash.id}?start_date=2025-01-01&end_date=2025-01-04"
+      {:ok, view, _} = live(ctx.conn, path)
+
+      for entry <- [original, reversal], amount <- ["$15.00", "$35.00"] do
+        assert has_element?(view, "tr[phx-value-entry-id='#{entry.id}']", amount)
+      end
+
+      # In date-descending order, page 2 contains reversal line 1 and original line 2.
+      card_entry!(tenant, cash, offset, ~D[2025-01-02], List.duplicate(1, 48))
+      card_entry!(tenant, cash, offset, ~D[2025-01-04], List.duplicate(1, 49))
+      render_patch(view, path)
+      assert has_element?(view, "tr[phx-value-entry-id='#{reversal.id}']", "$35.00")
+
+      view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+      assert has_element?(view, "tr[phx-value-entry-id='#{reversal.id}']", "$15.00")
+      assert has_element?(view, "tr[phx-value-entry-id='#{original.id}']", "$35.00")
+
+      view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+      assert has_element?(view, "tr[phx-value-entry-id='#{original.id}']", "$15.00")
+    end
+
     test "toggle_date_sort reverses sort", %{conn: conn, account: account} do
       {:ok, view, _html} = live(conn, ~p"/ledger/accounts/#{account.id}")
 
@@ -149,20 +198,27 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       end
     end
 
-    test "filter_status filters by status", %{conn: conn, account: account} do
-      {:ok, view, _html} = live(conn, ~p"/ledger/accounts/#{account.id}")
+    test "the status selector displays drafts without changing the book balance", ctx do
+      draft =
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: ctx.tenant.id,
+            entry_date: Date.utc_today(),
+            status: :draft,
+            memo: "Draft office expense",
+            lines: [
+              %{line_number: 1, account_id: ctx.account.id, debit_amount: 25},
+              %{line_number: 2, account_id: ctx.expense_account.id, credit_amount: 25}
+            ]
+          },
+          tenant: ctx.tenant.id
+        )
 
-      # Filter by "all" status
-      if has_element?(view, "[phx-click='filter_status']") do
-        view
-        |> element("[phx-click='filter_status'][phx-value-status='all']")
-        |> render_click()
-
-        html = render(view)
-        assert html =~ "Cash Account" or html =~ "Account Register"
-      else
-        assert true
-      end
+      {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.account.id}")
+      form(view, "form[phx-change=filter_status]", %{status: "draft"}) |> render_change()
+      assert has_element?(view, ~s(tr[phx-value-entry-id="#{draft.id}"]))
+      refute has_element?(view, ~s(tr[phx-value-entry-id="#{ctx.journal_entry.id}"]))
+      assert has_element?(view, "tr", "$100.00")
     end
 
     test "open_set_balance_modal opens modal", %{conn: conn, account: account} do
@@ -185,5 +241,129 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       {:ok, _view, html} = live(conn, ~p"/ledger/accounts/#{account.id}?page=1")
       assert html =~ "Cash Account" or html =~ "Account Register"
     end
+  end
+
+  test "a credit card adjustment includes charges cleared on two register pages", %{
+    conn: conn,
+    tenant: tenant,
+    account: cash
+  } do
+    card =
+      ReconciliationFixtures.gl_account!(tenant, %{
+        name: "Company card",
+        type: "liability",
+        sub_type: "credit_card"
+      })
+
+    prior = card_entry!(tenant, card, cash, ~D[2024-12-15], [7])
+    earlier = card_entry!(tenant, card, cash, ~D[2025-01-08], [19])
+    outstanding = card_entry!(tenant, card, cash, ~D[2025-01-15], List.duplicate(1, 49))
+    later = card_entry!(tenant, card, cash, ~D[2025-01-28], [25])
+
+    {:ok, view, _html} =
+      live(conn, ~p"/ledger/accounts/#{card.id}?start_date=2024-12-01&end_date=2025-01-31")
+
+    view |> element("button[phx-click='start_reconciliation']") |> render_click()
+
+    form =
+      form(view, "#reconcile-form", %{
+        statement_start_date: "2025-01-01",
+        statement_end_date: "2025-01-31",
+        statement_ending_balance: "61"
+      })
+
+    render_change(form)
+    render_submit(form)
+
+    later_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{later.id}']"
+    earlier_checkbox = "input[phx-click='toggle_cleared'][phx-value-id='#{earlier.id}']"
+    assert has_element?(view, "#list-page-pagination", "1–50 of 51 journal lines")
+    refute has_element?(view, earlier_checkbox)
+    view |> element(later_checkbox) |> render_click()
+
+    view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+    assert has_element?(view, "#list-page-pagination", "51–51 of 51 journal lines")
+    refute has_element?(view, later_checkbox)
+    view |> element(earlier_checkbox) |> render_click()
+    assert has_element?(view, "span", "2 of 3 journal entries cleared")
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{card.id}?start_date=2024-12-01&end_date=2025-01-31&page=2"
+    )
+
+    assert has_element?(view, "input[phx-value-id='#{prior.id}'][disabled]")
+    render_click(view, "toggle_cleared", %{"id" => prior.id})
+
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+
+    assert has_element?(view, "#reconciliation-adjustment-form", "Credit: Company card")
+    assert has_element?(view, "#reconciliation-adjustment-form", "Debit: Opening Balance Equity")
+    assert has_element?(view, "#reconciliation-adjustment-form", "$10.00")
+
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+    assert render(view) =~ "Reconciliation completed with adjustment entry"
+
+    [completed] = Banking.list_gl_reconciliations_for_account!(card.id, tenant: tenant.id)
+    assert MapSet.new(completed.reconciled_transaction_ids) == MapSet.new([earlier.id, later.id])
+
+    adjustment =
+      Ledger.read_one_journal_entry!(completed.adjustment_je_id,
+        tenant: tenant.id,
+        load: [:lines]
+      )
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{card.id}?start_date=2025-01-01&end_date=2025-01-31&page=1"
+    )
+
+    for id <- [later.id, adjustment.id] do
+      assert has_element?(view, "tr[phx-value-entry-id='#{id}'] [title=Reconciled]")
+    end
+
+    assert has_element?(view, "tr[phx-value-entry-id='#{outstanding.id}']")
+    refute has_element?(view, "tr[phx-value-entry-id='#{outstanding.id}'] [title=Reconciled]")
+
+    line = Enum.find(adjustment.lines, &(&1.account_id == card.id))
+    assert Decimal.equal?(line.credit_amount, 10)
+    assert is_nil(line.debit_amount)
+  end
+
+  defp reverse_entry!(tenant, original, date) do
+    opts = [tenant: tenant.id]
+
+    reversal =
+      original
+      |> Ash.load!(:lines, opts)
+      |> JournalEntryReversal.build_reversal_attrs(tenant.id, entry_date: date)
+      |> Ledger.create_journal_entry!(opts)
+
+    Ledger.mark_reversed_journal_entry!(original, opts)
+    reversal
+  end
+
+  defp card_entry!(tenant, card, offset, date, amounts) do
+    card_lines =
+      for {amount, i} <- Enum.with_index(amounts, 1) do
+        %{tenant_id: tenant.id, line_number: i, account_id: card.id, credit_amount: amount}
+      end
+
+    offset_line = %{
+      tenant_id: tenant.id,
+      line_number: length(card_lines) + 1,
+      account_id: offset.id,
+      debit_amount: Enum.sum(amounts)
+    }
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant.id,
+        entry_date: date,
+        status: :posted,
+        lines: card_lines ++ [offset_line]
+      },
+      tenant: tenant.id
+    )
   end
 end

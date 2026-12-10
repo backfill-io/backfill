@@ -14,11 +14,12 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   on_mount({BackfillWeb.Live.TenantPermission, "finance:read"})
 
-  alias Backfill.Domains.Banking
+  alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.PeriodLock
   alias BackfillWeb.AccountRegisterLive.Data
   alias BackfillWeb.AccountRegisterLive.RegisterSavedViews
   alias BackfillWeb.AccountRegisterLive.Views
+  import BackfillWeb.Live.UserAuthHooks, only: [with_fresh_actor: 2]
 
   @default_days 90
 
@@ -47,10 +48,8 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> assign(:set_balance_form, Data.default_set_balance_form())
       |> assign(:set_balance_saving, false)
       |> assign(:set_balance_current, Decimal.new(0))
-      |> assign(:reconciliation, nil)
-      |> assign(:cleared_ids, MapSet.new())
+      |> Data.assign_reconciliation(nil)
       |> assign(:previously_reconciled_ids, MapSet.new())
-      |> assign(:completed_reconciliations, [])
       |> assign(:last_completed_reconciliation_id, nil)
       |> assign(:account, nil)
       |> assign(:show_balance, false)
@@ -129,17 +128,13 @@ defmodule BackfillWeb.AccountRegisterLive do
   end
 
   @impl true
-  def handle_info(
-        {:reconciliation_started,
-         %{reconciliation: reconciliation, date_from: date_from, date_to: date_to}},
-        socket
-      ) do
+  def handle_info({:reconciliation_started, reconciliation}, socket) do
     {:noreply,
      socket
      |> assign(:reconciliation, reconciliation)
-     |> assign(:cleared_ids, MapSet.new())
-     |> assign(:start_date, date_from)
-     |> assign(:end_date, date_to)
+     |> assign(:start_date, reconciliation.statement_start_date)
+     |> assign(:end_date, reconciliation.statement_end_date)
+     |> assign(:page, 1)
      |> Data.load_transactions()}
   end
 
@@ -147,19 +142,24 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_info({:reconciliation_completed, completed_reconciliation}, socket) do
     {:noreply,
      socket
-     |> assign(:reconciliation, nil)
-     |> assign(:cleared_ids, MapSet.new())
+     |> Data.assign_reconciliation(nil)
      |> assign(:last_completed_reconciliation_id, completed_reconciliation.id)
      |> put_flash(:success, "Reconciliation completed successfully!")
      |> Data.load_transactions()}
   end
 
   @impl true
-  def handle_info({:reconciliation_cancelled}, socket) do
+  def handle_info({:reconciliation_discarded}, socket) do
     {:noreply,
      socket
-     |> assign(:reconciliation, nil)
-     |> assign(:cleared_ids, MapSet.new())}
+     |> Data.assign_reconciliation(nil)
+     |> put_flash(:info, "Reconciliation draft discarded.")
+     |> Data.load_transactions()}
+  end
+
+  @impl true
+  def handle_info({:reconciliation_changed, reason, reconciliation}, socket) do
+    review_reconciliation(socket, reconciliation, reason, "statement")
   end
 
   @impl true
@@ -169,10 +169,12 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_info({:create_adjustment_and_complete, params}, socket) do
+    with_fresh_actor(socket, &complete_with_adjustment(params, &1))
+  end
+
+  defp complete_with_adjustment(params, socket) do
     tenant = socket.assigns.tenant
     account = socket.assigns.account
-    reconciliation = params.reconciliation
-    difference = params.difference
 
     adjustment_opts =
       [actor: socket.assigns[:actor]]
@@ -182,43 +184,44 @@ defmodule BackfillWeb.AccountRegisterLive do
         %{"source" => "account_register_reconciliation"}
       )
 
-    case Data.create_balance_adjustment(
+    case BalanceAdjustment.complete_reconciliation(
            tenant,
            account,
-           difference,
-           reconciliation.statement_end_date,
+           params.reconciliation,
+           params.difference,
            adjustment_opts
          ) do
-      {:ok, je} ->
-        case Banking.complete_bank_reconciliation(reconciliation, %{adjustment_je_id: je.id},
-               tenant: tenant.id,
-               actor: socket.assigns[:actor]
-             ) do
-          {:ok, completed} ->
-            {:noreply,
-             socket
-             |> assign(:reconciliation, nil)
-             |> assign(:cleared_ids, MapSet.new())
-             |> assign(:last_completed_reconciliation_id, completed.id)
-             |> put_flash(:success, "Reconciliation completed with adjustment entry")
-             |> Data.load_transactions()}
+      {:ok, {reason, reconciliation}} when reason in [:balance_changed, :selections_changed] ->
+        review_reconciliation(socket, reconciliation, reason, "adjustment")
 
-          {:error, reason} ->
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Adjustment created but failed to complete reconciliation: #{inspect(reason)}"
-             )}
-        end
+      {:ok, completed} ->
+        {:noreply,
+         socket
+         |> Data.assign_reconciliation(nil)
+         |> assign(:last_completed_reconciliation_id, completed.id)
+         |> put_flash(:success, "Reconciliation completed with adjustment entry")
+         |> Data.load_transactions()}
 
       {:error, reason} ->
         message =
-          PeriodLock.period_closed_reason(reason) ||
-            "Failed to create adjustment entry: #{inspect(reason)}"
+          Data.register_error_message(reason, "Could not post the reconciliation adjustment.")
 
         {:noreply, put_flash(socket, :error, message)}
     end
+  end
+
+  defp review_reconciliation(socket, reconciliation, reason, subject) do
+    message =
+      case reason do
+        :balance_changed -> "The cleared balance changed. Review the #{subject} again."
+        :selections_changed -> "The cleared selections changed. Review the #{subject} again."
+      end
+
+    {:noreply,
+     socket
+     |> assign(:reconciliation, reconciliation)
+     |> put_flash(:error, message)
+     |> Data.load_transactions()}
   end
 
   # ============================================================================
@@ -252,6 +255,9 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_event("next_page", _, socket), do: Data.handle_next_page(socket)
 
   @impl true
+  def handle_event("carried_page", params, socket), do: Data.handle_carried_page(params, socket)
+
+  @impl true
   def handle_event("select_entry", params, socket), do: Data.handle_select_entry(params, socket)
 
   @impl true
@@ -274,7 +280,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("save_set_balance", params, socket),
-    do: Data.handle_save_set_balance(params, socket)
+    do: with_fresh_actor(socket, &Data.handle_save_set_balance(params, &1))
 
   @impl true
   def handle_event("start_reconciliation", _, socket),
@@ -298,7 +304,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("toggle_cleared", params, socket),
-    do: Data.handle_toggle_cleared(params, socket)
+    do: with_fresh_actor(socket, &Data.handle_toggle_cleared(params, &1))
 
   @impl true
   def handle_event("export_csv", _, socket),

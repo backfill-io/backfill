@@ -5,9 +5,11 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
+  alias Backfill.Domains.Platform
   alias Backfill.Inbound.Finance.{ExpenseWorkflow, InvoiceWorkflow, VendorBillWorkflow}
   alias Backfill.Matching.BillMatcher
   alias Backfill.Platform.ConnectionDefaults
@@ -1333,6 +1335,144 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
   describe "reconciliation" do
     setup [:create_gl_account, :create_bank_account]
+
+    test "saves the as-of balance and the checked transactions through completion", ctx do
+      %{tenant: tenant, bank_account: account} = ctx
+      conn = log_in_user(ctx.conn, ctx.user, tenant, ctx.tenant_user, native_session: true)
+
+      transaction = fn amount, date, status ->
+        Banking.ingest_bank_transaction!(
+          %{
+            tenant_id: tenant.id,
+            bank_account_id: account.id,
+            canonical: %{
+              "source_system" => "test",
+              "source_id" => Ash.UUID.generate(),
+              "posted_at" => date,
+              "currency" => "USD",
+              "amount" => amount,
+              "status" => status
+            }
+          },
+          tenant: tenant.id
+        )
+      end
+
+      transaction.("100", ~U[2025-12-31 23:59:59Z], "reconciled")
+      first = transaction.("25", ~U[2026-01-01 00:00:00Z], "posted")
+      last = transaction.("-5", ~U[2026-01-31 23:59:59.999999Z], "posted")
+      february = transaction.("20", ~U[2026-02-01 00:00:00Z], "posted")
+      pending = transaction.("50", ~U[2026-01-15 00:00:00Z], "pending")
+
+      {:ok, view, _} = live_account(conn, account)
+      view |> element("[phx-click=start_reconciliation]") |> render_click()
+
+      view
+      |> form("#reconcile-form", %{
+        "statement_start_date" => "2026-01-01",
+        "statement_end_date" => "2026-01-31",
+        "statement_ending_balance" => "120.00"
+      })
+      |> render_submit()
+
+      assert render(view) |> LazyHTML.from_document() |> LazyHTML.text() =~
+               "Reconciliation started"
+
+      [statement] = Banking.list_bank_reconciliations!(tenant: tenant.id)
+      assert Decimal.equal?(statement.beginning_balance, 100)
+      assert Decimal.equal?(statement.ending_book_balance, 120)
+
+      check = fn id -> "#transactions-table-row-#{id} input[type=checkbox]" end
+
+      assert has_element?(view, check.(pending.id) <> "[disabled]")
+      refute has_element?(view, check.(february.id))
+      view |> element("#txn-date-range button[phx-click=toggle]") |> render_click()
+      view |> element("#txn-date-range button[phx-click=clear]") |> render_click()
+      assert has_element?(view, check.(february.id) <> "[disabled]")
+
+      for txn <- [first, last] do
+        view |> element(check.(txn.id)) |> render_click()
+        assert has_element?(view, check.(txn.id) <> "[checked]")
+      end
+
+      assert has_element?(view, check.(first.id) <> "[checked]")
+
+      view |> element(check.(first.id)) |> render_click()
+      refute has_element?(view, check.(first.id) <> "[checked]")
+      assert has_element?(view, check.(last.id) <> "[checked]")
+
+      transaction.("4", ~U[2026-01-30 00:00:00Z], "posted")
+      view |> element("button", "Complete Reconciliation") |> render_click()
+      assert has_element?(view, "button", "Refresh Book Balance")
+      assert has_element?(view, check.(last.id) <> "[checked]")
+
+      transaction.("-4", ~U[2026-01-30 12:00:00Z], "posted")
+      view |> element("button", "Refresh Book Balance") |> render_click()
+      assert has_element?(view, "button", "Complete Reconciliation")
+      view |> element("button[phx-click=complete_reconciliation]") |> render_click()
+      [saved] = Banking.list_bank_reconciliations!(tenant: tenant.id)
+      assert saved.status == "completed"
+      assert saved.reconciled_transaction_ids == [last.id]
+
+      actor = Backfill.Actor.new(ctx.user, tenant, ctx.tenant_user)
+
+      assert {:ok, report} =
+               ReconciliationReport.read(tenant.id, actor, saved.id)
+
+      assert report.balanced?
+      assert Enum.map(report.cleared_transactions, & &1.entry_id) == [last.id]
+      assert Decimal.equal?(report.cleared_total, -5)
+    end
+
+    test "Begin rejects excess statement precision before comparing to the feed balance", ctx do
+      conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+      {:ok, view, _} = live_account(conn, ctx.bank_account)
+      view |> element("[phx-click=start_reconciliation]") |> render_click()
+
+      dates = %{statement_start_date: "2026-01-01", statement_end_date: "2026-01-31"}
+
+      view
+      |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, "100.004"))
+      |> render_submit()
+
+      assert has_element?(view, "#flash-error", "USD amounts can have at most 2 decimal places")
+      opts = [tenant: ctx.tenant.id, actor: conn.assigns.actor]
+      assert [] = Banking.list_bank_reconciliations!(opts)
+
+      view
+      |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, "100.00"))
+      |> render_submit()
+
+      assert [statement] = Banking.list_bank_reconciliations!(opts)
+      assert Decimal.equal?(statement.statement_ending_balance, 100)
+    end
+
+    test "Begin uses the functional currency in effect when the open form is submitted", ctx do
+      conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+      {:ok, view, _} = live_account(conn, ctx.bank_account)
+      view |> element("[phx-click=start_reconciliation]") |> render_click()
+
+      actor = Backfill.Actor.new(ctx.user, ctx.tenant, ctx.tenant_user)
+
+      assert {:ok, _} =
+               Platform.update_tenant_functional_currency(
+                 ctx.tenant,
+                 %{functional_currency: "EUR"},
+                 actor: actor,
+                 tenant: ctx.tenant.id
+               )
+
+      view
+      |> form("#reconcile-form", %{
+        "statement_start_date" => "2026-01-01",
+        "statement_end_date" => "2026-01-31",
+        "statement_ending_balance" => "100"
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#flash-error", "A current FX rate is required")
+      assert Banking.list_bank_reconciliations!(actor: actor, tenant: ctx.tenant.id) == []
+    end
 
     test "starts reconciliation", %{conn: conn, bank_account: bank_account} do
       {:ok, view, _html} = live_account(conn, bank_account)

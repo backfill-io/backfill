@@ -9,7 +9,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
   """
   use BackfillWeb, :live_view
 
-  alias Backfill.Domains.Banking
+  alias Backfill.Banking.ReconciliationReport
   alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
   import BackfillWeb.Helpers.Formatting,
@@ -26,38 +26,29 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
       |> assign(:page_title, "Reconciliation Reports")
       |> assign(:reconciliations, [])
 
-    socket =
-      if connected?(socket) do
-        load_reconciliations(socket)
-      else
-        socket
-      end
-
     {:ok, socket}
   end
 
   @impl true
   def handle_params(_params, _uri, socket) do
-    {:noreply, socket}
+    {:noreply, if(connected?(socket), do: load_reconciliations(socket), else: socket)}
   end
 
   defp load_reconciliations(socket) do
     tenant = socket.assigns.tenant
+    actor = socket.assigns[:actor]
 
-    case Banking.list_bank_reconciliations(tenant: tenant.id) do
+    case ReconciliationReport.list_completed(tenant.id, actor) do
       {:ok, reconciliations} ->
-        completed =
-          reconciliations
-          |> Enum.filter(&(&1.status == :completed))
-          |> Ash.load!([:gl_account], tenant: tenant.id)
-          |> Enum.sort_by(& &1.completed_at, {:desc, DateTime})
-
-        assign(socket, :reconciliations, completed)
+        assign(socket, :reconciliations, reconciliations)
 
       {:error, _} ->
         assign(socket, :reconciliations, [])
     end
   end
+
+  defp report_account(%{bank_account_id: nil, gl_account: account}), do: account
+  defp report_account(%{bank_account: account}), do: account
 
   @impl true
   def render(assigns) do
@@ -75,7 +66,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
 
       <%!-- Content --%>
       <div class="flex-1 overflow-y-auto p-6">
-        <%= if length(@reconciliations) > 0 do %>
+        <%= if @reconciliations != [] do %>
           <div class="bg-base-100 border border-neutral rounded-lg overflow-hidden">
             <table class="w-full text-sm">
               <thead class="bg-base-200/50">
@@ -83,7 +74,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
                   <th class="px-6 py-3">Account</th>
                   <th class="px-6 py-3">Statement Period</th>
                   <th class="px-6 py-3 text-right">Statement Balance</th>
-                  <th class="px-6 py-3 text-center">Items</th>
+                  <th class="px-6 py-3 text-center">Saved selections</th>
                   <th class="px-6 py-3">Completed</th>
                   <th class="px-6 py-3"></th>
                 </tr>
@@ -95,8 +86,8 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
                     phx-click={JS.navigate(~p"/reports/reconciliation/#{recon.id}")}
                   >
                     <td class="px-6 py-3 font-medium text-base-content">
-                      <%= if recon.gl_account do %>
-                        {recon.gl_account.name}
+                      <%= if account = report_account(recon) do %>
+                        {account.name}
                       <% else %>
                         <span class="text-base-content/50">Unknown Account</span>
                       <% end %>
@@ -108,7 +99,7 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndex do
                       {format_currency(recon.statement_ending_balance, recon.statement_currency)}
                     </td>
                     <td class="px-6 py-3 text-center">
-                      {recon.transaction_count || length(recon.reconciled_transaction_ids || [])}
+                      {recon.calculations.saved_selections}
                     </td>
                     <td class="px-6 py-3 text-base-content/70">
                       {format_datetime(recon.completed_at)}

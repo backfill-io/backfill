@@ -13,274 +13,197 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   ## Communication with parent
 
   Sends these messages to the parent LiveView via `send/2`:
-  - `{:reconciliation_started, %{reconciliation: ..., date_from: ..., date_to: ...}}`
-  - `{:entry_cleared, entry_id}` — parent adds to cleared_ids
-  - `{:entry_uncleared, entry_id}` — parent removes from cleared_ids
-  - `{:reconciliation_completed}`
-  - `{:reconciliation_cancelled}`
+  - `{:reconciliation_started, reconciliation}`
+  - `{:create_adjustment_and_complete, params}`
+  - `{:reconciliation_completed, reconciliation}`
+  - `{:reconciliation_changed, reason, reconciliation}`
+  - `{:reconciliation_discarded}`
   - `{:put_flash, kind, msg}`
   """
   use BackfillWeb, :live_component
 
-  alias Backfill.Banking.CurrencyReconciliation
-  alias Backfill.Domains.Banking
+  alias Backfill.Actor
+  alias Backfill.Domains.{Banking, Platform}
+  alias Backfill.Ledger.{BalanceAdjustment, PeriodLock, ReconciliationOpening}
+  alias BackfillWeb.AccountRegisterLive.Data
 
+  import BackfillWeb.Live.UserAuthHooks, only: [with_fresh_actor: 2]
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.Components.Modal
-  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2, format_date: 1]
 
   @impl true
-  def update(%{action: :start} = assigns, socket) do
-    register = assigns[:register] || socket.assigns[:register]
+  def update(%{action: :start, register: register}, socket) do
+    case Banking.open_gl_reconciliation(socket.assigns.account.id, statement_opts(socket)) do
+      {:ok, nil} ->
+        end_date = Date.add(Date.beginning_of_month(Date.utc_today()), -1)
+        closing = if register, do: register.closing_balance, else: Decimal.new(0)
 
-    today = Date.utc_today()
-    end_of_last_month = Date.add(Date.beginning_of_month(today), -1)
-    start_of_last_month = Date.beginning_of_month(end_of_last_month)
+        {:ok,
+         assign(socket,
+           reconciling: true,
+           adjustment_preview: nil,
+           reconcile_form: %{
+             "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(end_date)),
+             "statement_end_date" => Date.to_iso8601(end_date),
+             "statement_ending_balance" => format_balance_for_input(closing)
+           }
+         )}
 
-    closing = if register, do: register.closing_balance, else: Decimal.new(0)
+      {:ok, statement} ->
+        send(self(), {:reconciliation_started, statement})
 
-    {:ok,
-     socket
-     |> assign(:reconciling, true)
-     |> assign(:show_adjustment_modal, false)
-     |> assign(:reconcile_form, %{
-       "statement_start_date" => Date.to_iso8601(start_of_last_month),
-       "statement_end_date" => Date.to_iso8601(end_of_last_month),
-       "statement_ending_balance" => format_balance_for_input(closing)
-     })}
-  end
+        send(
+          self(),
+          {:put_flash, :info,
+           "Resumed reconciliation ending #{format_date(statement.statement_end_date)}."}
+        )
 
-  def update(%{action: :cancel}, socket) do
-    send(self(), {:reconciliation_cancelled})
+        {:ok, assign(socket, reconciling: false, adjustment_preview: nil)}
 
-    {:ok,
-     socket
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+      {:error, _reason} ->
+        send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
+        {:ok, socket}
+    end
   end
 
   def update(assigns, socket) do
     socket =
       socket
-      |> assign(:tenant, assigns.tenant)
-      |> assign(:actor, assigns[:actor])
-      |> assign(:account, assigns.account)
-      |> assign(:register, assigns[:register])
-      |> assign(:cleared_ids, assigns[:cleared_ids] || MapSet.new())
-      |> assign(:books_closed_through, assigns[:books_closed_through])
-
-    socket =
-      if socket.assigns[:initialized] do
-        socket
-      else
-        socket
-        |> assign(:reconciling, false)
-        |> assign(:reconciliation, nil)
-        |> assign(:reconcile_form, default_reconcile_form())
-        |> assign(:show_adjustment_modal, false)
-        |> assign(:initialized, true)
-      end
+      |> assign(
+        Map.take(assigns, [
+          :tenant,
+          :actor,
+          :user_token,
+          :impersonation_token,
+          :account,
+          :register,
+          :reconciliation,
+          :progress
+        ])
+      )
+      |> assign_new(:reconciling, fn -> false end)
+      |> assign_new(:reconcile_form, &default_reconcile_form/0)
+      |> assign_new(:adjustment_preview, fn -> nil end)
 
     {:ok, socket}
   end
 
   @impl true
   def handle_event("cancel_reconciliation", _params, socket) do
-    send(self(), {:reconciliation_cancelled})
+    {:noreply, assign(socket, :reconciling, false)}
+  end
 
-    {:noreply,
-     socket
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+  @impl true
+  def handle_event(
+        "discard_reconciliation",
+        _params,
+        %{assigns: %{reconciliation: nil}} = socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_event("discard_reconciliation", _params, socket) do
+    with_fresh_actor(socket, &discard_reconciliation/1)
   end
 
   @impl true
   def handle_event("update_reconcile_form", params, socket) do
-    form = socket.assigns.reconcile_form
-
-    new_form =
-      form
-      |> Map.put(
-        "statement_start_date",
-        params["statement_start_date"] || form["statement_start_date"]
-      )
-      |> Map.put("statement_end_date", params["statement_end_date"] || form["statement_end_date"])
-      |> Map.put(
-        "statement_ending_balance",
-        params["statement_ending_balance"] || form["statement_ending_balance"]
-      )
-
-    {:noreply, assign(socket, :reconcile_form, new_form)}
+    {:noreply, update_reconcile_form(socket, params)}
   end
 
   @impl true
-  def handle_event("begin_reconciliation", _params, socket) do
-    tenant = socket.assigns.tenant
-    account = socket.assigns.account
-    register = socket.assigns.register
-    form = socket.assigns.reconcile_form
-
-    with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
-         {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
-         {statement_balance, _} <- parse_decimal(form["statement_ending_balance"]),
-         opening = if(register, do: register.opening_balance, else: Decimal.new(0)),
-         closing = if(register, do: register.closing_balance, else: Decimal.new(0)),
-         {:ok, snapshot} <-
-           CurrencyReconciliation.snapshot(
-             tenant.id,
-             tenant.functional_currency,
-             tenant.functional_currency,
-             end_date,
-             statement_balance,
-             closing
-           ),
-         {:ok, reconciliation} <-
-           Banking.create_gl_reconciliation(
-             Map.merge(snapshot, %{
-               tenant_id: tenant.id,
-               gl_account_id: account.id,
-               statement_start_date: start_date,
-               statement_end_date: end_date,
-               beginning_balance: opening
-             }),
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
-      send(
-        self(),
-        {:reconciliation_started,
-         %{reconciliation: reconciliation, date_from: start_date, date_to: end_date}}
-      )
-
-      send(
-        self(),
-        {:put_flash, :info,
-         "Reconciliation started. Difference: #{format_currency(snapshot.difference, snapshot.statement_currency)}"}
-      )
-
-      {:noreply,
-       socket
-       |> assign(:reconciliation, reconciliation)
-       |> assign(:reconciling, false)}
-    else
-      {:error, reason} ->
-        send(self(), {:put_flash, :error, "Failed to start reconciliation: #{inspect(reason)}"})
-        {:noreply, socket}
-
-      _invalid_input ->
-        send(self(), {:put_flash, :error, "Invalid date or balance format"})
-        {:noreply, socket}
-    end
+  def handle_event("begin_reconciliation", params, socket) do
+    with_fresh_actor(socket, &begin_reconciliation(params, &1))
   end
 
   @impl true
   def handle_event("complete_reconciliation", _params, socket) do
-    tenant = socket.assigns.tenant
-    reconciliation = socket.assigns.reconciliation
+    with_fresh_actor(socket, &complete_reconciliation/1)
+  end
 
-    if reconciliation do
-      case Banking.complete_bank_reconciliation(reconciliation, %{},
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
-        {:ok, completed} ->
-          send(self(), {:reconciliation_completed, completed})
-          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+  @impl true
+  def handle_event(
+        "show_adjustment",
+        _params,
+        %{assigns: %{reconciliation: statement, progress: %{difference: difference}}} = socket
+      ) do
+    opts =
+      Keyword.put(statement_opts(socket), :query,
+        select: [:books_closed_through, :closing_date_enforcement]
+      )
 
-          {:noreply,
-           socket
-           |> assign(:reconciling, false)
-           |> assign(:reconciliation, nil)}
-
-        {:error, reason} ->
-          send(
-            self(),
-            {:put_flash, :error, "Failed to complete reconciliation: #{inspect(reason)}"}
+    with {:ok, _amount} <- BalanceAdjustment.cast_adjustment(statement, difference),
+         {:ok, tenant} <- Platform.get_tenant(socket.assigns.tenant.id, opts) do
+      period = adjustment_period(tenant, statement.statement_end_date, socket.assigns.actor)
+      preview = %{statement: statement, difference: difference, period: period}
+      {:noreply, assign(socket, :adjustment_preview, preview)}
+    else
+      {:error, reason} ->
+        message =
+          Data.register_error_message(
+            reason,
+            "Could not check the closing date for this adjustment."
           )
 
-          {:noreply, socket}
-      end
-    else
-      {:noreply, socket}
+        send(self(), {:put_flash, :error, message})
+
+        {:noreply, assign(socket, :adjustment_preview, nil)}
     end
   end
 
-  @impl true
-  def handle_event("show_adjustment", _params, socket) do
-    {:noreply, assign(socket, :show_adjustment_modal, true)}
-  end
+  def handle_event("show_adjustment", _params, socket), do: {:noreply, socket}
 
   @impl true
   def handle_event("cancel_adjustment", _params, socket) do
-    {:noreply, assign(socket, :show_adjustment_modal, false)}
+    {:noreply, assign(socket, :adjustment_preview, nil)}
   end
 
   @impl true
-  def handle_event("confirm_adjustment", params, socket) do
-    reconciliation = socket.assigns.reconciliation
-    account = socket.assigns.account
-    register = socket.assigns.register
-    cleared_ids = socket.assigns.cleared_ids
-
-    statement_balance = reconciliation.statement_ending_balance || Decimal.new(0)
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
-    transactions = if register, do: register.transactions, else: []
-
-    cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
-
-    difference = Decimal.sub(statement_balance, cleared_balance)
-
+  def handle_event(
+        "confirm_adjustment",
+        params,
+        %{assigns: %{adjustment_preview: %{period: period} = preview}} = socket
+      )
+      when period in [:open, :password] do
     send(
       self(),
       {:create_adjustment_and_complete,
        %{
-         reconciliation: reconciliation,
-         difference: difference,
-         period_unlock_password: params["period_unlock_password"],
-         memo: "Reconciliation adjustment — #{account.name}"
+         reconciliation: preview.statement,
+         difference: preview.difference,
+         period_unlock_password: params["period_unlock_password"]
        }}
     )
 
-    {:noreply,
-     socket
-     |> assign(:show_adjustment_modal, false)
-     |> assign(:reconciling, false)
-     |> assign(:reconciliation, nil)}
+    {:noreply, assign(socket, :adjustment_preview, nil)}
   end
+
+  def handle_event("confirm_adjustment", _params, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do
     ~H"""
     <div>
       <%= if @reconciling && is_nil(@reconciliation) do %>
-        <.reconciliation_setup_modal form={@reconcile_form} myself={@myself} />
+        <.reconciliation_setup_modal form={@reconcile_form} currency={@tenant.functional_currency} myself={@myself} />
       <% end %>
 
-      <%= if @reconciliation do %>
+      <%= if @reconciliation && @progress do %>
         <.reconciliation_status_bar
           reconciliation={@reconciliation}
-          register={@register}
-          cleared_ids={@cleared_ids}
-          account={@account}
-          tenant={@tenant}
-          books_closed_through={@books_closed_through}
+          progress={@progress}
           myself={@myself}
         />
       <% end %>
 
-      <%= if @show_adjustment_modal do %>
+      <.discard_button :if={@reconciliation && is_nil(@progress)} myself={@myself} />
+
+      <%= if @adjustment_preview && @reconciliation && @progress do %>
         <.adjustment_confirmation_modal
-          reconciliation={@reconciliation}
-          register={@register}
-          cleared_ids={@cleared_ids}
+          reconciliation={@adjustment_preview.statement}
+          difference={@adjustment_preview.difference}
           account={@account}
+          period={@adjustment_preview.period}
           myself={@myself}
         />
       <% end %>
@@ -293,6 +216,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # ===========================================================================
 
   attr(:form, :map, required: true)
+  attr(:currency, :string, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_setup_modal(assigns) do
@@ -338,19 +262,16 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           </div>
 
           <div>
-            <label class="label">
-              <span class="label-text font-medium">Statement Ending Balance</span>
+            <label for="reconciliation-ending-balance" class="label">
+              <span class="label-text font-medium">Statement Ending Balance ({@currency})</span>
             </label>
-            <div class="relative">
-              <span class="absolute left-3 top-1/2 -translate-y-1/2 text-base-content/50">$</span>
-              <input
-                type="text"
-                name="statement_ending_balance"
-                value={@form["statement_ending_balance"]}
-                placeholder="0.00"
-                class="input input-bordered w-full pl-7"
-              />
-            </div>
+            <input
+              id="reconciliation-ending-balance"
+              type="text"
+              name="statement_ending_balance"
+              value={@form["statement_ending_balance"]}
+              class="input input-bordered w-full"
+            />
             <p class="text-xs text-base-content/50 mt-1">
               Enter the ending balance from your bank or credit card statement.
             </p>
@@ -376,60 +297,16 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   end
 
   attr(:reconciliation, :map, required: true)
-  attr(:register, :map, required: true)
-  attr(:cleared_ids, :any, required: true)
-  attr(:account, :map, required: true)
-  attr(:tenant, :map, required: true)
-  attr(:books_closed_through, :any, default: nil)
+  attr(:progress, :map, required: true)
   attr(:myself, :any, required: true)
 
   defp reconciliation_status_bar(assigns) do
-    statement_balance = assigns.reconciliation.statement_ending_balance || Decimal.new(0)
-    register = assigns.register
-    cleared_ids = assigns.cleared_ids
-
-    # Cleared balance = opening balance + net of cleared entries only
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
-    transactions = if register, do: register.transactions, else: []
-
-    cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        # For asset accounts (bank): debits increase, credits decrease
-        # The register already has the correct sign convention in running_balance
-        # so we replicate: balance + debit - credit
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
-
-    difference = Decimal.sub(statement_balance, cleared_balance)
-
-    is_balanced =
-      CurrencyReconciliation.balanced?(%{
-        assigns.reconciliation
-        | difference: difference,
-          functional_difference: difference
-      })
-
-    cleared_count = MapSet.size(cleared_ids)
-
-    # Only count active (clearable) transactions — exclude reversed entries and reversals
-    clearable_transactions =
-      Enum.count(transactions, fn txn ->
-        txn.entry_status not in [:reversed, :pending_reversal] and is_nil(txn.reverses_entry_id)
-      end)
-
-    total_transactions = clearable_transactions
-
     assigns =
-      assigns
-      |> assign(:cleared_balance, cleared_balance)
-      |> assign(:difference, difference)
-      |> assign(:is_balanced, is_balanced)
-      |> assign(:cleared_count, cleared_count)
-      |> assign(:total_transactions, total_transactions)
+      assign(
+        assigns,
+        :is_balanced,
+        BalanceAdjustment.statement_balanced?(assigns.reconciliation, assigns.progress)
+      )
 
     ~H"""
     <div class="fixed bottom-0 left-0 right-0 z-40 bg-base-200 border-t border-neutral shadow-lg">
@@ -448,7 +325,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
             <div>
               <span class="text-sm text-base-content/60">Cleared Balance:</span>
               <span class="ml-2 font-mono font-medium">
-                {format_currency(@cleared_balance, @reconciliation.statement_currency)}
+                {format_currency(@progress.cleared_balance, @reconciliation.statement_currency)}
               </span>
             </div>
             <div>
@@ -458,14 +335,14 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
                 @is_balanced && "text-success",
                 not @is_balanced && "text-error"
               ]}>
-                {format_currency(@difference, @reconciliation.statement_currency)}
+                {format_currency(@progress.difference, @reconciliation.statement_currency)}
               </span>
             </div>
           </div>
 
           <div class="flex items-center gap-4">
             <span class="text-sm text-base-content/60">
-              <span class="font-medium">{@cleared_count}</span> of {@total_transactions} cleared
+              <span class="font-medium">{@progress.cleared_count}</span> of {@progress.total_count} journal {if @progress.total_count == 1, do: "entry", else: "entries"} cleared
             </span>
             <%= if @is_balanced do %>
               <span class="badge badge-success gap-1">
@@ -475,14 +352,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
           </div>
 
           <div class="flex items-center gap-2">
-            <button
-              type="button"
-              phx-click="cancel_reconciliation"
-              phx-target={@myself}
-              class="btn btn-sm btn-ghost"
-            >
-              Cancel
-            </button>
+            <.discard_button myself={@myself} />
             <%= if not @is_balanced do %>
               <button
                 type="button"
@@ -509,46 +379,40 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     """
   end
 
+  attr(:myself, :any, required: true)
+
+  defp discard_button(assigns) do
+    ~H"""
+    <button type="button" phx-click="discard_reconciliation" phx-target={@myself} class="btn btn-sm btn-ghost"
+      data-confirm="Discard this reconciliation draft and its cleared selections?">
+      Discard draft
+    </button>
+    """
+  end
+
+  defp statement_opts(socket) do
+    [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor, authorize?: true]
+  end
+
   attr(:reconciliation, :map, required: true)
-  attr(:register, :map, required: true)
-  attr(:cleared_ids, :any, required: true)
+  attr(:difference, :any, required: true)
   attr(:account, :map, required: true)
+  attr(:period, :atom, required: true, values: [:open, :password, :hard_block, :admin_required])
   attr(:myself, :any, required: true)
 
   defp adjustment_confirmation_modal(assigns) do
-    statement_balance = assigns.reconciliation.statement_ending_balance || Decimal.new(0)
-    register = assigns.register
-    cleared_ids = assigns.cleared_ids
-
-    opening = if register, do: register.opening_balance, else: Decimal.new(0)
-    transactions = if register, do: register.transactions, else: []
-
-    cleared_balance =
-      transactions
-      |> Enum.filter(fn txn -> MapSet.member?(cleared_ids, txn.entry_id) end)
-      |> Enum.reduce(opening, fn txn, acc ->
-        debit = txn.debit_amount || Decimal.new(0)
-        credit = txn.credit_amount || Decimal.new(0)
-        acc |> Decimal.add(debit) |> Decimal.sub(credit)
-      end)
-
-    difference = Decimal.sub(statement_balance, cleared_balance)
-    is_debit = Decimal.gt?(difference, Decimal.new(0))
-
     assigns =
       assigns
-      |> assign(:difference, difference)
-      |> assign(:is_debit, is_debit)
-      |> assign(:abs_difference, Decimal.abs(difference))
       |> assign(
-        :adjustment_closed?,
-        closed_period?(assigns.reconciliation.statement_end_date, assigns.books_closed_through)
+        :is_debit,
+        BalanceAdjustment.debit_adjustment?(assigns.account.type, assigns.difference)
       )
+      |> assign(:abs_difference, Decimal.abs(assigns.difference))
 
     ~H"""
     <.modal
       title="Create Reconciliation Adjustment"
-      subtitle="An adjusting journal entry will be created to balance the reconciliation."
+      subtitle="Review the journal entry for this statement."
       on_close="cancel_adjustment"
       id="adjustment-confirmation-modal"
       phx_target={@myself}
@@ -594,24 +458,26 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
             Date: <span class="text-base-content">{Calendar.strftime(@reconciliation.statement_end_date, "%b %d, %Y")}</span>
           </p>
         </div>
-        <%= if @adjustment_closed? do %>
+        <%= if @period != :open do %>
           <div class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
             <div class="flex items-center gap-2 font-medium">
               <.icon name="hero-lock-closed" class="size-4" /> Closed period
             </div>
-            <%= if (@tenant.closing_date_enforcement || :password) == :password do %>
-              <label class="mt-3 block text-sm font-medium text-base-content/70">
+            <%= if @period == :password do %>
+              <label for="reconciliation-closing-password" class="mt-3 block text-sm font-medium text-base-content/70">
                 Closing-Date Password
               </label>
               <input
+                id="reconciliation-closing-password"
                 type="password"
                 name="period_unlock_password"
+                required
                 autocomplete="off"
                 class="mt-1 w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 text-base-content focus:ring-2 focus:ring-primary"
               />
-            <% else %>
-              <p class="mt-2 text-warning">Hard block mode rejects locked-period adjustments.</p>
             <% end %>
+            <p :if={@period == :hard_block} class="mt-2 text-warning">Hard block mode rejects locked-period adjustments.</p>
+            <p :if={@period == :admin_required} class="mt-2 text-warning">Only an administrator can post this adjustment in a closed period.</p>
           </div>
         <% end %>
       </form>
@@ -628,6 +494,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         <button
           type="submit"
           form="reconciliation-adjustment-form"
+          disabled={@period in [:hard_block, :admin_required]}
           class="btn btn-primary"
         >
           <.icon name="hero-check" class="size-4 mr-1" /> Adjust & Complete
@@ -641,6 +508,95 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   # Private Helpers
   # ===========================================================================
 
+  defp discard_reconciliation(socket) do
+    case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
+      :ok ->
+        send(self(), {:reconciliation_discarded})
+        {:noreply, assign(socket, reconciliation: nil, adjustment_preview: nil)}
+
+      {:error, _reason} ->
+        send(
+          self(),
+          {:put_flash, :error,
+           "Could not discard the draft. Reload the register to check its current status."}
+        )
+
+        {:noreply, socket}
+    end
+  end
+
+  defp begin_reconciliation(params, socket) do
+    socket = update_reconcile_form(socket, params)
+    tenant = socket.assigns.tenant
+    account = socket.assigns.account
+    form = socket.assigns.reconcile_form
+
+    with {:ok, start_date} <- Date.from_iso8601(form["statement_start_date"]),
+         {:ok, end_date} <- Date.from_iso8601(form["statement_end_date"]),
+         {:ok, reconciliation} <-
+           ReconciliationOpening.start_statement(
+             tenant,
+             account,
+             socket.assigns.actor,
+             start_date,
+             end_date,
+             unformat_balance(form["statement_ending_balance"])
+           ) do
+      send(self(), {:reconciliation_started, reconciliation})
+      send(self(), {:put_flash, :info, "Reconciliation started"})
+
+      {:noreply, assign(socket, :reconciling, false)}
+    else
+      {:error, reason} ->
+        send(
+          self(),
+          {:put_flash, :error,
+           Data.register_error_message(reason, "Could not start the reconciliation.")}
+        )
+
+        {:noreply, socket}
+    end
+  end
+
+  defp complete_reconciliation(socket) do
+    tenant = socket.assigns.tenant
+    reconciliation = socket.assigns.reconciliation
+
+    if BalanceAdjustment.statement_balanced?(reconciliation, socket.assigns.progress) do
+      case BalanceAdjustment.complete_reconciliation(
+             tenant,
+             socket.assigns.account,
+             reconciliation,
+             :without_adjustment,
+             actor: socket.assigns[:actor]
+           ) do
+        {:ok, {reason, current}} when reason in [:balance_changed, :selections_changed] ->
+          send(self(), {:reconciliation_changed, reason, current})
+          {:noreply, socket}
+
+        {:ok, completed} ->
+          send(self(), {:reconciliation_completed, completed})
+          send(self(), {:put_flash, :info, "Reconciliation completed successfully!"})
+
+          {:noreply,
+           socket
+           |> assign(:reconciling, false)
+           |> assign(:reconciliation, nil)}
+
+        {:error, reason} ->
+          send(
+            self(),
+            {:put_flash, :error,
+             Data.register_error_message(reason, "Could not complete the reconciliation.")}
+          )
+
+          {:noreply, socket}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
   defp default_reconcile_form do
     %{
       "statement_start_date" => "",
@@ -653,18 +609,27 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   defp format_balance_for_input(%Decimal{} = balance), do: Decimal.to_string(balance)
   defp format_balance_for_input(_), do: ""
 
-  defp parse_decimal(str) when is_binary(str) do
-    str
-    |> String.replace(",", "")
-    |> String.replace("$", "")
-    |> String.trim()
-    |> Decimal.parse()
+  defp update_reconcile_form(socket, params) do
+    form = socket.assigns.reconcile_form
+    assign(socket, :reconcile_form, Map.merge(form, Map.take(params, Map.keys(form))))
   end
 
-  defp parse_decimal(_), do: :error
+  defp unformat_balance(value) when is_binary(value) do
+    number = value |> String.trim() |> String.replace(~r/\A([+-]?)\$\s*/, "\\1")
 
-  defp closed_period?(%Date{} = entry_date, %Date{} = closed_through),
-    do: Date.compare(entry_date, closed_through) != :gt
+    if Regex.match?(~r/\A[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\z/, number),
+      do: String.replace(number, ",", ""),
+      else: number
+  end
 
-  defp closed_period?(_entry_date, _closed_through), do: false
+  defp unformat_balance(_), do: nil
+
+  defp adjustment_period(tenant, date, actor) do
+    cond do
+      not PeriodLock.locked?(tenant, date) -> :open
+      tenant.closing_date_enforcement == :hard_block -> :hard_block
+      Actor.admin?(actor) -> :password
+      true -> :admin_required
+    end
+  end
 end

@@ -13,7 +13,10 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
 
   import Ecto.Query
 
+  alias Ash.Query, as: AshQuery
   alias Backfill.Actor
+  alias Backfill.Domains.Banking
+  require AshQuery
 
   alias Backfill.Provenance.{
     BankTransactionLegacyBaseline,
@@ -492,6 +495,9 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
   defp reconciliation_read(transaction, action, tenant_id, opts)
        when action in [:reconcile, :unreconcile] do
     case Keyword.get(opts, :reconciliation) do
+      nil when action == :unreconcile ->
+        undo_selection_owner(transaction, tenant_id, opts[:actor])
+
       nil ->
         {:ok, nil, nil}
 
@@ -506,8 +512,7 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
           |> Repo.one()
 
         with %BankReconciliation{} <- reconciliation,
-             true <- reconciliation.bank_account_id == transaction.bank_account_id,
-             true <- reconciliation.status == "in_progress",
+             true <- BankReconciliation.eligible_feed_selection?(reconciliation, transaction),
              true <- reconciliation_head(reconciliation) == reconciliation_head(expected) do
           {:ok, reconciliation, reconciliation_head(reconciliation)}
         else
@@ -516,6 +521,34 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
 
       _invalid ->
         {:error, :bank_transaction_successor_reconciliation_invalid}
+    end
+  end
+
+  defp undo_selection_owner(transaction, tenant_id, actor) do
+    # A standalone undo can remove a selection only if a single draft owns it.
+    query =
+      BankReconciliation
+      |> AshQuery.filter(^transaction.id in reconciled_transaction_ids)
+      |> AshQuery.limit(2)
+      |> AshQuery.lock(:for_update)
+
+    case Banking.list_bank_reconciliations_for_account(transaction.bank_account_id,
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true,
+           query: query
+         ) do
+      {:ok, []} ->
+        {:ok, nil, nil}
+
+      {:ok, [%{status: "in_progress"} = statement]} ->
+        {:ok, statement, reconciliation_head(statement)}
+
+      {:ok, _owners} ->
+        {:error, :bank_transaction_successor_reconciliation_invalid}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

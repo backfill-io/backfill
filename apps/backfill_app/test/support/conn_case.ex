@@ -101,12 +101,12 @@ defmodule BackfillWeb.ConnCase do
   It stores an updated connection and a registered user in the
   test context.
   """
-  def register_and_log_in_user(%{conn: conn} = _context) do
+  def register_and_log_in_user(%{conn: conn}, opts \\ []) do
     {user, tenant, tenant_user} = Backfill.AccountsFixtures.user_with_tenant_fixture()
     scope = Accounts.Scope.for_user(user)
 
     %{
-      conn: log_in_user(conn, user, tenant, tenant_user),
+      conn: log_in_user(conn, user, tenant, tenant_user, opts),
       user: user,
       scope: scope,
       tenant: tenant,
@@ -118,11 +118,11 @@ defmodule BackfillWeb.ConnCase do
   Logs the given `user` into the `conn` by setting auth assigns directly.
 
   Uses the compile-time test session shortcut and native authentication assigns.
-  Authentication integration tests exercise real session tokens separately.
+  Pass `native_session: true` to exercise session verification at event time.
 
   It returns an updated `conn`.
   """
-  def log_in_user(conn, user, tenant \\ nil, tenant_user \\ nil, _opts \\ []) do
+  def log_in_user(conn, user, tenant \\ nil, tenant_user \\ nil, opts \\ []) do
     # If tenant/tenant_user not provided, load them
     {tenant, tenant_user} = ensure_tenant_context(user, tenant, tenant_user)
     tenant_id = if tenant, do: tenant.id, else: nil
@@ -137,8 +137,7 @@ defmodule BackfillWeb.ConnCase do
 
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
-    # Set session values that hooks might check
-    |> Plug.Conn.put_session(:current_user_id, user.id)
+    |> put_login_session(user, opts)
     |> Plug.Conn.put_session(:current_tenant_id, tenant_id)
     # Match the native authentication assigns
     |> Plug.Conn.assign(:current_user, user)
@@ -147,6 +146,16 @@ defmodule BackfillWeb.ConnCase do
     |> Plug.Conn.assign(:current_tenant_user, tenant_user)
     |> Plug.Conn.assign(:actor, actor)
     |> Plug.Conn.assign(:is_admin, tenant_user && tenant_user.role == :admin)
+  end
+
+  defp put_login_session(conn, user, opts) do
+    if opts[:native_session] do
+      conn
+      |> Plug.Conn.delete_session(:current_user_id)
+      |> Plug.Conn.put_session(:user_token, Authentication.generate_session_token(user))
+    else
+      Plug.Conn.put_session(conn, :current_user_id, user.id)
+    end
   end
 
   defp ensure_tenant_context(_user, tenant, tenant_user)

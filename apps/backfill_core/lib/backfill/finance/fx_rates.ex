@@ -20,7 +20,7 @@ defmodule Backfill.Finance.FxRates do
   def default_max_age_days, do: @default_max_age_days
 
   @spec rate_on(String.t(), String.t(), String.t(), Date.t(), keyword()) ::
-          {:ok, FxRateQuote.t()} | {:error, :rate_unavailable | :stale_rate}
+          {:ok, FxRateQuote.t()} | {:error, term()}
   def rate_on(tenant_id, from_currency, to_currency, rate_date, opts \\ []) do
     from_currency = Currency.normalize_code!(from_currency)
     to_currency = Currency.normalize_code!(to_currency)
@@ -43,37 +43,28 @@ defmodule Backfill.Finance.FxRates do
       rate_type = Keyword.get(opts, :rate_type, :spot)
       oldest_date = Date.add(rate_date, -max_age)
 
-      rates =
-        bounded_rates(
-          tenant_id,
-          Enum.uniq([from_currency, to_currency, pivot]),
-          rate_type,
-          oldest_date,
-          rate_date
-        )
+      read_opts =
+        case Keyword.fetch(opts, :actor) do
+          {:ok, actor} -> [tenant: tenant_id, actor: actor, authorize?: true]
+          :error -> [tenant: tenant_id, authorize?: false]
+        end
 
-      direct_reason =
-        direct_reason(
-          rates,
-          tenant_id,
-          from_currency,
-          to_currency,
-          rate_type,
-          oldest_date,
-          rate_date,
-          max_age
-        )
+      currencies = Enum.uniq([from_currency, to_currency, pivot])
 
-      lookup(
-        rates,
-        tenant_id,
-        from_currency,
-        to_currency,
-        rate_date,
-        max_age,
-        pivot,
-        direct_reason
-      )
+      with {:ok, rates} <- bounded_rates(currencies, rate_type, oldest_date, rate_date, read_opts),
+           {:ok, reason} <-
+             direct_reason(
+               rates,
+               from_currency,
+               to_currency,
+               rate_type,
+               oldest_date,
+               rate_date,
+               max_age,
+               read_opts
+             ) do
+        lookup(rates, tenant_id, from_currency, to_currency, rate_date, max_age, pivot, reason)
+      end
     end
   end
 
@@ -154,7 +145,7 @@ defmodule Backfill.Finance.FxRates do
     end
   end
 
-  defp bounded_rates(tenant_id, currencies, rate_type, oldest_date, rate_date) do
+  defp bounded_rates(currencies, rate_type, oldest_date, rate_date, opts) do
     query =
       ExchangeRate
       |> Ash.Query.filter(
@@ -163,45 +154,27 @@ defmodule Backfill.Finance.FxRates do
       )
       |> Ash.Query.filter(from_currency in ^currencies and to_currency in ^currencies)
 
-    Finance.list_exchange_rates!(query: query, authorize?: false, tenant: tenant_id)
+    Finance.list_exchange_rates(Keyword.put(opts, :query, query))
   end
 
-  defp direct_rate_before_window?(tenant_id, from_currency, to_currency, rate_type, oldest_date) do
-    query =
-      ExchangeRate
-      |> Ash.Query.filter(
-        active == true and rate_type == ^rate_type and from_currency == ^from_currency and
-          to_currency == ^to_currency and rate_date < ^oldest_date
-      )
-      |> Ash.Query.limit(1)
-
-    Finance.list_exchange_rates!(query: query, authorize?: false, tenant: tenant_id) != []
-  end
-
-  defp direct_reason(
-         rates,
-         tenant_id,
-         from_currency,
-         to_currency,
-         rate_type,
-         oldest_date,
-         rate_date,
-         max_age
-       ) do
-    case pair_quote(rates, from_currency, to_currency, rate_date, max_age) do
+  defp direct_reason(rates, from, to, rate_type, oldest_date, rate_date, max_age, opts) do
+    case pair_quote(rates, from, to, rate_date, max_age) do
       {:ok, _quote} ->
-        :rate_unavailable
+        {:ok, :rate_unavailable}
 
       {:error, _reason} ->
-        if direct_rate_before_window?(
-             tenant_id,
-             from_currency,
-             to_currency,
-             rate_type,
-             oldest_date
-           ),
-           do: :stale_rate,
-           else: :rate_unavailable
+        query =
+          ExchangeRate
+          |> Ash.Query.filter(
+            active == true and rate_type == ^rate_type and
+              from_currency == ^from and to_currency == ^to and rate_date < ^oldest_date
+          )
+          |> Ash.Query.limit(1)
+          |> Ash.Query.select([:id])
+
+        with {:ok, rows} <- Finance.list_exchange_rates(Keyword.put(opts, :query, query)) do
+          {:ok, if(rows == [], do: :rate_unavailable, else: :stale_rate)}
+        end
     end
   end
 

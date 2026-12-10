@@ -75,6 +75,11 @@ defmodule BackfillWeb.Api.BankTransactions.Params do
   def lifecycle_error(:bank_transaction_successor_unreconcile_requires_reconciled),
     do: {:error, {:conflict, "can only unreconcile reconciled bank transactions"}}
 
+  def lifecycle_error(:bank_transaction_successor_reconciliation_invalid),
+    do:
+      {:error,
+       {:conflict, "cannot undo a selection held by a completed statement or multiple statements"}}
+
   def lifecycle_error(:bank_transaction_successor_not_posted),
     do: {:error, {:conflict, "bank transaction is not posted"}}
 

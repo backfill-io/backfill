@@ -90,6 +90,15 @@ defmodule BackfillWeb.LocationsLiveTest do
       assert is_nil(socket.assigns.editing_location)
       {:noreply, socket} = view.handle_event("request_delete", %{"id" => record.id}, socket)
       assert is_nil(socket.assigns.confirm_delete_location)
+      assert {:noreply, _} = view.handle_event("confirm_delete", %{}, socket)
+
+      assert {:noreply, _} =
+               view.handle_event(
+                 "update_location",
+                 %{"location" => %{"name" => "changed"}},
+                 socket
+               )
+
       assert {:noreply, _} = view.handle_event("toggle_active", %{"id" => record.id}, socket)
     end
 

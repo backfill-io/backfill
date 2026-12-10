@@ -90,6 +90,11 @@ defmodule BackfillWeb.ClassesLiveTest do
       assert is_nil(socket.assigns.editing_class)
       {:noreply, socket} = view.handle_event("request_delete", %{"id" => record.id}, socket)
       assert is_nil(socket.assigns.confirm_delete_class)
+      assert {:noreply, _} = view.handle_event("confirm_delete", %{}, socket)
+
+      assert {:noreply, _} =
+               view.handle_event("update_class", %{"class" => %{"name" => "changed"}}, socket)
+
       assert {:noreply, _} = view.handle_event("toggle_active", %{"id" => record.id}, socket)
     end
 

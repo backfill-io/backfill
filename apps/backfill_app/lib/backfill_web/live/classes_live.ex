@@ -192,6 +192,10 @@ defmodule BackfillWeb.ClassesLive do
   end
 
   @impl true
+  def handle_event("update_class", _params, %{assigns: %{editing_class: nil}} = socket) do
+    {:noreply, put_flash(socket, :error, "Class not found")}
+  end
+
   def handle_event("update_class", %{"class" => params}, socket) do
     class = socket.assigns.editing_class
 
@@ -259,6 +263,10 @@ defmodule BackfillWeb.ClassesLive do
   end
 
   @impl true
+  def handle_event("confirm_delete", _params, %{assigns: %{confirm_delete_class: nil}} = socket) do
+    {:noreply, put_flash(socket, :error, "Class not found")}
+  end
+
   def handle_event("confirm_delete", _, socket) do
     class = socket.assigns.confirm_delete_class
 

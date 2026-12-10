@@ -191,6 +191,10 @@ defmodule BackfillWeb.LocationsLive do
   end
 
   @impl true
+  def handle_event("update_location", _params, %{assigns: %{editing_location: nil}} = socket) do
+    {:noreply, put_flash(socket, :error, "Location not found")}
+  end
+
   def handle_event("update_location", %{"location" => params}, socket) do
     loc = socket.assigns.editing_location
 
@@ -260,6 +264,14 @@ defmodule BackfillWeb.LocationsLive do
   end
 
   @impl true
+  def handle_event(
+        "confirm_delete",
+        _params,
+        %{assigns: %{confirm_delete_location: nil}} = socket
+      ) do
+    {:noreply, put_flash(socket, :error, "Location not found")}
+  end
+
   def handle_event("confirm_delete", _, socket) do
     loc = socket.assigns.confirm_delete_location
 

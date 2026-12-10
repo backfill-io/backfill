@@ -34,6 +34,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
+  alias Backfill.Ledger.Reports.Reconciliation
 
   @valid_statuses ~w(in_progress completed)
   @invalid_period_message "Statement end date must be on or after the start date"
@@ -419,7 +420,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
       change(
         after_action(fn changeset, statement, context ->
-          Backfill.Ledger.Reports.Reconciliation.verify_opening(
+          Reconciliation.verify_opening(
             statement,
             Changeset.get_argument(changeset, :opening_read_at),
             Ash.Scope.to_opts(context)

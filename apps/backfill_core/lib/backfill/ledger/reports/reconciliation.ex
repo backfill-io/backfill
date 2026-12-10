@@ -3,6 +3,7 @@
 defmodule Backfill.Ledger.Reports.Reconciliation do
   @moduledoc "Cleared and outstanding GL lines for a reconciliation's full statement period."
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Query
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.CurrencyResolution
@@ -205,7 +206,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
       {:ok, true} ->
         {:error,
-         Ash.Error.Changes.InvalidAttribute.exception(
+         InvalidAttribute.exception(
            field: :statement_start_date,
            message:
              "An earlier posting changed while the statement was opening. Start again to refresh the opening."

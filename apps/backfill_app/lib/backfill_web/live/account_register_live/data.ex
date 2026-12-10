@@ -628,24 +628,28 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         {:noreply, put_flash(socket, :error, "Could not update the cleared selection")}
 
       {:error, _reason} ->
-        socket =
-          case Banking.open_gl_reconciliation(assigns.account.id, opts) do
-            {:ok, %{id: id} = current} when id == reconciliation.id ->
-              assign_reconciliation(socket, current)
-
-            {:ok, _other_or_closed} ->
-              socket |> assign_reconciliation(nil) |> load_transactions()
-
-            {:error, _reason} ->
-              socket
-          end
-
         {:noreply,
-         put_flash(
-           socket,
+         socket
+         |> refresh_open_reconciliation(opts)
+         |> put_flash(
            :error,
            "Could not update the cleared selection. Review the current statement."
          )}
+    end
+  end
+
+  defp refresh_open_reconciliation(socket, opts) do
+    statement_id = socket.assigns.reconciliation.id
+
+    case Banking.open_gl_reconciliation(socket.assigns.account.id, opts) do
+      {:ok, %{id: ^statement_id} = current} ->
+        assign_reconciliation(socket, current)
+
+      {:ok, _other_or_closed} ->
+        socket |> assign_reconciliation(nil) |> load_transactions()
+
+      {:error, _reason} ->
+        socket
     end
   end
 

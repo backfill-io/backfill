@@ -35,7 +35,8 @@ defmodule Backfill.Banking.Validations.StatementAmount do
     with {:ok, %Decimal{coef: coef} = amount} when is_integer(coef) <- Decimal.cast(value),
          {:ok, places} <- Currency.exponent(currency) do
       cond do
-        field != :adjustment_amount and Decimal.gte?(Decimal.abs(amount), @balance_limit) ->
+        field not in [:adjustment_amount, :target_balance] and
+            Decimal.gte?(Decimal.abs(amount), @balance_limit) ->
           invalid(
             field,
             "Reconciliation balances can have at most 16 digits before the decimal point."
@@ -48,6 +49,7 @@ defmodule Backfill.Banking.Validations.StatementAmount do
           {:ok, amount}
       end
     else
+      _ when field == :target_balance -> invalid(field, "Enter a valid target balance.")
       _ -> invalid(field, "Enter a valid amount for the statement currency.")
     end
   end

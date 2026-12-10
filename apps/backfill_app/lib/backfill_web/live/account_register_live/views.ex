@@ -6,6 +6,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Ledger.BalanceAdjustment
+  alias Backfill.Money.Currency
   alias BackfillWeb.AccountRegisterLive.Data
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.Components.DateRangePicker
@@ -429,7 +431,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                   type="number"
                   name="balance"
                   value={@set_balance_form["balance"]}
-                  step="0.01"
+                  step={Currency.minor_units_to_major!(1, @tenant.functional_currency)}
                   required
                   placeholder="0.00"
                   class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
@@ -440,7 +442,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                 <div class="p-3 bg-base-200 rounded-lg">
                   <div class="text-sm text-base-content/70">Adjustment amount:</div>
                   <div class="text-lg font-mono font-semibold">
-                    {format_adjustment_amount(@set_balance_current, @set_balance_form["balance"])}
+                    {format_adjustment_amount(@set_balance_current, @set_balance_form["balance"], @tenant.functional_currency)}
                   </div>
                 </div>
               <% end %>
@@ -475,10 +477,10 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                 </button>
                 <button
                   type="submit"
-                  disabled={@set_balance_saving}
+                  phx-disable-with="Saving..."
                   class="px-4 py-2 text-sm font-medium rounded-lg bg-primary text-primary-content hover:bg-primary/90 disabled:opacity-50"
                 >
-                  {if @set_balance_saving, do: "Saving...", else: "Set Balance"}
+                  Set Balance
                 </button>
               </div>
             </.form>
@@ -928,19 +930,15 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
     end
   end
 
-  defp format_adjustment_amount(current, new_str) do
-    case Decimal.parse(new_str) do
-      {new_balance, _} ->
-        diff = Decimal.sub(new_balance, current)
+  defp format_adjustment_amount(nil, _value, _currency), do: "—"
 
-        cond do
-          Decimal.gt?(diff, Decimal.new(0)) -> "+$#{Formatting.format_number(diff)}"
-          Decimal.lt?(diff, Decimal.new(0)) -> "-$#{Formatting.format_number(Decimal.abs(diff))}"
-          true -> "$0.00 (no change)"
-        end
-
-      :error ->
-        "—"
+  defp format_adjustment_amount(current, value, currency) do
+    with {:ok, target} <- BalanceAdjustment.cast_target_balance(value, currency),
+         {:ok, diff} <- BalanceAdjustment.target_delta(target, current) do
+      amount = Formatting.format_currency(diff, currency, show_sign: true)
+      if Decimal.equal?(diff, 0), do: amount <> " (no change)", else: amount
+    else
+      {:error, _reason} -> "—"
     end
   end
 end

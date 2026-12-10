@@ -5,21 +5,135 @@ defmodule Backfill.Ledger.BalanceAdjustmentTest do
 
   alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger}
-  alias Backfill.Ledger.{BalanceAdjustment, PeriodLock, ReconciliationOpening}
+  alias Backfill.Ledger.{BalanceAdjustment, Explorer, PeriodLock, ReconciliationOpening}
   alias Backfill.Tenants
   alias Backfill.TenantsFixtures
 
   @date ~D[2026-01-31]
   @slot "opening_balance_equity"
 
-  setup do
-    tenant = TenantsFixtures.tenant_fixture()
+  setup tags do
+    tenant = TenantsFixtures.tenant_fixture(%{functional_currency: tags[:currency] || "USD"})
 
     actor =
       Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
 
     ctx = %{tenant: tenant, actor: actor, opts: [tenant: tenant.id, actor: actor]}
     Map.put(ctx, :cash, account!(ctx, "Cash", "asset"))
+  end
+
+  test "absolute targets must be complete, finite and exact in the functional currency", ctx do
+    for value <- [nil, "", "abc", "12junk", "0e+", "NaN", "-Infinity", Decimal.new("0.001")] do
+      assert {:error, %Ash.Error.Changes.InvalidAttribute{field: :target_balance}} =
+               BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, value, @date, actor: ctx.actor)
+    end
+
+    assert [] == Ledger.list_journal_entries!(ctx.opts)
+    assert [cash] = Ledger.list_canonical_accounts!(ctx.opts)
+    assert cash.id == ctx.cash.id
+  end
+
+  test "a finite target cannot cause an inexact delta to be posted", ctx do
+    assert {:ok, seed} = adjust(ctx, ctx.cash)
+
+    assert {:error, error} =
+             BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, "1e40", @date, actor: ctx.actor)
+
+    assert Exception.message(error) =~ "cannot be represented exactly"
+    assert [entry] = Ledger.list_journal_entries!(ctx.opts)
+    assert entry.id == seed.id
+
+    assert Decimal.equal?(
+             Explorer.balance(ctx.tenant.id, ctx.actor, ctx.cash.id, @date).balance,
+             25
+           )
+  end
+
+  test "targets use the as-of balance and accept signed exponent input and trailing zeroes",
+       ctx do
+    assert {:ok, later} = adjust(ctx, ctx.cash)
+    earlier_date = Date.add(@date, -1)
+
+    assert {:ok, earlier} =
+             BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, "-1.2500e1", earlier_date,
+               actor: ctx.actor
+             )
+
+    assert earlier.entry_date == earlier_date
+
+    assert Decimal.equal?(
+             Explorer.balance(ctx.tenant.id, ctx.actor, ctx.cash.id, earlier_date).balance,
+             "-12.50"
+           )
+
+    assert Decimal.equal?(
+             Explorer.balance(ctx.tenant.id, ctx.actor, ctx.cash.id, @date).balance,
+             "12.50"
+           )
+
+    assert {:ok, :unchanged} =
+             BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, "+12.500", @date,
+               actor: ctx.actor
+             )
+
+    assert MapSet.new(Ledger.list_journal_entries!(ctx.opts), & &1.id) ==
+             MapSet.new([earlier.id, later.id])
+  end
+
+  test "posting an absolute target requires a reader and journal writer in the selected tenant",
+       ctx do
+    account!(ctx, "Opening Balance Equity", "equity", %{slot: @slot})
+    other = TenantsFixtures.tenant_fixture()
+
+    for actor <- [
+          nil,
+          Actor.for_api_client(other, scopes: ["finance:read", "ledger:write"]),
+          Actor.for_api_client(ctx.tenant, scopes: ["finance:read"]),
+          Actor.for_api_client(ctx.tenant, scopes: ["ledger:write"])
+        ] do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, 10, @date, actor: actor)
+    end
+
+    assert [] == Ledger.list_journal_entries!(ctx.opts)
+  end
+
+  for {currency, valid, invalid} <- [{"JPY", "123", "123.1"}, {"KWD", ".123", ".1234"}] do
+    @tag currency: currency
+    test "absolute targets use #{currency} minor units", ctx do
+      assert {:error, %Ash.Error.Changes.InvalidAttribute{field: :target_balance}} =
+               BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, unquote(invalid), @date,
+                 actor: ctx.actor
+               )
+
+      assert {:ok, entry} =
+               BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, unquote(valid), @date,
+                 actor: ctx.actor
+               )
+
+      assert entry.functional_currency == unquote(currency)
+
+      assert Decimal.equal?(
+               Explorer.balance(ctx.tenant.id, ctx.actor, ctx.cash.id, @date).balance,
+               unquote(valid)
+             )
+
+      assert [_] = Ledger.list_journal_entries!(ctx.opts)
+    end
+  end
+
+  test "a stale displayed currency cannot set an amount in a different ledger currency", ctx do
+    assert {:error, reason} =
+             BalanceAdjustment.set_balance(
+               %{ctx.tenant | functional_currency: "KWD"},
+               ctx.cash,
+               "1.234",
+               @date,
+               actor: ctx.actor
+             )
+
+    assert Exception.message(reason) =~ "ledger currency changed"
+    assert [] == Ledger.list_journal_entries!(ctx.opts)
   end
 
   test "uses the active configured equity even when a retired account still has the slot", ctx do

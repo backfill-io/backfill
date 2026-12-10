@@ -96,7 +96,7 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
   end
 
   def handle_bulk_categorize(_params, socket) do
-    socket = Data.load_categorization_accounts(socket)
+    socket = Data.load_accounts_if_needed(socket)
 
     {:noreply,
      socket

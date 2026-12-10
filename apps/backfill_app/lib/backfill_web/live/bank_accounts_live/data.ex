@@ -17,9 +17,11 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
-  alias Backfill.Domains.{Banking, Document, Finance, Ledger}
+  alias Backfill.Domains.{Banking, Document, Ledger}
   alias Backfill.Finance.BankAccountService
   alias Backfill.Finance.BankTransactionRegister
+  alias Backfill.Finance.DirectoryList
+  alias Backfill.Resources.Finance.{Customer, Vendor}
   import BackfillWeb.Helpers.BankAccounts, only: [transaction_display_name: 2]
 
   @doc """
@@ -110,9 +112,21 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
 
+  @empty_choices [
+    expense_accounts: [],
+    revenue_accounts: [],
+    transfer_accounts: [],
+    account_choices_scope: nil,
+    customers: [],
+    vendors: [],
+    party_choices_scope: nil
+  ]
+
   @doc "Loads filtered transactions and the status tab counts for the selected account."
   def load_filtered_transactions(%{assigns: %{selected_account: nil}} = socket) do
-    Phoenix.Component.assign(socket, transactions: [], status_counts: @empty_status_counts)
+    socket
+    |> Phoenix.Component.assign(transactions: [], status_counts: @empty_status_counts)
+    |> Phoenix.Component.assign(@empty_choices)
   end
 
   def load_filtered_transactions(socket) do
@@ -149,6 +163,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
       {:error, _reason} ->
         socket
         |> Phoenix.Component.assign(transactions: [], status_counts: @empty_status_counts)
+        |> Phoenix.Component.assign(@empty_choices)
         |> Phoenix.LiveView.put_flash(:error, "Could not load bank transactions.")
     end
   end
@@ -228,111 +243,73 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     end
   end
 
-  @doc """
-  Loads purchase categories (expenses and non-bank assets), revenue, and transfer accounts.
-  """
-  def load_categorization_accounts(socket) do
-    tenant = socket.assigns.tenant
-    actor = socket.assigns[:actor]
-    current_account = socket.assigns.selected_account
-
-    {:ok, expense_accounts} =
-      Ledger.list_accounts_by_type("expense", tenant: tenant.id, actor: actor)
-
-    {:ok, revenue_accounts} =
-      Ledger.list_accounts_by_type("revenue", tenant: tenant.id, actor: actor)
-
-    # Load GL accounts for transfers (bank accounts and credit cards from COA)
-    # Use slot-based filtering as it's more reliably set than sub_type
-    slotted_accounts =
-      Ledger.list_canonical_accounts!(
-        query: [filter: [slot: [in: ["bank", "credit_card"]]]],
-        tenant: tenant.id,
-        actor: actor
-      )
-
-    # Also include asset/liability accounts with bank/credit_card sub_type as fallback
-    {:ok, asset_accounts} = Ledger.list_accounts_by_type("asset", tenant: tenant.id, actor: actor)
-
-    {:ok, liability_accounts} =
-      Ledger.list_accounts_by_type("liability", tenant: tenant.id, actor: actor)
-
-    bank_gl_accounts = Enum.filter(asset_accounts, &(&1.sub_type == "bank"))
-    credit_card_gl_accounts = Enum.filter(liability_accounts, &(&1.sub_type == "credit_card"))
-
-    # Combine and exclude current account's GL account if linked
-    current_gl_account_id = current_account && current_account.gl_account_id
-
-    transfer_accounts =
-      (slotted_accounts ++ bank_gl_accounts ++ credit_card_gl_accounts)
-      |> Enum.uniq_by(& &1.id)
-      |> Enum.filter(fn acct ->
-        is_nil(current_gl_account_id) || acct.id != current_gl_account_id
-      end)
-      |> Enum.sort_by(& &1.name)
-
-    # Keep cash movements in the transfer flow, while allowing purchases to be capitalized.
-    purchase_assets =
-      Enum.filter(asset_accounts, fn account ->
-        account.active and account.sub_type != "bank" and
-          account.slot not in ["bank", "credit_card"] and account.id != current_gl_account_id
-      end)
-
-    socket
-    |> Phoenix.Component.assign(:expense_accounts, expense_accounts ++ purchase_assets)
-    |> Phoenix.Component.assign(:revenue_accounts, revenue_accounts)
-    |> Phoenix.Component.assign(:transfer_accounts, transfer_accounts)
-  end
-
-  @doc """
-  Loads expense, revenue, and transfer accounts if not already loaded.
-
-  Options:
-    - `:force` - reload accounts even if already loaded (default: false)
-  """
+  @doc "Loads the selected register's account choices, including a successfully empty chart."
   def load_accounts_if_needed(socket, opts \\ []) do
-    force = Keyword.get(opts, :force, false)
+    %{tenant: %{id: tenant_id}, selected_account: account, actor: actor} = socket.assigns
+    current_gl_id = account && account.gl_account_id
+    scope = {tenant_id, actor, current_gl_id}
 
-    if force or Enum.empty?(socket.assigns.expense_accounts) do
-      load_categorization_accounts(socket)
-    else
+    if scope == socket.assigns[:account_choices_scope] and not Keyword.get(opts, :force, false) do
       socket
+    else
+      with {:ok, purchases} <-
+             DirectoryList.register_purchase_accounts(tenant_id, actor, current_gl_id),
+           {:ok, revenue} <-
+             Ledger.list_accounts_by_type("revenue",
+               tenant: tenant_id,
+               actor: actor,
+               authorize?: true,
+               query: [sort: [name: :asc, id: :asc]]
+             ),
+           {:ok, transfers} <- DirectoryList.transfer_accounts(tenant_id, actor, current_gl_id) do
+        Phoenix.Component.assign(socket,
+          account_choices_scope: scope,
+          expense_accounts: purchases,
+          revenue_accounts: revenue,
+          transfer_accounts: transfers
+        )
+      else
+        {:error, _reason} ->
+          Phoenix.Component.assign(socket,
+            account_choices_scope: nil,
+            expense_accounts: [],
+            revenue_accounts: [],
+            transfer_accounts: []
+          )
+      end
     end
   end
 
-  @doc """
-  Loads customers and vendors for party selection dropdowns.
-  """
+  @doc "Refreshes the party dropdowns, including parties created while this register was open."
   def load_parties(socket) do
-    tenant = socket.assigns.tenant
-    actor = socket.assigns[:actor]
+    %{tenant: %{id: tenant_id}, actor: actor} = socket.assigns
+    customers = read_parties(Customer, tenant_id, actor)
+    vendors = read_parties(Vendor, tenant_id, actor)
 
-    customers =
-      case Finance.list_canonical_customers(tenant: tenant.id, actor: actor) do
-        {:ok, list} -> list
-        _ -> []
-      end
+    scope = if match?({:ok, _}, customers) and match?({:ok, _}, vendors), do: {tenant_id, actor}
 
-    vendors =
-      case Ledger.list_canonical_vendors(tenant: tenant.id, actor: actor) do
-        {:ok, list} -> list
-        _ -> []
-      end
-
-    socket
-    |> Phoenix.Component.assign(:customers, customers)
-    |> Phoenix.Component.assign(:vendors, vendors)
+    Phoenix.Component.assign(socket,
+      customers: choices_or_empty(customers),
+      vendors: choices_or_empty(vendors),
+      party_choices_scope: scope
+    )
   end
 
-  @doc """
-  Loads customers and vendors if not already loaded.
-  """
+  defp read_parties(resource, tenant_id, actor) do
+    resource
+    |> DirectoryList.party_query(tenant_id, actor)
+    |> Ash.Query.select([:id, :name])
+    |> Ash.read(authorize?: true)
+  end
+
+  defp choices_or_empty({:ok, rows}), do: rows
+  defp choices_or_empty({:error, _reason}), do: []
+
+  @doc "Reuses both party dropdowns until the company or caller changes."
   def load_parties_if_needed(socket) do
-    if Enum.empty?(socket.assigns.customers) and Enum.empty?(socket.assigns.vendors) do
-      load_parties(socket)
-    else
-      socket
-    end
+    if socket.assigns[:party_choices_scope] == {socket.assigns.tenant.id, socket.assigns.actor},
+      do: socket,
+      else: load_parties(socket)
   end
 
   @doc """

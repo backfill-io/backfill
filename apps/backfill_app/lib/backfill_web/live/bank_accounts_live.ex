@@ -234,7 +234,7 @@ defmodule BackfillWeb.BankAccountsLive do
     case Data.get_account_transaction(socket, transaction_id) do
       {:ok, transaction} ->
         socket = Data.load_accounts_if_needed(socket)
-        socket = Data.load_parties(socket)
+        socket = Data.load_parties_if_needed(socket)
 
         metadata = transaction.metadata || %{}
 

@@ -79,6 +79,41 @@ defmodule Backfill.Finance.DirectoryList do
     |> Ash.read()
   end
 
+  @doc "Register purchase choices include expenses followed by active non-bank assets."
+  def register_purchase_accounts(tenant_id, actor, current_gl_id) do
+    query =
+      Account
+      |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+      |> Query.filter(
+        type == "expense" or
+          (type == "asset" and active == true and (is_nil(sub_type) or sub_type != "bank") and
+             (is_nil(slot) or slot not in ["bank", "credit_card"]))
+      )
+
+    query =
+      if current_gl_id,
+        do: Query.filter(query, type == "expense" or id != ^current_gl_id),
+        else: query
+
+    query
+    |> Query.sort(type: :desc, name: :asc, id: :asc)
+    |> Ash.read(authorize?: true)
+  end
+
+  @doc "Transfer choices include inactive accounts and accounts identified only by their slot."
+  def transfer_accounts(tenant_id, actor, current_gl_id \\ nil) do
+    query =
+      Account
+      |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+      |> Query.filter(
+        slot in ["bank", "credit_card"] or (type == "asset" and sub_type == "bank") or
+          (type == "liability" and sub_type == "credit_card")
+      )
+
+    query = if current_gl_id, do: Query.filter(query, id != ^current_gl_id), else: query
+    query |> Query.sort(name: :asc, id: :asc) |> Ash.read(authorize?: true)
+  end
+
   defp filter_slot(query, "assigned"), do: Query.filter(query, not is_nil(slot))
   defp filter_slot(query, "unassigned"), do: Query.filter(query, is_nil(slot))
   defp filter_slot(query, _), do: query

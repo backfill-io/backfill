@@ -28,10 +28,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
     tenant = socket.assigns.tenant
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ),
+           Data.get_account_transaction(socket, transaction_id),
          {:ok, _result} <-
            BankTransactionMutationService.post(transaction, tenant,
              actor: socket.assigns[:actor],
@@ -52,10 +49,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
     tenant = socket.assigns.tenant
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ),
+           Data.get_account_transaction(socket, transaction_id),
          {:ok, _updated} <-
            Banking.exclude_bank_transaction(transaction, %{reason: "Manual exclusion"},
              tenant: tenant.id,
@@ -75,10 +69,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
     tenant = socket.assigns.tenant
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ),
+           Data.get_account_transaction(socket, transaction_id),
          {:ok, _updated} <-
            Banking.update_bank_transaction(
              transaction,
@@ -100,10 +91,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
     tenant = socket.assigns.tenant
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ),
+           Data.get_account_transaction(socket, transaction_id),
          {:ok, _updated} <-
            BankTransactionMutationService.unpost(transaction, tenant,
              actor: socket.assigns[:actor],
@@ -123,12 +111,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
   end
 
   def handle_create_rule_from(%{"id" => transaction_id}, socket) do
-    tenant = socket.assigns.tenant
-
-    case Banking.get_bank_transaction(transaction_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case Data.get_account_transaction(socket, transaction_id) do
       {:ok, transaction} ->
         {:noreply,
          push_navigate(socket,
@@ -141,12 +124,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
   end
 
   def handle_view_journal_entry(%{"id" => transaction_id}, socket) do
-    tenant = socket.assigns.tenant
-
-    case Banking.get_bank_transaction(transaction_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case Data.get_account_transaction(socket, transaction_id) do
       {:ok, transaction} ->
         if transaction.canonical_document_version_id do
           {:noreply,

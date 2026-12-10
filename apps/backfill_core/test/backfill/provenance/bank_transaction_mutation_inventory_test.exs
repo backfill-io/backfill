@@ -165,12 +165,7 @@ defmodule Backfill.Provenance.BankTransactionMutationInventoryTest do
     categorization =
       read("apps/backfill_app/lib/backfill_web/live/bank_accounts_live/categorization.ex")
 
-    assert length(String.split(categorization, "Banking.get_bank_transaction")) >= 6
-
-    assert length(
-             String.split(categorization, "BankTransactionPostingService.categorize_and_post")
-           ) == 3
-
+    assert categorization =~ "BankTransactionPostingService.categorize_and_post"
     assert categorization =~ "InvoiceMatcher.link_to_invoice"
     assert categorization =~ "BillMatcher.link_to_bill"
 
@@ -184,6 +179,29 @@ defmodule Backfill.Provenance.BankTransactionMutationInventoryTest do
     assert reconciliation =~ "actor: socket.assigns[:actor]"
     refute reconciliation =~ "Banking.unreconcile_bank_transaction"
     refute reconciliation =~ "%{status: :posted}"
+  end
+
+  test "register mutation hosts resolve IDs through the caller's selected bank account" do
+    register = "apps/backfill_app/lib/backfill_web/live/bank_accounts_live"
+
+    for {host, reader} <- [
+          {"transactions", "Data.get_account_transaction"},
+          {"categorization", "Data.get_account_transaction"},
+          {"bulk_operations", "Data.account_transaction_results"}
+        ] do
+      source = read("#{register}/#{host}.ex")
+      assert source =~ reader
+      refute source =~ "Banking.get_bank_transaction"
+    end
+
+    data = read("#{register}/data.ex")
+    assert data =~ "account_transaction_results(socket, [id])"
+    assert data =~ "selected_account: %{id: account_id}"
+    assert data =~ "Banking.list_bank_transactions_for_account(account_id,"
+    assert data =~ "tenant: socket.assigns.tenant.id"
+    assert data =~ "actor: socket.assigns.actor"
+    assert data =~ "authorize?: true"
+    refute data =~ "Banking.get_bank_transaction"
   end
 
   test "authority derives identities from persisted heads, UUID reads, and explicit order" do

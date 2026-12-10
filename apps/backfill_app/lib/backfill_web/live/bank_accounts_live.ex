@@ -163,7 +163,7 @@ defmodule BackfillWeb.BankAccountsLive do
               else: s
           end)
           |> Data.load_filtered_transactions()
-          |> load_transaction_detail(txn_id, tenant)
+          |> load_transaction_detail(txn_id)
 
         {:noreply, socket}
 
@@ -228,14 +228,10 @@ defmodule BackfillWeb.BankAccountsLive do
      |> assign(:page_title, "Bank Accounts")}
   end
 
-  defp load_transaction_detail(socket, transaction_id, tenant) do
+  defp load_transaction_detail(socket, transaction_id) do
     bank_account = socket.assigns.selected_account
 
-    case Banking.get_bank_transaction(transaction_id,
-           tenant: tenant.id,
-           actor: socket.assigns.actor,
-           query: [filter: [bank_account_id: bank_account.id]]
-         ) do
+    case Data.get_account_transaction(socket, transaction_id) do
       {:ok, transaction} ->
         socket = Data.load_accounts_if_needed(socket)
         socket = Data.load_parties(socket)

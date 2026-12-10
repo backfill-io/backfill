@@ -65,6 +65,49 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     end
   end
 
+  @doc "Fetches a transaction in the selected bank account with the register caller's permissions."
+  def get_account_transaction(socket, id) do
+    [{^id, result}] = account_transaction_results(socket, [id])
+    result
+  end
+
+  @doc "Reads the requested IDs in one account-scoped query, returning a result for each input in order."
+  def account_transaction_results(socket, ids) do
+    requested = Enum.map(ids, fn id -> {id, transaction_uuid(id)} end)
+    valid_ids = for {_id, uuid} <- requested, uuid != nil, do: uuid
+
+    case read_account_transactions(socket, valid_ids) do
+      {:ok, transactions} ->
+        by_id = Map.new(transactions, &{&1.id, {:ok, &1}})
+        for {id, uuid} <- requested, do: {id, Map.get(by_id, uuid, {:error, :not_found})}
+
+      {:error, reason} ->
+        for {id, _uuid} <- requested, do: {id, {:error, reason}}
+    end
+  end
+
+  # One malformed ID should only fail its own item in a partial-success action.
+  defp transaction_uuid(id) do
+    case Ash.Type.cast_input(:uuid, id) do
+      {:ok, uuid} -> uuid
+      _ -> nil
+    end
+  end
+
+  defp read_account_transactions(
+         %{assigns: %{selected_account: %{id: account_id}}} = socket,
+         [_ | _] = ids
+       ) do
+    Banking.list_bank_transactions_for_account(account_id,
+      tenant: socket.assigns.tenant.id,
+      actor: socket.assigns.actor,
+      authorize?: true,
+      query: [filter: [id: [in: ids]]]
+    )
+  end
+
+  defp read_account_transactions(_socket, _ids), do: {:ok, []}
+
   @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
 
   @doc "Loads filtered transactions and the status tab counts for the selected account."

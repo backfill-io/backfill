@@ -181,14 +181,10 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
       }
 
       results =
-        selected_ids
-        |> MapSet.to_list()
-        |> Enum.map(fn id ->
-          with {:ok, txn} <-
-                 Banking.get_bank_transaction(id,
-                   tenant: tenant.id,
-                   actor: socket.assigns[:actor]
-                 ),
+        socket
+        |> Data.account_transaction_results(selected_ids)
+        |> Enum.map(fn {id, result} ->
+          with {:ok, txn} <- result,
                {:ok, _updated} <-
                  Banking.categorize_bank_transaction(txn, categorize_params,
                    tenant: tenant.id,
@@ -234,14 +230,10 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
       {:noreply, put_flash(socket, :error, "No transactions selected")}
     else
       transactions =
-        selected_ids
-        |> MapSet.to_list()
-        |> Enum.sort()
-        |> Enum.reduce_while({:ok, []}, fn id, {:ok, transactions} ->
-          case Banking.get_bank_transaction(id,
-                 tenant: tenant.id,
-                 actor: socket.assigns[:actor]
-               ) do
+        socket
+        |> Data.account_transaction_results(Enum.sort(selected_ids))
+        |> Enum.reduce_while({:ok, []}, fn {id, result}, {:ok, transactions} ->
+          case result do
             {:ok, txn}
             when txn.status == :pending and is_nil(txn.canonical_document_version_id) ->
               if has_categorization?(txn),
@@ -291,14 +283,10 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
       {:noreply, put_flash(socket, :error, "No transactions selected")}
     else
       results =
-        selected_ids
-        |> MapSet.to_list()
-        |> Enum.map(fn id ->
-          with {:ok, txn} <-
-                 Banking.get_bank_transaction(id,
-                   tenant: tenant.id,
-                   actor: socket.assigns[:actor]
-                 ),
+        socket
+        |> Data.account_transaction_results(selected_ids)
+        |> Enum.map(fn {id, result} ->
+          with {:ok, txn} <- result,
                {:ok, _} <-
                  Banking.exclude_bank_transaction(txn, %{reason: "Bulk exclusion"},
                    tenant: tenant.id,
@@ -328,14 +316,10 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
       {:noreply, put_flash(socket, :error, "No transactions selected")}
     else
       transactions =
-        selected_ids
-        |> MapSet.to_list()
-        |> Enum.sort()
-        |> Enum.reduce_while({:ok, []}, fn id, {:ok, transactions} ->
-          case Banking.get_bank_transaction(id,
-                 tenant: tenant.id,
-                 actor: socket.assigns[:actor]
-               ) do
+        socket
+        |> Data.account_transaction_results(Enum.sort(selected_ids))
+        |> Enum.reduce_while({:ok, []}, fn {id, result}, {:ok, transactions} ->
+          case result do
             {:ok, %{status: :posted} = txn} ->
               {:cont, {:ok, [txn | transactions]}}
 
@@ -382,14 +366,10 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
       {:noreply, put_flash(socket, :error, "No transactions selected")}
     else
       results =
-        selected_ids
-        |> MapSet.to_list()
-        |> Enum.map(fn id ->
-          with {:ok, txn} <-
-                 Banking.get_bank_transaction(id,
-                   tenant: tenant.id,
-                   actor: socket.assigns[:actor]
-                 ),
+        socket
+        |> Data.account_transaction_results(selected_ids)
+        |> Enum.map(fn {id, result} ->
+          with {:ok, txn} <- result,
                true <- txn.status == :excluded,
                {:ok, _} <-
                  Banking.update_bank_transaction(

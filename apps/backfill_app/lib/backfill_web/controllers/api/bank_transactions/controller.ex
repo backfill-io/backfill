@@ -24,6 +24,7 @@ defmodule BackfillWeb.Api.BankTransactions.Controller do
   alias Backfill.Resources.Finance.BankTransaction
   alias BackfillWeb.Api.BankTransactions.{Batch, Params, Projection, Query}
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.ResponseHelpers
 
   action_fallback(BackfillWeb.Api.FallbackController)
 
@@ -202,34 +203,38 @@ defmodule BackfillWeb.Api.BankTransactions.Controller do
   """
   def matches(conn, %{"id" => id}) do
     tenant = conn.assigns.current_tenant
-    tenant_id = tenant.id
     actor = conn.assigns.actor
+    query = filter(BankTransaction, id == ^id)
 
-    case BankTransaction
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
+    with {:ok, %BankTransaction{} = transaction} <-
+           Ash.read_one(query, actor: actor, tenant: tenant.id, authorize?: true),
+         {:ok, invoices} <- InvoiceMatcher.suggest_matches(transaction, tenant, actor: actor),
+         {:ok, bills} <- BillMatcher.suggest_matches(transaction, tenant, actor: actor) do
+      matches = invoices ++ bills
+      count = length(matches)
+
+      json(conn, %{
+        "object" => "list",
+        "data" => Enum.map(matches, &Projection.match/1),
+        "pagination" => %{page: 1, limit: count, total_count: count, has_more: false}
+      })
+    else
       {:ok, nil} ->
         {:error, {:not_found, "Bank transaction not found"}}
 
-      {:ok, transaction} ->
-        with {:ok, invoice_matches} <- InvoiceMatcher.suggest_matches(transaction, tenant),
-             {:ok, bill_matches} <- BillMatcher.suggest_matches(transaction, tenant) do
-          conn
-          |> put_status(:ok)
-          |> json(%{
-            "object" => "list",
-            "data" => Enum.map(invoice_matches ++ bill_matches, &Projection.match/1),
-            "pagination" => %{
-              page: 1,
-              limit: length(invoice_matches) + length(bill_matches),
-              total_count: length(invoice_matches) + length(bill_matches),
-              has_more: false
-            }
+      {:error, %Ash.Error.Forbidden{}} ->
+        conn
+        |> put_status(:forbidden)
+        |> json(
+          ResponseHelpers.with_request_id(conn, %{
+            status: "error",
+            code: "forbidden",
+            message: "You do not have permission to view match suggestions."
           })
-        end
+        )
 
-      {:error, _} ->
-        {:error, {:server_error, "Failed to fetch bank transaction"}}
+      {:error, _reason} ->
+        {:error, {:server_error, "Failed to fetch match suggestions"}}
     end
   end
 

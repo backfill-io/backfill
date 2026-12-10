@@ -122,7 +122,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
   def handle_load_invoice_matches(socket) do
     socket
-    |> assign(:matching_invoices, transaction_matches(socket, InvoiceMatcher))
+    |> load_transaction_matches(InvoiceMatcher, :matching_invoices, "invoice")
     |> assign(:selected_invoices, MapSet.new())
     |> assign(:invoice_allocations, %{})
   end
@@ -167,7 +167,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
   def handle_load_bill_matches(socket) do
     socket
-    |> assign(:matching_bills, transaction_matches(socket, BillMatcher))
+    |> load_transaction_matches(BillMatcher, :matching_bills, "bill")
     |> assign(:selected_bills, MapSet.new())
     |> assign(:bill_allocations, %{})
   end
@@ -653,26 +653,42 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # Private helpers
   # ============================================================================
 
-  defp transaction_matches(socket, matcher) do
-    with %{} = transaction <- categorizing_transaction(socket),
+  defp load_transaction_matches(socket, matcher, assign_key, kind) do
+    with {:ok, transaction} <- read_categorizing_transaction(socket),
          {:ok, matches} <-
            matcher.suggest_matches(transaction, socket.assigns.tenant,
+             actor: socket.assigns.actor,
              date_window_days: 90,
              limit: 20
            ) do
-      matches
+      assign(socket, assign_key, matches)
     else
-      _ -> []
+      {:error, reason} ->
+        socket
+        |> put_flash(:error, match_error_message(reason, kind))
+        |> assign(assign_key, [])
     end
   end
 
+  defp match_error_message(:not_found, _kind),
+    do: "The selected transaction is no longer available."
+
+  defp match_error_message(%Ash.Error.Forbidden{}, kind),
+    do: "You do not have permission to view #{kind} match suggestions."
+
+  defp match_error_message(_reason, kind), do: "Could not load #{kind} match suggestions."
+
   defp categorizing_transaction(socket) do
-    with %{id: id} <-
-           socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction],
-         {:ok, transaction} <- Data.get_account_transaction(socket, id) do
-      transaction
-    else
-      _ -> nil
+    case read_categorizing_transaction(socket) do
+      {:ok, transaction} -> transaction
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp read_categorizing_transaction(socket) do
+    case socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction] do
+      %{id: id} -> Data.get_account_transaction(socket, id)
+      _ -> {:error, :not_found}
     end
   end
 

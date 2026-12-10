@@ -12,8 +12,8 @@ defmodule Backfill.Matching.InvoiceMatcher do
 
   ## Usage
 
-      InvoiceMatcher.find_matching_invoices(bank_transaction, tenant)
-      InvoiceMatcher.suggest_matches(bank_transaction, tenant, opts)
+      InvoiceMatcher.find_matching_invoices(bank_transaction, tenant, actor: actor)
+      InvoiceMatcher.suggest_matches(bank_transaction, tenant, actor: actor)
 
   Matches are returned as suggestions - the user must confirm the link.
   """
@@ -32,6 +32,7 @@ defmodule Backfill.Matching.InvoiceMatcher do
   Returns a list of potential matches with confidence scores.
 
   Options:
+  - `:actor` - Current actor for invoice and customer reads
   - `:amount_tolerance` - Percentage tolerance for amount matching (default: 2%)
   - `:date_window_days` - Days to look back for invoices (default: 30)
   - `:limit` - Maximum number of suggestions to return (default: 5)
@@ -64,7 +65,9 @@ defmodule Backfill.Matching.InvoiceMatcher do
     lower_bound = Decimal.mult(txn_amount, Decimal.sub(1, Decimal.from_float(tolerance)))
     upper_bound = Decimal.mult(txn_amount, Decimal.add(1, Decimal.from_float(tolerance)))
 
-    case get_unpaid_invoices_in_range(tenant, start_date, txn_date, lower_bound, upper_bound) do
+    read_opts = [actor: opts[:actor], tenant: tenant.id, authorize?: true]
+
+    case get_unpaid_invoices_in_range(read_opts, start_date, txn_date, lower_bound, upper_bound) do
       {:ok, invoices} ->
         matches =
           invoices
@@ -128,7 +131,7 @@ defmodule Backfill.Matching.InvoiceMatcher do
       String.contains?(merchant, ["transfer", "xfer"])
   end
 
-  defp get_unpaid_invoices_in_range(tenant, start_date, end_date, lower_bound, upper_bound) do
+  defp get_unpaid_invoices_in_range(read_opts, start_date, end_date, lower_bound, upper_bound) do
     # Query for invoices that:
     # 1. Have an outstanding balance
     # 2. Were created within the date window
@@ -136,8 +139,7 @@ defmodule Backfill.Matching.InvoiceMatcher do
     query =
       Backfill.Resources.Finance.Invoice
       |> Ash.Query.filter(
-        tenant_id == ^tenant.id and
-          approval_status in ["draft", "approved"] and
+        approval_status in ["draft", "approved"] and
           document_date >= ^start_date and
           document_date <= ^end_date and
           total_amount >= ^lower_bound and
@@ -146,7 +148,7 @@ defmodule Backfill.Matching.InvoiceMatcher do
       |> Ash.Query.load([:customer])
       |> Ash.Query.sort(document_date: :desc)
 
-    Ash.read(query, tenant: tenant.id, authorize?: false)
+    Ash.read(query, read_opts)
   end
 
   defp score_match(txn, invoice, tolerance) do

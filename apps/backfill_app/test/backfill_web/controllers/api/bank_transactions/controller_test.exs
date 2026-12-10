@@ -14,6 +14,7 @@ defmodule BackfillWeb.Api.BankTransactions.ControllerTest do
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Resources.Finance.Account
   alias Backfill.Resources.Finance.BankTransaction
+  alias Backfill.Resources.Finance.Expense
 
   describe "GET /v1/bank/transactions" do
     test "returns empty list when no transactions", %{conn: conn} do
@@ -386,6 +387,55 @@ defmodule BackfillWeb.Api.BankTransactions.ControllerTest do
   end
 
   describe "GET /v1/bank/transactions/:id/matches" do
+    test "finance read scope returns a matched expense", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["finance:read"]})
+      account = bank_account_fixture(client.tenant)
+      txn = bank_transaction_fixture(client.tenant, account, %{amount: Decimal.new("-100.00")})
+
+      expense =
+        Ash.create!(
+          Expense,
+          %{
+            tenant_id: client.tenant.id,
+            amount: Decimal.new("100.00"),
+            currency: "USD",
+            approval_status: :approved,
+            expense_date: DateTime.to_date(txn.posted_at),
+            vendor_name: "Office Supply"
+          },
+          tenant: client.tenant.id
+        )
+
+      response = conn |> bearer_auth(client) |> get("/v1/bank/transactions/#{txn.id}/matches")
+
+      assert %{"data" => [match], "pagination" => %{"total_count" => 1}} =
+               json_response(response, 200)
+
+      assert match["document_type"] == "expense"
+      assert match["document_id"] == expense.id
+      assert match["counterparty_name"] == "Office Supply"
+    end
+
+    test "banking read scope alone cannot read match suggestions", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["banking:read"]})
+      account = bank_account_fixture(client.tenant)
+      txn = bank_transaction_fixture(client.tenant, account)
+
+      response = conn |> bearer_auth(client) |> get("/v1/bank/transactions/#{txn.id}/matches")
+      error = json_response(response, 403)
+      assert error["code"] == "forbidden"
+      refute Map.has_key?(error, "data")
+    end
+
+    test "a finance reader cannot get suggestions for another tenant's transaction", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["finance:read"]})
+      other = tenant_fixture()
+      txn = bank_transaction_fixture(other, bank_account_fixture(other))
+
+      response = conn |> bearer_auth(client) |> get("/v1/bank/transactions/#{txn.id}/matches")
+      assert %{"code" => "not_found"} = json_response(response, 404)
+    end
+
     test "returns match suggestions as a list envelope", %{conn: conn} do
       client = api_client_fixture()
       account = bank_account_fixture(client.tenant)

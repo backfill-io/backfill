@@ -3,8 +3,9 @@
 defmodule Backfill.Banking.CurrencyReconciliationTest do
   use Backfill.DataCase
 
+  alias Backfill.Actor
   alias Backfill.Banking.CurrencyReconciliation
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Banking, Finance}
 
   import Backfill.TenantsFixtures
 
@@ -101,6 +102,120 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
                Decimal.new("100"),
                Decimal.new("100")
              )
+  end
+
+  describe "book_balance/5" do
+    setup %{tenant: tenant} do
+      account =
+        Banking.create_bank_account!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "test",
+            source_id: "checking",
+            institution_name: "Test Bank",
+            name: "Checking",
+            account_type: "checking",
+            currency: "USD"
+          },
+          tenant: tenant.id
+        )
+
+      actor = Actor.for_api_client(tenant, scopes: ["finance:read"])
+      %{account: account, actor: actor}
+    end
+
+    test "includes posted and reconciled amounts through the final microsecond of the end date",
+         %{
+           account: account,
+           tenant: tenant,
+           actor: actor
+         } do
+      ingest!(account, :posted, "12.50", ~U[2026-06-01 00:00:00Z])
+      ingest!(account, :reconciled, "-2.75", ~U[2026-06-30 23:59:59.999999Z])
+      ingest!(account, :pending, "20.00", ~U[2026-06-15 12:00:00Z], "EUR")
+      ingest!(account, :posted, "30.00", ~U[2026-07-01 00:00:00Z])
+
+      assert {:ok, amount} =
+               CurrencyReconciliation.book_balance(
+                 account,
+                 ~D[2026-06-01],
+                 ~D[2026-06-30],
+                 tenant.id,
+                 actor
+               )
+
+      assert Decimal.equal?(amount, Decimal.new("9.75"))
+    end
+
+    test "identifies the earliest transaction with a different currency", %{
+      account: account,
+      tenant: tenant,
+      actor: actor
+    } do
+      ingest!(account, :reconciled, "16.00", ~U[2026-06-30 18:00:00Z], "GBP")
+      %{id: id} = ingest!(account, :posted, "4.00", ~U[2026-06-30 10:00:00Z], "EUR")
+
+      assert {:error, {:currency_mismatch, %{transaction_id: ^id, expected: "USD", got: "EUR"}}} =
+               CurrencyReconciliation.book_balance(
+                 account,
+                 ~D[2026-06-30],
+                 ~D[2026-06-30],
+                 tenant.id,
+                 actor
+               )
+    end
+
+    test "requires transaction read permission even for the account's tenant", %{
+      account: account,
+      tenant: tenant
+    } do
+      ingest!(account, :posted, "8.00", ~U[2026-06-30 12:00:00Z])
+      actor = Actor.for_api_client(tenant, scopes: ["banking:read"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               CurrencyReconciliation.book_balance(
+                 account,
+                 ~D[2026-06-30],
+                 ~D[2026-06-30],
+                 tenant.id,
+                 actor
+               )
+    end
+
+    test "returns a decimal zero for an empty period", %{
+      account: account,
+      tenant: tenant,
+      actor: actor
+    } do
+      assert {:ok, %Decimal{} = balance} =
+               CurrencyReconciliation.book_balance(
+                 account,
+                 ~D[2026-06-01],
+                 ~D[2026-06-30],
+                 tenant.id,
+                 actor
+               )
+
+      assert Decimal.equal?(balance, Decimal.new(0))
+    end
+  end
+
+  defp ingest!(account, status, amount, posted_at, currency \\ "USD") do
+    Banking.ingest_bank_transaction!(
+      %{
+        tenant_id: account.tenant_id,
+        bank_account_id: account.id,
+        canonical: %{
+          "source_system" => "test",
+          "source_id" => Ash.UUID.generate(),
+          "status" => status,
+          "amount" => amount,
+          "currency" => currency,
+          "posted_at" => posted_at
+        }
+      },
+      tenant: account.tenant_id
+    )
   end
 
   defp rate!(tenant_id, from_currency, to_currency, rate) do

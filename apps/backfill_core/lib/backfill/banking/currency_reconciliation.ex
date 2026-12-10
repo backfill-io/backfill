@@ -9,8 +9,42 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   native match can never be mistaken for a functional-currency match.
   """
 
+  alias Backfill.Domains.Banking
   alias Backfill.Finance.FxRates
   alias Backfill.Money.Currency
+
+  @doc "Sums posted and reconciled amounts over the inclusive UTC statement dates."
+  def book_balance(account, start_date, end_date, tenant_id, actor) do
+    start_at = DateTime.new!(start_date, ~T[00:00:00], "Etc/UTC")
+    end_at = DateTime.new!(end_date, ~T[23:59:59.999999], "Etc/UTC")
+
+    with {:ok, transactions} <-
+           Banking.list_bank_transactions_for_account(account.id,
+             tenant: tenant_id,
+             actor: actor,
+             query: [
+               filter: [
+                 posted_at: [greater_than_or_equal: start_at, less_than_or_equal: end_at],
+                 status: [in: [:posted, :reconciled]]
+               ],
+               sort: [posted_at: :asc, id: :asc],
+               select: [:id, :currency, :amount]
+             ]
+           ) do
+      sum_in_currency(transactions, account.currency)
+    end
+  end
+
+  defp sum_in_currency(transactions, currency) do
+    Enum.reduce_while(transactions, {:ok, Decimal.new(0)}, fn
+      %{currency: ^currency, amount: amount}, {:ok, total} ->
+        {:cont, {:ok, Decimal.add(total, amount)}}
+
+      txn, _total ->
+        mismatch = %{transaction_id: txn.id, expected: currency, got: txn.currency}
+        {:halt, {:error, {:currency_mismatch, mismatch}}}
+    end)
+  end
 
   @spec snapshot(
           String.t(),

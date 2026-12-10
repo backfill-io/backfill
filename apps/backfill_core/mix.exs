@@ -51,7 +51,7 @@ defmodule BackfillCore.MixProject do
       {:ecto_sql, "~> 3.13"},
       {:postgrex, ">= 0.0.0"},
       {:jason, "~> 1.2"},
-      {:ash, "~> 3.39.0"},
+      {:ash, "~> 3.40.1"},
       {:ash_postgres, "~> 2.16"},
       {:decimal, "~> 3.1.2"},
       {:picosat_elixir, "~> 0.2", runtime: false},
@@ -97,7 +97,7 @@ defmodule BackfillCore.MixProject do
       {:ex_machina, "~> 2.7", only: :test},
       {:faker, "~> 0.17", only: :test},
       {:mox, "~> 1.1", only: :test},
-      {:phoenix_live_view, "~> 1.0", only: :test},
+      {:phoenix_live_view, "~> 1.1.35", only: :test},
       # XLSX generation for test fixtures
       {:elixlsx, "~> 0.6", only: :test}
     ] ++ json_polyfill_dep

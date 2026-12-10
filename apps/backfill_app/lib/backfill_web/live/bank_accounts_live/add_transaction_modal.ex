@@ -23,7 +23,7 @@ defmodule BackfillWeb.BankAccountsLive.AddTransactionModal do
      socket
      |> assign(:tenant, assigns[:tenant] || socket.assigns.tenant)
      |> assign(:account, assigns[:account] || socket.assigns.account)
-     |> assign(:actor, assigns[:actor] || socket.assigns[:actor])
+     |> assign(:actor, assigns.actor)
      |> assign(:show, true)
      |> assign(:form, default_form())}
   end
@@ -33,7 +33,7 @@ defmodule BackfillWeb.BankAccountsLive.AddTransactionModal do
       socket
       |> assign(:tenant, assigns.tenant)
       |> assign(:account, assigns[:account])
-      |> assign(:actor, assigns[:actor] || socket.assigns[:actor])
+      |> assign(:actor, assigns.actor)
 
     socket =
       if socket.assigns[:initialized] do
@@ -77,7 +77,7 @@ defmodule BackfillWeb.BankAccountsLive.AddTransactionModal do
       send(self(), {:put_flash, :error, "No account selected"})
       {:noreply, socket}
     else
-      case Data.create_manual_transaction(tenant, account, form, socket.assigns[:actor]) do
+      case Data.create_manual_transaction(tenant, account, form, socket.assigns.actor) do
         {:ok, _transaction} ->
           send(self(), {:manual_transaction_created})
           send(self(), {:put_flash, :info, "Transaction added successfully"})

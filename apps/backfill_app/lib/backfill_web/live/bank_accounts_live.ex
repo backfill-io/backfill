@@ -59,7 +59,6 @@ defmodule BackfillWeb.BankAccountsLive do
      |> assign(:page_title, "Bank Transactions")
      |> assign(:current_page, :banking)
      |> assign_new(:bank_accounts, fn -> [] end)
-     |> assign_new(:account_balances, fn -> %{} end)
      |> assign_new(:unlinked_gl_accounts, fn -> [] end)
      |> assign(:selected_account, nil)
      |> assign(:transactions, [])
@@ -145,7 +144,7 @@ defmodule BackfillWeb.BankAccountsLive do
     account_changed? = socket.assigns[:current_bank_account_id] != account_id
     status_changed? = socket.assigns[:status_filter] != status_filter
 
-    case Banking.get_bank_account(account_id, tenant: tenant.id) do
+    case Banking.get_bank_account(account_id, tenant: tenant.id, actor: socket.assigns.actor) do
       {:ok, account} ->
         socket =
           socket
@@ -178,7 +177,7 @@ defmodule BackfillWeb.BankAccountsLive do
     account_changed? = socket.assigns[:current_bank_account_id] != account_id
     status_changed? = socket.assigns[:status_filter] != status_filter
 
-    case Banking.get_bank_account(account_id, tenant: tenant.id) do
+    case Banking.get_bank_account(account_id, tenant: tenant.id, actor: socket.assigns.actor) do
       {:ok, account} ->
         socket =
           socket
@@ -226,16 +225,18 @@ defmodule BackfillWeb.BankAccountsLive do
   end
 
   defp load_transaction_detail(socket, transaction_id, tenant) do
+    bank_account = socket.assigns.selected_account
+
     case Banking.get_bank_transaction(transaction_id,
            tenant: tenant.id,
-           actor: socket.assigns[:actor]
+           actor: socket.assigns.actor,
+           query: [filter: [bank_account_id: bank_account.id]]
          ) do
       {:ok, transaction} ->
         socket = Data.load_accounts_if_needed(socket)
         socket = Data.load_parties(socket)
 
         metadata = transaction.metadata || %{}
-        bank_account = socket.assigns[:selected_account]
 
         form = %{
           "transaction_type" =>
@@ -837,6 +838,7 @@ defmodule BackfillWeb.BankAccountsLive do
       <.live_component
         module={AddTransactionModal}
         id="add-transaction-modal"
+        actor={@actor}
         tenant={@tenant}
         account={@selected_account}
       />

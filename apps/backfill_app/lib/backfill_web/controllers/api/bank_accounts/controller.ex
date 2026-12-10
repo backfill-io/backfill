@@ -13,8 +13,8 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
 
   import Ash.Query
 
+  alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.BankAccount
-  alias Backfill.Resources.Finance.BankTransaction
   alias BackfillWeb.Api.ControllerHelpers, as: H
 
   action_fallback(BackfillWeb.Api.FallbackController)
@@ -58,22 +58,17 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
         |> H.apply_sort(sort)
 
       {accounts, pagination} =
-        H.read_page!(query, pagination_params, actor: actor, tenant: tenant_id)
-
-      accounts_with_counts =
-        Enum.map(accounts, fn account ->
-          pending_count = count_pending_transactions(account.id, tenant_id, actor)
-          {account, pending_count}
-        end)
+        H.read_page!(query, pagination_params,
+          actor: actor,
+          tenant: tenant_id,
+          load: [:pending_transaction_count]
+        )
 
       conn
       |> put_status(:ok)
       |> json(%{
         "object" => "list",
-        "data" =>
-          Enum.map(accounts_with_counts, fn {acc, count} ->
-            serialize_bank_account(acc, count)
-          end),
+        "data" => Enum.map(accounts, &serialize_bank_account/1),
         "pagination" => pagination
       })
     end
@@ -88,21 +83,21 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    case BankAccount
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
+    case Banking.get_bank_account(id,
+           actor: actor,
+           tenant: tenant_id,
+           not_found_error?: false,
+           load: [:pending_transaction_count, :transaction_count]
+         ) do
       {:ok, nil} ->
         {:error, {:not_found, "Bank account not found"}}
 
       {:ok, account} ->
-        pending_count = count_pending_transactions(account.id, tenant_id, actor)
-        total_count = count_total_transactions(account.id, tenant_id, actor)
-
-        result = serialize_bank_account(account, pending_count)
+        result = serialize_bank_account(account)
 
         conn
         |> put_status(:ok)
-        |> json(put_in(result, ["data", "total_transactions"], total_count))
+        |> json(put_in(result, ["data", "total_transactions"], account.transaction_count))
 
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch bank account"}}
@@ -119,9 +114,7 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    case BankAccount
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
+    case Banking.get_bank_account(id, actor: actor, tenant: tenant_id, not_found_error?: false) do
       {:ok, nil} ->
         {:error, {:not_found, "Bank account not found"}}
 
@@ -180,19 +173,7 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
     {:error, {:invalid_payload, %{status: "must be one of #{Enum.join(@statuses, ", ")}"}}}
   end
 
-  defp count_pending_transactions(bank_account_id, tenant_id, actor) do
-    BankTransaction
-    |> filter(bank_account_id == ^bank_account_id and status == :pending)
-    |> Ash.count!(actor: actor, tenant: tenant_id)
-  end
-
-  defp count_total_transactions(bank_account_id, tenant_id, actor) do
-    BankTransaction
-    |> filter(bank_account_id == ^bank_account_id)
-    |> Ash.count!(actor: actor, tenant: tenant_id)
-  end
-
-  defp serialize_bank_account(account, pending_count) do
+  defp serialize_bank_account(account) do
     %{
       "id" => account.id,
       "object" => "bank_account",
@@ -214,7 +195,7 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
         "last_import_at" => format_datetime(account.last_import_at),
         "last_transaction_date" =>
           account.last_transaction_date && Date.to_iso8601(account.last_transaction_date),
-        "pending_transactions" => pending_count,
+        "pending_transactions" => account.pending_transaction_count,
         "created_at" => format_datetime(account.inserted_at)
       }
     }

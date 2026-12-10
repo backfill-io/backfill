@@ -137,12 +137,12 @@ defmodule BackfillWeb.Live.ScopeContext do
     assign_async(socket, :shell_navigation, fn ->
       navigation =
         Repo.with_tenant(tenant_id, fn ->
-          bank_accounts = load_nav_bank_accounts(tenant_id, actor)
+          {bank_accounts, manual_accounts} = load_banking_navigation(tenant_id, actor)
 
           Map.merge(NavCounts.badges(tenant_id, user_id), %{
             notifications: load_recent_notifications(tenant_id, user_id, actor),
             bank_accounts: bank_accounts,
-            unlinked_gl_accounts: load_nav_gl_accounts(tenant_id, bank_accounts, actor)
+            unlinked_gl_accounts: manual_accounts
           })
         end)
 
@@ -150,15 +150,18 @@ defmodule BackfillWeb.Live.ScopeContext do
     end)
   end
 
-  defp load_nav_bank_accounts(tenant_id, actor) do
-    case Banking.list_active_bank_accounts(tenant: tenant_id, actor: actor) do
+  defp load_banking_navigation(tenant_id, actor) do
+    case Banking.list_bank_accounts(tenant: tenant_id, actor: actor) do
       {:ok, accounts} ->
-        Enum.sort_by(accounts, fn account ->
-          (account.name || account.institution_name || "") |> String.downcase()
-        end)
+        active =
+          accounts
+          |> Enum.filter(&(&1.status == :active))
+          |> Enum.sort_by(&String.downcase(&1.name || &1.institution_name || ""))
 
-      _ ->
-        []
+        {active, load_nav_gl_accounts(tenant_id, accounts, actor)}
+
+      {:error, _reason} ->
+        {[], []}
     end
   end
 

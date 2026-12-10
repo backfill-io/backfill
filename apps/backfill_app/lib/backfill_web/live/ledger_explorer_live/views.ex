@@ -241,8 +241,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                     phx-value-account_id={row.account_id}
                     class={[
                       "border-b border-neutral/40",
-                      row.account_id && "hover:bg-base-200/40 cursor-pointer",
-                      @trial_balance_selected_account == row.account_id && "bg-base-200"
+                      row.account_id &&
+                        if(row.account_id == @trial_balance_selected_account,
+                          do: "cursor-pointer bg-primary/10",
+                          else: "cursor-pointer hover:bg-base-200/40"
+                        )
                     ]}
                   >
                     <td class="pl-8 pr-4 py-2.5 font-mono text-sm">

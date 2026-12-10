@@ -1234,16 +1234,27 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       assert html =~ "Trial Balance"
     end
 
-    test "can select account to view detail", %{conn: conn, revenue_account: account} do
+    test "highlights the account shown in Account Activity", %{
+      conn: conn,
+      revenue_account: revenue,
+      inventory_account: inventory
+    } do
       {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+      selected_row = "#trial-balance-accounts tr[class~='bg-primary/10']"
+      refute has_element?(view, selected_row)
 
-      # Click on an account row to see its transactions (uses account_id UUID)
-      html =
+      for account <- [revenue, inventory] do
         view
-        |> render_click("trial_balance_select_account", %{"account_id" => account.id})
+        |> element("tr[phx-value-account_id='#{account.id}']")
+        |> render_click()
 
-      # Should have processed the request
-      assert html =~ "Trial Balance"
+        assert has_element?(view, selected_row, account.name)
+        assert has_element?(view, "#trial-balance-activity p", account.name)
+      end
+
+      refute has_element?(view, selected_row, revenue.name)
+      view |> element("button[phx-click='trial_balance_clear_account']") |> render_click()
+      refute has_element?(view, selected_row)
     end
 
     test "account activity opens the numbered invoice directly and through its journal entry", %{
@@ -1314,19 +1325,6 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       assert_patch(view, entry_path)
       assert has_element?(view, "h3", "Journal Lines")
       refute has_element?(view, "a", "Source document")
-    end
-
-    test "can clear account selection", %{conn: conn, revenue_account: account} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
-
-      # First select an account
-      view |> render_click("trial_balance_select_account", %{"account_id" => account.id})
-
-      # Then clear it
-      html = view |> render_click("trial_balance_clear_account")
-
-      # Should be back to trial balance summary
-      assert html =~ "Trial Balance"
     end
   end
 

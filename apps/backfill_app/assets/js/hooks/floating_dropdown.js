@@ -19,9 +19,6 @@ const FloatingDropdown = {
     if (!anchor) return
 
     this.anchor = anchor
-    this.el.style.position = "fixed"
-    this.el.style.margin = "0"
-    this.el.style.zIndex = "9999"
 
     this.reposition = () => {
       const rect = this.anchor.getBoundingClientRect()

@@ -147,9 +147,13 @@ defmodule BackfillWeb.Components.SearchableSelect do
           aria-autocomplete="list"
           aria-controls={"#{@id}-dropdown"}
           aria-expanded={to_string(@is_open)}
+          aria-activedescendant={
+            if @is_open and @highlighted_index >= 0,
+              do: "#{@id}-dropdown-option-#{@highlighted_index}"
+          }
+          data-selected-label={@display_value}
+          phx-hook="SearchableSelect"
           phx-focus="open"
-          phx-keydown="keydown"
-          phx-change="search"
           phx-target={@myself}
           class={[
             "input input-bordered w-full rounded-lg focus:border-primary focus:ring-2 focus:ring-primary focus:outline-none",
@@ -250,8 +254,9 @@ defmodule BackfillWeb.Components.SearchableSelect do
       data-anchor-id={@anchor_id}
       role="listbox"
       class={[
-        "z-[100] min-w-64 bg-base-100 border border-neutral rounded-lg shadow-lg max-h-60 overflow-auto",
-        !@float? && "absolute w-full mt-1"
+        "min-w-64 bg-base-100 border border-neutral rounded-lg shadow-lg max-h-60 overflow-auto",
+        if(@float?, do: "fixed z-[9999] m-0", else: "absolute z-[100] w-full mt-1"),
+        (@grouped or (@add_new_label && @add_new_event)) && "scroll-pt-8"
       ]}
     >
       <%= if @add_new_label && @add_new_event do %>
@@ -281,7 +286,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
                 <% idx = Map.get(flat_with_index, option_id(option), -1) %>
                 <.option_item
                   option={option}
-                  index={idx}
+                  dom_id={"#{@id}-option-#{idx}"}
                   selected={option_id(option) == @value}
                   highlighted={idx == @highlighted_index}
                   myself={@myself}
@@ -299,7 +304,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
           <%= for {option, idx} <- Enum.with_index(@filtered_options) do %>
             <.option_item
               option={option}
-              index={idx}
+              dom_id={"#{@id}-option-#{idx}"}
               selected={option_id(option) == @value}
               highlighted={idx == @highlighted_index}
               myself={@myself}
@@ -322,7 +327,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
   end
 
   attr(:option, :any, required: true)
-  attr(:index, :integer, required: true)
+  attr(:dom_id, :string, required: true)
   attr(:selected, :boolean, default: false)
   attr(:highlighted, :boolean, default: false)
   attr(:myself, :any, required: true)
@@ -335,6 +340,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
     ~H"""
     <div
+      id={@dom_id}
       phx-click="select"
       phx-value-id={@id}
       phx-value-name={@name}
@@ -344,8 +350,8 @@ defmodule BackfillWeb.Components.SearchableSelect do
       aria-selected={to_string(@selected)}
       class={[
         "py-2 cursor-pointer transition-colors",
-        @selected && "bg-primary/10 text-primary",
-        @highlighted && not @selected && "bg-base-200",
+        @highlighted && "bg-primary/10 text-base-content outline-2 -outline-offset-2 outline-primary",
+        @selected && not @highlighted && "bg-primary/10 text-primary",
         not @selected && not @highlighted && "hover:bg-base-200"
       ]}
       style={if @depth && @depth > 0, do: "padding-left: #{0.75 + @depth * 1}rem; padding-right: 0.75rem;", else: "padding-left: 0.75rem; padding-right: 0.75rem;"}
@@ -378,11 +384,10 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
     {:noreply,
      socket
-     |> assign(:is_open, true)
      |> assign(:search, "")
      |> assign(:filtered_options, options)
      |> assign(:filtered_groups, groups)
-     |> assign(:highlighted_index, -1)}
+     |> open_results()}
   end
 
   @impl true
@@ -401,12 +406,8 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
   @impl true
   def handle_event("search", params, socket) do
-    # The search input has name="#{id}-search"
-    search_key = "#{socket.assigns.id}-search"
-
-    search =
-      (params[search_key] || params["value"] || "")
-      |> String.trim()
+    # Older form-bound clients send the input name as the key.
+    search = String.trim(params["value"] || params["#{socket.assigns.id}-search"] || "")
 
     socket =
       if socket.assigns[:grouped] do
@@ -422,22 +423,22 @@ defmodule BackfillWeb.Components.SearchableSelect do
     {:noreply,
      socket
      |> assign(:search, search)
-     |> assign(:is_open, true)
-     |> assign(:highlighted_index, -1)}
+     |> open_results()}
   end
 
   @impl true
-  def handle_event("keydown", %{"key" => "ArrowDown"}, socket) do
-    flat_options = get_flat_options(socket)
-    max_idx = length(flat_options) - 1
-    new_idx = min(socket.assigns.highlighted_index + 1, max_idx)
-    {:noreply, assign(socket, :highlighted_index, new_idx)}
-  end
+  def handle_event("keydown", %{"key" => key}, socket) when key in ["ArrowDown", "ArrowUp"] do
+    current = socket.assigns.highlighted_index
+    last = length(get_flat_options(socket)) - 1
 
-  @impl true
-  def handle_event("keydown", %{"key" => "ArrowUp"}, socket) do
-    new_idx = max(socket.assigns.highlighted_index - 1, 0)
-    {:noreply, assign(socket, :highlighted_index, new_idx)}
+    index =
+      case key do
+        "ArrowDown" -> min(current + 1, last)
+        "ArrowUp" when current < 0 -> last
+        "ArrowUp" -> max(current - 1, 0)
+      end
+
+    {:noreply, assign(socket, is_open: true, highlighted_index: index)}
   end
 
   @impl true
@@ -445,7 +446,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
     idx = socket.assigns.highlighted_index
     flat_options = get_flat_options(socket)
 
-    if idx >= 0 and idx < length(flat_options) do
+    if socket.assigns.is_open and idx >= 0 and idx < length(flat_options) do
       option = Enum.at(flat_options, idx)
       {id, name} = option_tuple(option)
       send_select(socket, id, name)
@@ -456,11 +457,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
   @impl true
   def handle_event("keydown", %{"key" => "Escape"}, socket) do
-    {:noreply,
-     socket
-     |> assign(:is_open, false)
-     |> assign(:search, "")
-     |> assign(:highlighted_index, -1)}
+    handle_event("close", %{}, socket)
   end
 
   @impl true
@@ -504,6 +501,11 @@ defmodule BackfillWeb.Components.SearchableSelect do
   # ============================================================================
   # Helpers
   # ============================================================================
+
+  defp open_results(socket) do
+    index = if match?([_], get_flat_options(socket)), do: 0, else: -1
+    assign(socket, is_open: true, highlighted_index: index)
+  end
 
   defp send_select(socket, id, name) do
     if event = socket.assigns[:on_select] do

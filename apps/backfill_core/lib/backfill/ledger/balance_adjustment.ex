@@ -13,11 +13,15 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   alias Ash.Error.Forbidden
   alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Banking.Validations.StatementAmount
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Domains.{Banking, Ledger, Platform}
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
+  alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
+  alias Backfill.Ledger.UnresolvedCurrencyError
+  alias Backfill.Permissions
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
+  alias Backfill.Resources.Tenant
 
   require Query
 
@@ -196,6 +200,84 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     |> Ash.update()
   end
 
+  @doc "Casts an absolute register target in the displayed functional currency."
+  def cast_target_balance(value, currency),
+    do: StatementAmount.cast(value, currency, :target_balance)
+
+  @doc "Sets the posted balance as of the given date, returning the journal or :unchanged."
+  def set_balance(tenant, account, value, %Date{} = as_of_date, opts) do
+    actor = opts[:actor]
+    Permissions.authorize_tenant!(actor, tenant.id, "finance:read")
+    read_opts = [tenant: tenant.id, actor: actor, authorize?: true]
+
+    with {:ok, target} <- cast_target_balance(value, tenant.functional_currency) do
+      Ash.transact(
+        JournalEntry,
+        fn -> apply_locked_target(tenant, account.id, target, as_of_date, read_opts, opts) end,
+        tenant: tenant.id
+      )
+    end
+  rescue
+    error in Forbidden -> {:error, error}
+    UnresolvedCurrencyError -> {:error, :unresolved_currency}
+  end
+
+  defp apply_locked_target(tenant, account_id, target, as_of_date, read_opts, opts) do
+    # A waiting setter must read the balance only after the previous setter commits.
+    query = Query.lock(Account, :for_update)
+
+    with {:ok, account} <-
+           Ledger.get_canonical_account(account_id, Keyword.put(read_opts, :query, query)),
+         :ok <- check_target_currency(tenant, read_opts) do
+      apply_target(tenant, account, target, as_of_date, read_opts, opts)
+    end
+  end
+
+  defp apply_target(tenant, account, target, date, read_opts, opts) do
+    # Exponent notation can denote a valid target whose delta exceeds Decimal precision.
+    # Never post a rounded delta or acknowledge a match against a rounded book balance.
+    Decimal.Context.with(%{Decimal.Context.get() | flags: []}, fn ->
+      %{balance: current} =
+        Explorer.balance(tenant.id, read_opts[:actor], account.id, date,
+          currency: tenant.functional_currency
+        )
+
+      delta = Decimal.sub(target, current)
+
+      cond do
+        :inexact in Decimal.Context.get().flags ->
+          {:error,
+           InvalidAttribute.exception(
+             field: :target_balance,
+             message: "The adjustment cannot be represented exactly."
+           )}
+
+        Decimal.equal?(delta, 0) ->
+          :unchanged
+
+        true ->
+          post_with_offset(tenant, account, delta, date, read_opts, opts)
+      end
+    end)
+  end
+
+  defp check_target_currency(tenant, opts) do
+    query = Tenant |> Query.select(:functional_currency) |> Query.lock("FOR SHARE")
+
+    with {:ok, current} <- Platform.get_tenant(tenant.id, Keyword.put(opts, :query, query)) do
+      if current.functional_currency == tenant.functional_currency do
+        :ok
+      else
+        {:error,
+         InvalidAttribute.exception(
+           field: :functional_currency,
+           message:
+             "The ledger currency changed. Refresh the register before setting the balance."
+         )}
+      end
+    end
+  end
+
   @doc """
   Creates a journal entry that adjusts the given account's balance by `adjustment`
   against the Opening Balance Equity account.
@@ -209,7 +291,6 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   """
   def create_balance_adjustment(tenant, account, adjustment, as_of_date, opts \\ []) do
     read_opts = [tenant: tenant.id, actor: opts[:actor], authorize?: true]
-    post_opts = Keyword.merge(read_opts, Keyword.take(opts, [:context]))
 
     Ash.transact(
       JournalEntry,
@@ -218,16 +299,23 @@ defmodule Backfill.Ledger.BalanceAdjustment do
         locked = Query.lock(Account, "FOR SHARE")
 
         with {:ok, target} <-
-               Ledger.get_canonical_account(account.id, Keyword.put(read_opts, :query, locked)),
-             {:ok, offset} <- opening_balance_equity(locked, read_opts),
-             :ok <- validate_offset(target, offset),
-             {:ok, entry} <-
-               post_adjustment(tenant, target, offset, adjustment, as_of_date, post_opts) do
-          entry
+               Ledger.get_canonical_account(account.id, Keyword.put(read_opts, :query, locked)) do
+          post_with_offset(tenant, target, adjustment, as_of_date, read_opts, opts)
         end
       end,
       tenant: tenant.id
     )
+  end
+
+  defp post_with_offset(tenant, target, adjustment, as_of_date, read_opts, opts) do
+    post_opts = Keyword.merge(read_opts, Keyword.take(opts, [:context]))
+
+    with {:ok, offset} <- opening_balance_equity(Query.lock(Account, "FOR SHARE"), read_opts),
+         :ok <- validate_offset(target, offset),
+         {:ok, entry} <-
+           post_adjustment(tenant, target, offset, adjustment, as_of_date, post_opts) do
+      entry
+    end
   end
 
   defp post_adjustment(tenant, account, opening_balance_equity, adjustment, as_of_date, opts) do

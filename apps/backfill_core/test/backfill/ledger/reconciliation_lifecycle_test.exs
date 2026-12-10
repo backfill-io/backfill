@@ -7,7 +7,7 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
 
   alias Backfill.{AccountsFixtures, Actor}
   alias Backfill.Domains.{Banking, Ledger, Platform}
-  alias Backfill.Ledger.{BalanceAdjustment, ReconciliationOpening}
+  alias Backfill.Ledger.{BalanceAdjustment, Explorer, ReconciliationOpening}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankReconciliation
   alias Backfill.TenantsFixtures
@@ -30,6 +30,38 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     opts = [tenant: tenant.id, actor: actor]
     account = account!(tenant, "Cash", opts)
     %{tenant: tenant, actor: actor, opts: opts, account: account}
+  end
+
+  @tag :independent_connections
+  test "concurrent Set Balance submissions and a later retry post one adjustment", ctx do
+    date = ~D[2026-01-31]
+
+    set_target = fn ->
+      BalanceAdjustment.set_balance(ctx.tenant, ctx.account, "12.50", date, actor: ctx.actor)
+    end
+
+    {:ok, {entry, contender}} =
+      Repo.transaction(fn ->
+        {:ok, entry} = set_target.()
+        {entry, blocked_task(set_target)}
+      end)
+
+    assert {:ok, :unchanged} = Task.await(contender, 10_000)
+    assert {:ok, :unchanged} = set_target.()
+    assert [posted] = Ledger.list_journal_entries!(Keyword.put(ctx.opts, :load, [:lines]))
+    assert posted.id == entry.id
+    assert posted.status == :posted
+    assert [debit, credit] = Enum.sort_by(posted.lines, & &1.line_number)
+    assert debit.account_id == ctx.account.id
+    assert Decimal.equal?(debit.functional_debit_amount, "12.50")
+    assert Decimal.equal?(credit.functional_credit_amount, "12.50")
+
+    assert %{type: "equity", active: true} =
+             Ledger.get_canonical_account!(credit.account_id, ctx.opts)
+
+    for id <- [debit.account_id, credit.account_id] do
+      assert Decimal.equal?(Explorer.balance(ctx.tenant.id, ctx.actor, id, date).balance, "12.50")
+    end
   end
 
   @tag :independent_connections

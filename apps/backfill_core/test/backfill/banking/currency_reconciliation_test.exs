@@ -96,19 +96,7 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
   test "Begin requires both source reads and rejects the first mismatched posted currency", %{
     tenant: tenant
   } do
-    account =
-      Banking.create_bank_account!(
-        %{
-          tenant_id: tenant.id,
-          source_system: "test",
-          source_id: Ash.UUID.generate(),
-          name: "Checking",
-          institution_name: "Bank",
-          account_type: "checking",
-          currency: "USD"
-        },
-        tenant: tenant.id
-      )
+    account = account!(tenant)
 
     bad =
       Banking.ingest_bank_transaction!(
@@ -151,6 +139,51 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
     assert [] = Banking.list_bank_reconciliations!(tenant: tenant.id)
   end
 
+  test "feed Ash actions reject excess precision on creation, edits and legacy draft completion",
+       %{tenant: tenant} do
+    account = account!(tenant)
+
+    actor =
+      Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "banking:read"])
+
+    opts = [tenant: tenant.id, actor: actor]
+
+    attrs = %{
+      tenant_id: tenant.id,
+      bank_account_id: account.id,
+      statement_start_date: ~D[2026-01-01],
+      statement_end_date: ~D[2026-01-31],
+      statement_currency: "USD",
+      functional_currency: "USD",
+      statement_ending_balance: "100.004",
+      fx_rate: 1,
+      functional_statement_ending_balance: 100,
+      functional_ending_book_balance: 100
+    }
+
+    assert {:error, create_error} = Banking.create_bank_reconciliation(attrs, opts)
+    assert Exception.message(create_error) =~ "USD amounts can have at most 2 decimal places"
+
+    draft = Banking.create_bank_reconciliation!(%{attrs | statement_ending_balance: 100}, opts)
+
+    assert {:error, update_error} =
+             Banking.update_bank_reconciliation(
+               draft,
+               %{statement_ending_balance: "100.004"},
+               opts
+             )
+
+    assert Exception.message(update_error) =~ "USD amounts can have at most 2 decimal places"
+
+    legacy =
+      draft
+      |> Ecto.Changeset.change(statement_ending_balance: Decimal.new("100.004"))
+      |> Repo.update!()
+
+    assert {:error, close_error} = Banking.complete_bank_reconciliation(legacy, %{}, opts)
+    assert Exception.message(close_error) =~ "USD amounts can have at most 2 decimal places"
+  end
+
   test "interactive foreign-currency snapshots honor finance read authority", %{tenant: tenant} do
     rate!(tenant.id, "EUR", "USD", "1.10")
 
@@ -184,6 +217,21 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
                Decimal.new("100"),
                Decimal.new("100")
              )
+  end
+
+  defp account!(tenant) do
+    Banking.create_bank_account!(
+      %{
+        tenant_id: tenant.id,
+        source_system: "test",
+        source_id: Ash.UUID.generate(),
+        name: "Checking",
+        institution_name: "Bank",
+        account_type: "checking",
+        currency: "USD"
+      },
+      tenant: tenant.id
+    )
   end
 
   defp rate!(tenant_id, from_currency, to_currency, rate) do

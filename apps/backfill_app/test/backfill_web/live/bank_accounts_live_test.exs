@@ -1424,6 +1424,29 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert Decimal.equal?(report.cleared_total, -5)
     end
 
+    test "Begin rejects excess statement precision before comparing to the feed balance", ctx do
+      conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+      {:ok, view, _} = live_account(conn, ctx.bank_account)
+      view |> element("[phx-click=start_reconciliation]") |> render_click()
+
+      dates = %{statement_start_date: "2026-01-01", statement_end_date: "2026-01-31"}
+
+      view
+      |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, "100.004"))
+      |> render_submit()
+
+      assert has_element?(view, "#flash-error", "USD amounts can have at most 2 decimal places")
+      opts = [tenant: ctx.tenant.id, actor: conn.assigns.actor]
+      assert [] = Banking.list_bank_reconciliations!(opts)
+
+      view
+      |> form("#reconcile-form", Map.put(dates, :statement_ending_balance, "100.00"))
+      |> render_submit()
+
+      assert [statement] = Banking.list_bank_reconciliations!(opts)
+      assert Decimal.equal?(statement.statement_ending_balance, 100)
+    end
+
     test "Begin uses the functional currency in effect when the open form is submitted", ctx do
       conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
       {:ok, view, _} = live_account(conn, ctx.bank_account)

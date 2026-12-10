@@ -12,6 +12,7 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Query
   alias Ash.Resource.Info
+  alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Domains.Banking
   alias Backfill.Finance.FxRates
   alias Backfill.Money.Currency
@@ -25,6 +26,7 @@ defmodule Backfill.Banking.CurrencyReconciliation do
 
     with :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
          {:ok, account} <- Banking.get_bank_account(account_id, opts),
+         {:ok, amount} <- StatementAmount.cast(amount, account.currency),
          {:ok, balances} <- book_balances(account, start_date, end_date, opts),
          {:ok, snapshot} <-
            snapshot(

@@ -12,11 +12,11 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Error.Forbidden
   alias Backfill.Banking.CurrencyReconciliation
+  alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
-  alias Backfill.Ledger.Validations.GLStatementAmount
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
 
   require Query
@@ -134,7 +134,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
 
   @doc "Checks that a reconciliation difference can be posted exactly in the statement currency."
   def cast_adjustment(statement, amount),
-    do: GLStatementAmount.cast(amount, statement.statement_currency, :adjustment_amount)
+    do: StatementAmount.cast(amount, statement.statement_currency, :adjustment_amount)
 
   defp complete_statement(statement, _tenant, _account, :without_adjustment, _opts, read_opts) do
     Banking.complete_bank_reconciliation(statement, %{}, read_opts)

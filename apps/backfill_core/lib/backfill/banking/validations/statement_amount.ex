@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule Backfill.Ledger.Validations.GLStatementAmount do
-  @moduledoc "Validates GL reconciliation amounts before conversion or posting."
+defmodule Backfill.Banking.Validations.StatementAmount do
+  @moduledoc "Validates reconciliation amounts before conversion or posting."
   use Ash.Resource.Validation
 
   alias Ash.Changeset
@@ -38,7 +38,7 @@ defmodule Backfill.Ledger.Validations.GLStatementAmount do
         field != :adjustment_amount and Decimal.gte?(Decimal.abs(amount), @balance_limit) ->
           invalid(
             field,
-            "GL reconciliation balances can have at most 16 digits before the decimal point."
+            "Reconciliation balances can have at most 16 digits before the decimal point."
           )
 
         not Decimal.equal?(amount, Decimal.round(amount, places)) ->

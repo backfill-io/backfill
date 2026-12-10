@@ -19,6 +19,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     statics: BackfillWeb.static_paths()
 
   alias Backfill.Domains.Banking
+  alias Backfill.Domains.Import
   alias Backfill.Domains.Inbox
   alias Backfill.Inbox.PolicyFailureRetry
   alias Backfill.Inbox.TaskResolution
@@ -334,8 +335,8 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     selected_ids = MapSet.to_list(socket.assigns.selected_ids)
 
     case authenticate_bulk_retry_selection(selected_ids, tenant_id, actor) do
-      :ok ->
-        run_bulk_retry(socket, selected_ids, actor)
+      {:ok, selection} ->
+        run_bulk_retry(socket, selection, actor)
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, bulk_retry_preflight_message(reason))}
@@ -987,34 +988,26 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  defp get_source_quarantine(
-         %{source_type: "quarantine_record", source_id: source_id},
-         tenant_id,
-         actor
-       )
-       when is_binary(source_id) do
-    try do
-      {:ok, Quarantine.get!(source_id, tenant: tenant_id, actor: actor)}
-    rescue
-      _error in [Ash.Error.Invalid, Ash.Error.Query.NotFound] -> {:error, :not_found}
+  defp source_quarantine_id(%{source_type: "quarantine_record", source_id: id})
+       when is_binary(id),
+       do: id
+
+  defp source_quarantine_id(%{metadata: %{"quarantine_id" => id}}) when is_binary(id) do
+    case Ash.Type.cast_input(:uuid, id) do
+      {:ok, uuid} -> uuid
+      _ -> id
     end
   end
 
-  defp get_source_quarantine(
-         %{metadata: %{"quarantine_id" => quarantine_id}},
-         tenant_id,
-         actor
-       )
-       when is_binary(quarantine_id) do
-    try do
-      {:ok, Quarantine.get!(quarantine_id, tenant: tenant_id, actor: actor)}
-    rescue
-      _error in [Ash.Error.Invalid, Ash.Error.Query.NotFound] -> {:error, :not_found}
-    end
-  end
+  defp source_quarantine_id(_task), do: nil
 
-  defp get_source_quarantine(_task, _tenant_id, _actor) do
-    {:error, :no_source}
+  defp get_source_quarantine(task, tenant_id, actor) do
+    case source_quarantine_id(task) do
+      nil -> {:error, :no_source}
+      id -> {:ok, Quarantine.get!(id, tenant: tenant_id, actor: actor)}
+    end
+  rescue
+    _error in [Ash.Error.Invalid, Ash.Error.Query.NotFound] -> {:error, :not_found}
   end
 
   defp retry_quarantine_record(quarantine_record, _tenant, actor) do
@@ -1025,33 +1018,38 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  defp authenticate_bulk_retry_selection(selected_ids, tenant_id, actor) do
-    Enum.reduce_while(selected_ids, :ok, fn id, :ok ->
-      case authenticate_bulk_retry_item(id, tenant_id, actor) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-  end
+  defp authenticate_bulk_retry_selection([], _tenant_id, _actor), do: {:ok, []}
 
-  defp authenticate_bulk_retry_item(id, tenant_id, actor) do
-    with {:ok, task} <- get_task(id, tenant_id, actor),
-         {:ok, quarantine_record} <- get_source_quarantine(task, tenant_id, actor) do
-      if Quarantine.gl_replay_retired?(quarantine_record),
-        do: {:error, :gl_mutation_replay_retired},
-        else: :ok
+  defp authenticate_bulk_retry_selection(ids, tenant_id, actor) do
+    opts = [tenant: tenant_id, actor: actor, authorize?: true]
+
+    with {:ok, tasks} <- Inbox.list_tasks(Keyword.put(opts, :query, filter: [id: [in: ids]])),
+         true <- length(tasks) == length(ids),
+         by_source = Enum.group_by(tasks, &source_quarantine_id/1),
+         false <- Map.has_key?(by_source, nil),
+         {:ok, records} <-
+           Import.list_quarantine_records(
+             Keyword.put(opts, :query, filter: [id: [in: Map.keys(by_source)]])
+           ),
+         true <- length(records) == map_size(by_source) do
+      if Enum.any?(records, &Quarantine.gl_replay_retired?/1) do
+        {:error, :gl_mutation_replay_retired}
+      else
+        {:ok, Enum.map(records, &{&1, Map.fetch!(by_source, &1.id)})}
+      end
     else
-      _error -> {:error, :bulk_retry_selection_unverified}
+      _ -> {:error, :bulk_retry_selection_unverified}
     end
   end
 
-  defp run_bulk_retry(socket, selected_ids, actor) do
+  defp run_bulk_retry(socket, selection, actor) do
     user_id = socket.assigns.current_user.id
     tenant = socket.assigns.tenant
 
     results =
-      Enum.map(selected_ids, fn id ->
-        retry_selected_task(id, tenant, user_id, actor)
+      Enum.flat_map(selection, fn {record, tasks} ->
+        result = retry_quarantine_record(record, tenant, actor)
+        Enum.map(tasks, &resolve_retried_task(result, &1, tenant.id, user_id, actor))
       end)
 
     success_count = Enum.count(results, &(&1 == :ok))
@@ -1068,31 +1066,16 @@ defmodule BackfillWeb.InboxLive.TaskActions do
      |> TaskFiltering.load_tasks()}
   end
 
-  defp retry_selected_task(id, tenant, user_id, actor) do
-    with {:ok, task} <- get_task(id, tenant.id, actor),
-         {:ok, quarantine_record} <- get_source_quarantine(task, tenant.id, actor) do
-      resolve_retried_task(
-        retry_quarantine_record(quarantine_record, tenant, actor),
-        task,
-        tenant.id,
-        user_id,
-        actor
-      )
-    else
-      {:error, :no_source} -> {:failed, "No quarantine record found"}
-      _error -> {:failed, "Could not load quarantine record"}
-    end
-  end
-
   defp resolve_retried_task({:ok, _result}, task, tenant_id, user_id, actor) do
-    Inbox.resolve_task(
-      task,
-      %{resolved_by_id: user_id, resolution_notes: "Bulk retry successful"},
-      tenant: tenant_id,
-      actor: actor
-    )
-
-    :ok
+    case Inbox.resolve_task(
+           task,
+           %{resolved_by_id: user_id, resolution_notes: "Bulk retry successful"},
+           tenant: tenant_id,
+           actor: actor
+         ) do
+      {:ok, _task} -> :ok
+      {:error, _reason} -> {:failed, "Source retried but the inbox task could not be resolved"}
+    end
   end
 
   defp resolve_retried_task(

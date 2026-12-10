@@ -415,6 +415,111 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
       assert mutation_counts(tenant.id) == baseline
     end
 
+    test "loads selected tasks and quarantine records in batches, including metadata links", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      {record, task} = create_quarantine_task!(tenant, "import.customers")
+      {_other_record, other_task} = create_quarantine_task!(tenant, "import.vendors")
+      linked_task = create_task!(tenant, %{metadata: %{"quarantine_id" => record.id}})
+      {:ok, view, _html} = live(conn, ~p"/inbox?type=errors")
+
+      counter = :counters.new(2, [])
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backfill, :repo, :query],
+          &__MODULE__.count_retry_reads/4,
+          {view.pid, counter}
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      reads = fn selection ->
+        for selected <- selection, do: render_click(view, "toggle_select", %{"id" => selected.id})
+        :counters.put(counter, 1, 0)
+        :counters.put(counter, 2, 0)
+        html = render_click(view, "bulk_retry", %{})
+        assert html =~ "#{length(selection)} can&#39;t be retried automatically"
+        {:counters.get(counter, 1), :counters.get(counter, 2)}
+      end
+
+      assert {task_reads, 1} = reads.([task])
+      assert task_reads > 0
+      assert {^task_reads, 1} = reads.([task, other_task, linked_task])
+    end
+
+    test "retries a shared quarantine record once and counts each selected task", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      {record, task} = create_quarantine_task!(tenant, "inbound.customer")
+      linked = create_task!(tenant, %{metadata: %{"quarantine_id" => String.upcase(record.id)}})
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      for id <- [task.id, linked.id], do: render_click(view, "toggle_select", %{"id" => id})
+
+      assert render_click(view, "bulk_retry", %{}) =~ "2 failed"
+      assert Quarantine.get!(record.id, tenant: tenant.id).details["retry_count"] == 1
+
+      for id <- [task.id, linked.id] do
+        assert {:ok, %{status: :open}} = Inbox.get_task(id, tenant: tenant.id)
+      end
+    end
+
+    test "resolves every selected task linked to a successfully replayed source", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      connection = create_tenant_connection!(tenant)
+
+      {:ok, record} =
+        Quarantine.create(%{
+          tenant_id: tenant.id,
+          workflow: "inbound.customer",
+          reason: "connector_timeout",
+          payload: %{
+            "customer_id" => "customer-1",
+            "name" => "Acme",
+            "connection_id" => connection.id
+          }
+        })
+
+      {:ok, task} = Inbox.get_task_for_source("quarantine_record", record.id, tenant: tenant.id)
+      linked = create_task!(tenant, %{metadata: %{"quarantine_id" => record.id}})
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      for id <- [task.id, linked.id], do: render_click(view, "toggle_select", %{"id" => id})
+
+      assert render_click(view, "bulk_retry", %{}) =~ "Retried 2 items"
+      assert Quarantine.get!(record.id, tenant: tenant.id).status == :resolved
+
+      for id <- [task.id, linked.id] do
+        assert {:ok, %{status: :resolved}} = Inbox.get_task(id, tenant: tenant.id)
+      end
+    end
+
+    test "rejects another tenant's quarantine source before retrying a valid selection", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      {local, task} = create_quarantine_task!(tenant, "inbound.customer")
+      other = Backfill.TenantsFixtures.tenant_fixture()
+      {foreign, _} = create_quarantine_task!(other, "inbound.customer")
+      linked = create_task!(tenant, %{metadata: %{"quarantine_id" => foreign.id}})
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      for id <- [task.id, linked.id], do: render_click(view, "toggle_select", %{"id" => id})
+
+      assert render_click(view, "bulk_retry", %{}) =~
+               "Could not authenticate every selected retry item"
+
+      assert quarantine_state(Quarantine.get!(local.id, tenant: tenant.id)) ==
+               quarantine_state(local)
+
+      assert quarantine_state(Quarantine.get!(foreign.id, tenant: other.id)) ==
+               quarantine_state(foreign)
+    end
+
     test "unknown selected task blocks the entire forged bulk retry", %{
       conn: conn,
       tenant: tenant
@@ -488,6 +593,17 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
 
       html = render_click(view, "reopen", %{"id" => resolved.id})
       assert html =~ "Task re-opened"
+    end
+  end
+
+  def count_retry_reads(_event, _measurements, %{query: query, source: source}, {pid, counter}) do
+    if (self() == pid or pid in Process.get(:"$callers", [])) and
+         String.starts_with?(query, "SELECT") do
+      case source do
+        "inbox_tasks" -> :counters.add(counter, 1, 1)
+        "quarantine_records" -> :counters.add(counter, 2, 1)
+        _ -> :ok
+      end
     end
   end
 

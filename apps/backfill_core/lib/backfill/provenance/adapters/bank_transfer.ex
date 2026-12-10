@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.BankTransfer do
 
   alias Ash.Changeset
   alias Backfill.Documents.Versioning
+  alias Backfill.Domains.Banking
   alias Backfill.Inbound.Finance.ReactorHelpers
 
   alias Backfill.Provenance.{
@@ -73,12 +74,11 @@ defmodule Backfill.Provenance.Adapters.BankTransfer do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    BankTransfer
-    |> where(
-      [transfer],
-      transfer.tenant_id == ^tenant_id and transfer.id == ^document_id
+    Banking.get_bank_transfer!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

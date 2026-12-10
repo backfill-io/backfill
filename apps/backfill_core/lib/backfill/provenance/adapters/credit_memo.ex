@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.CreditMemo do
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Procurement
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.CreditMemo, as: CreditMemoCodec
@@ -77,12 +78,11 @@ defmodule Backfill.Provenance.Adapters.CreditMemo do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    CreditMemo
-    |> where(
-      [memo],
-      memo.tenant_id == ^tenant_id and memo.id == ^document_id
+    Procurement.get_canonical_credit_memo!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

@@ -9,6 +9,7 @@ defmodule Backfill.Provenance.Adapters.Expense do
 
   alias Ash.Changeset
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.NativeDependencyEvidence
@@ -53,12 +54,11 @@ defmodule Backfill.Provenance.Adapters.Expense do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    Expense
-    |> where(
-      [expense],
-      expense.tenant_id == ^tenant_id and expense.id == ^document_id
+    Finance.get_expense!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

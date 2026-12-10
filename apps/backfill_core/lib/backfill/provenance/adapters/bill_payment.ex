@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.BillPayment do
 
   alias Ash.Changeset
   alias Backfill.Documents.Versioning
+  alias Backfill.Domains.Procurement
 
   alias Backfill.Provenance.{
     CanonicalContent,
@@ -68,12 +69,11 @@ defmodule Backfill.Provenance.Adapters.BillPayment do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    BillPayment
-    |> where(
-      [bill_payment],
-      bill_payment.tenant_id == ^tenant_id and bill_payment.id == ^document_id
+    Procurement.get_canonical_bill_payment!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

@@ -13,6 +13,7 @@ defmodule Backfill.Provenance.Adapters.RefundReceipt do
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Procurement
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.RefundReceipt, as: RefundReceiptCodec
 
@@ -75,12 +76,11 @@ defmodule Backfill.Provenance.Adapters.RefundReceipt do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    RefundReceipt
-    |> where(
-      [receipt],
-      receipt.tenant_id == ^tenant_id and receipt.id == ^document_id
+    Procurement.get_canonical_refund_receipt!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

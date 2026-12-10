@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.Deposit do
 
   alias Ash.Changeset
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Banking
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.Deposit, as: DepositCodec
 
@@ -75,12 +76,11 @@ defmodule Backfill.Provenance.Adapters.Deposit do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    Deposit
-    |> where(
-      [deposit],
-      deposit.tenant_id == ^tenant_id and deposit.id == ^document_id
+    Banking.get_canonical_deposit!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

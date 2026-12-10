@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.VendorCredit do
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Procurement
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.VendorCredit, as: VendorCreditCodec
@@ -78,12 +79,11 @@ defmodule Backfill.Provenance.Adapters.VendorCredit do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    VendorCredit
-    |> where(
-      [memo],
-      memo.tenant_id == ^tenant_id and memo.id == ^document_id
+    Procurement.get_canonical_vendor_credit!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

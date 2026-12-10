@@ -12,6 +12,7 @@ defmodule Backfill.Provenance.Adapters.Invoice do
 
   alias Ash.Changeset
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.Invoice, as: InvoiceCodec
@@ -59,12 +60,11 @@ defmodule Backfill.Provenance.Adapters.Invoice do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    Invoice
-    |> where(
-      [invoice],
-      invoice.tenant_id == ^tenant_id and invoice.id == ^document_id
+    Finance.get_canonical_invoice!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

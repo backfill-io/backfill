@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
 
   alias Ash.Changeset
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Ledger
   alias Backfill.Ledger.{JournalEntryReversal, PeriodLock}
   alias Backfill.Provenance.Codecs.ManualJournalEntry, as: ManualJournalCodec
 
@@ -77,13 +78,12 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    JournalEntry
-    |> where(
-      [entry],
-      entry.tenant_id == ^tenant_id and entry.id == ^document_id and
-        entry.lineage_kind == :manual_workflow
+    Ledger.read_one_journal_entry!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false,
+      query: [filter: [lineage_kind: :manual_workflow]]
     )
-    |> Repo.one()
   end
 
   @impl true

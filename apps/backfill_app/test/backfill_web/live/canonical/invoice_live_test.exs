@@ -13,6 +13,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
   alias BackfillWeb.Canonical.InvoiceLive
   alias Phoenix.Component
   alias Phoenix.LiveView.Socket
+  alias Phoenix.LiveView.Utils
 
   setup [:register_and_log_in_user]
 
@@ -860,7 +861,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
 
       assert {:noreply, socket} = InvoiceLive.handle_event("download_pdf", %{}, socket)
 
-      assert [["download_file", payload]] = Phoenix.LiveView.Utils.get_push_events(socket)
+      assert [["download_file", payload]] = Utils.get_push_events(socket)
       assert %{content_type: "application/pdf", filename: filename, data: data} = payload
       assert filename == "2026-04-01 - #{ctx.tenant.name} - INV-TEST-001 - Invoice.pdf"
       assert {:ok, "%PDF-" <> _} = Base.decode64(data)

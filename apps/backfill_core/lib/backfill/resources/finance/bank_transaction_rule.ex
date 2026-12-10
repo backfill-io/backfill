@@ -183,17 +183,10 @@ defmodule Backfill.Resources.Finance.BankTransactionRule do
 
     update :record_match do
       description("Record that this rule matched a transaction")
-      require_atomic?(false)
-
       accept([])
 
-      change(fn changeset, _ctx ->
-        current_count = Ash.Changeset.get_data(changeset, :match_count) || 0
-
-        changeset
-        |> Ash.Changeset.force_change_attribute(:match_count, current_count + 1)
-        |> Ash.Changeset.force_change_attribute(:last_matched_at, DateTime.utc_now())
-      end)
+      change(atomic_update(:match_count, expr((match_count || 0) + 1)))
+      change(atomic_update(:last_matched_at, expr(now())))
     end
 
     read :enabled_rules do

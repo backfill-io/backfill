@@ -181,17 +181,37 @@ defmodule Backfill.Resources.Finance.BankTransactionRuleTest do
       assert disabled.enabled == false
     end
 
-    test "records match count via record_match action", %{tenant: tenant, rule: rule} do
-      assert rule.match_count == 0
+    test "counts both matches when callers use the same stale rule", %{tenant: tenant, rule: rule} do
+      assert {:ok, first} = Banking.record_bank_transaction_rule_match(rule, tenant: tenant.id)
+      assert first.match_count == 1
+      assert %DateTime{} = first.last_matched_at
 
-      # Use the record_match action which increments match_count and sets last_matched_at
+      assert {:ok, second} = Banking.record_bank_transaction_rule_match(rule, tenant: tenant.id)
+      assert second.match_count == 2
+
+      stored = Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id)
+      assert stored.match_count == 2
+      assert stored.last_matched_at == second.last_matched_at
+    end
+
+    test "counts a match from null and refreshes a previous match timestamp", %{
+      tenant: tenant,
+      rule: rule
+    } do
+      previous_match = ~U[2020-01-01 00:00:00.000000Z]
+
+      legacy_rule =
+        Repo.with_tenant(tenant.id, fn ->
+          rule
+          |> Ecto.Changeset.change(match_count: nil, last_matched_at: previous_match)
+          |> Repo.update!()
+        end)
+
       assert {:ok, matched} =
-               rule
-               |> Ash.Changeset.for_update(:record_match, %{}, tenant: tenant.id)
-               |> Ash.update(tenant: tenant.id)
+               Banking.record_bank_transaction_rule_match(legacy_rule, tenant: tenant.id)
 
       assert matched.match_count == 1
-      assert matched.last_matched_at != nil
+      assert DateTime.compare(matched.last_matched_at, previous_match) == :gt
     end
   end
 

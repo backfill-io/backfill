@@ -4,7 +4,7 @@ defmodule BackfillWeb.InboxLive.CategorizationHandlers do
   @moduledoc """
   Event handlers for bank transaction categorization within the inbox.
 
-  All public functions accept `(params, socket)` or `(socket)` and return
+  Event handlers accept `(params, socket)` or `(socket)` and return
   `{:noreply, socket}` — intended to be called from
   `InboxLive.handle_event/3` delegation clauses.
   """
@@ -12,9 +12,46 @@ defmodule BackfillWeb.InboxLive.CategorizationHandlers do
   import Phoenix.Component, only: [assign: 3]
 
   alias Backfill.Domains.Banking
+  alias Backfill.Domains.Ledger
   alias Backfill.Matching.RuleMatcher
+  alias Backfill.Resources.Finance.Account
+  alias BackfillWeb.BankAccountsLive.Data, as: BankAccountData
 
+  require Ash.Query
   require Logger
+
+  @doc "Reloads the account and party choices for a selected inbox transaction."
+  def load_transaction_choices(socket) do
+    opts = [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor]
+
+    # Transfer choices include inactive accounts and accounts identified only by their slot.
+    transfer_query =
+      Account
+      |> Ash.Query.filter(
+        slot in ["bank", "credit_card"] or (type == "asset" and sub_type == "bank") or
+          (type == "liability" and sub_type == "credit_card")
+      )
+      |> Ash.Query.sort(name: :asc)
+
+    transfer_accounts =
+      case Ledger.list_canonical_accounts([query: transfer_query] ++ opts) do
+        {:ok, accounts} -> accounts
+        {:error, _} -> []
+      end
+
+    socket
+    |> assign(:expense_accounts, active_accounts_by_type("expense", opts))
+    |> assign(:revenue_accounts, active_accounts_by_type("revenue", opts))
+    |> assign(:transfer_accounts, transfer_accounts)
+    |> BankAccountData.load_parties()
+  end
+
+  defp active_accounts_by_type(type, opts) do
+    case Ledger.list_accounts_by_type(type, [query: [filter: [active: true]]] ++ opts) do
+      {:ok, accounts} -> accounts
+      {:error, _} -> []
+    end
+  end
 
   # ============================================================================
   # handle_event delegates

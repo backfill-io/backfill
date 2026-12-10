@@ -69,30 +69,34 @@ defmodule BackfillWeb.Components.SearchableSelect do
         socket
       end
 
-    # On first load or when options change, reset filtered to full list
-    options = assigns[:options] || []
-    groups = assigns[:groups] || []
-    grouped = assigns[:grouped] || false
+    options = Map.get(assigns, :options, socket.assigns[:options]) || []
+    groups = Map.get(assigns, :groups, socket.assigns[:groups]) || []
+    grouped = Map.get(assigns, :grouped, socket.assigns[:grouped]) || false
+
+    options_changed? =
+      options != socket.assigns[:options] or groups != socket.assigns[:groups] or
+        grouped != socket.assigns[:grouped]
 
     socket =
       socket
       |> assign(assigns)
-      |> assign(:grouped, grouped)
+      |> assign(:options, options)
       |> assign(:groups, groups)
-      |> assign_new(:filtered_options, fn -> options end)
-      |> assign_new(:filtered_groups, fn -> groups end)
-
-    # If options changed and dropdown is closed, reset filtered list
-    socket =
-      if not socket.assigns.is_open do
-        socket
-        |> assign(:filtered_options, options)
-        |> assign(:filtered_groups, groups)
-      else
-        socket
-      end
+      |> assign(:grouped, grouped)
+      |> refresh_filtered_options(options_changed?)
 
     {:ok, socket}
+  end
+
+  defp refresh_filtered_options(%{assigns: %{is_open: true}} = socket, false), do: socket
+
+  defp refresh_filtered_options(socket, _options_changed?) do
+    search = if socket.assigns.is_open, do: socket.assigns.search, else: ""
+
+    socket
+    |> assign(:filtered_options, filter_options(socket.assigns.options, search))
+    |> assign(:filtered_groups, filter_groups(socket.assigns.groups, search))
+    |> assign(:highlighted_index, -1)
   end
 
   @impl true
@@ -465,8 +469,12 @@ defmodule BackfillWeb.Components.SearchableSelect do
   end
 
   @impl true
-  def handle_event("select", %{"id" => id, "name" => name}, socket) do
-    send_select(socket, id, name)
+  def handle_event("select", %{"id" => id}, socket) do
+    # A click on the old list can arrive after a parent refresh.
+    case Enum.find(get_flat_options(socket), &(to_string(option_id(&1)) == id)) do
+      nil -> {:noreply, socket}
+      option -> send_select(socket, id, option_name(option))
+    end
   end
 
   @impl true

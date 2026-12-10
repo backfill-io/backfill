@@ -52,21 +52,23 @@ defmodule Backfill.Finance.DirectoryList do
   end
 
   @doc "Returns the active bank and card accounts available for cash document selectors."
-  def cash_accounts!(tenant_id, actor) do
+  def cash_accounts!(tenant_id, actor), do: Ash.read!(cash_accounts_query(tenant_id, actor))
+
+  def cash_accounts_query(tenant_id, actor) do
     Account
     |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
     |> Query.filter(active == true and sub_type in ["bank", "credit_card"])
     |> Query.select([:id, :name, :sub_type])
     |> Query.sort(name: :asc)
-    |> Ash.read!()
   end
 
-  def active_accounts!(tenant_id, actor) do
+  def active_accounts!(tenant_id, actor), do: Ash.read!(active_accounts_query(tenant_id, actor))
+
+  def active_accounts_query(tenant_id, actor) do
     Account
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
     |> Query.filter(active == true)
     |> Query.sort(code: :asc)
-    |> Ash.read!()
   end
 
   def expense_accounts(tenant_id, actor) do

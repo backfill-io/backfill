@@ -738,7 +738,10 @@ defmodule BackfillWeb.OnboardingLive do
 
   defp initialize_bank_step(socket, tenant) do
     # Load existing bank accounts for this tenant
-    case Backfill.Domains.Banking.list_bank_accounts(tenant: tenant.id) do
+    case Backfill.Domains.Banking.list_bank_accounts(
+           tenant: tenant.id,
+           actor: socket.assigns.actor
+         ) do
       {:ok, accounts} when accounts != [] ->
         # Convert to the format expected by the template (string keys to match hook data)
         linked =
@@ -757,7 +760,7 @@ defmodule BackfillWeb.OnboardingLive do
         |> assign(:bank_connected, true)
 
       _ ->
-        socket
+        assign(socket, linked_accounts: [], bank_connected: false)
     end
   end
 

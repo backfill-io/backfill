@@ -61,7 +61,7 @@ defmodule BackfillWeb.InboxLive.DocumentReviewHandlers do
     # Load bank accounts for bank statement tasks
     {bank_accounts, selected_transaction_ids} =
       if metadata["document_type"] == "bank_statement" do
-        bank_statement_review_data(tenant_id, metadata)
+        bank_statement_review_data(tenant_id, socket.assigns.actor, metadata)
       else
         {[], MapSet.new()}
       end
@@ -94,9 +94,9 @@ defmodule BackfillWeb.InboxLive.DocumentReviewHandlers do
     |> assign(:document_preview_content_type, metadata["content_type"])
   end
 
-  defp bank_statement_review_data(tenant_id, metadata) do
+  defp bank_statement_review_data(tenant_id, actor, metadata) do
     accounts =
-      case Banking.list_active_bank_accounts(tenant: tenant_id) do
+      case Banking.list_active_bank_accounts(tenant: tenant_id, actor: actor) do
         {:ok, accounts} -> accounts
         _ -> []
       end

@@ -11,6 +11,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
   alias Backfill.Domains.Banking
   alias Backfill.Quarantine
   alias Backfill.Resources.Inbox.Task, as: InboxTask
+  alias BackfillWeb.InboxLive.TaskActions
 
   require Ash.Query
 
@@ -20,7 +21,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
 
   def load_tasks(socket) do
     tenant_id = socket.assigns.tenant.id
-    actor = socket.assigns[:actor]
+    read_opts = [tenant: tenant_id, actor: socket.assigns[:actor], authorize?: true]
     type_filter = socket.assigns.type_filter
     status_filter = socket.assigns.status_filter
     search = socket.assigns[:search] || ""
@@ -29,7 +30,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
     show_transactions? = status_filter in ["open", "all"]
 
     # --- Load pending bank transactions needing attention ---
-    transaction_items = transaction_items(tenant_id, actor, show_transactions?)
+    transaction_items = transaction_items(read_opts, show_transactions?)
 
     # --- Load inbox tasks (exclude uncategorized_transaction type — handled above) ---
     inbox_query =
@@ -39,7 +40,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
       |> apply_sort(status_filter)
 
     inbox_items =
-      case Ash.read(inbox_query, tenant: tenant_id) do
+      case Ash.read(inbox_query, read_opts) do
         {:ok, tasks} -> Enum.map(tasks, &task_to_display_item/1)
         _ -> []
       end
@@ -73,7 +74,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
     all_inbox_tasks =
       case Ash.read(
              Ash.Query.filter(InboxTask, task_type != :uncategorized_transaction),
-             tenant: tenant_id
+             read_opts
            ) do
         {:ok, tasks} -> tasks
         _ -> []
@@ -101,6 +102,7 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
     |> assign(:page, page)
     |> assign(:counts_by_type, counts_by_type)
     |> assign(:status_counts, status_counts)
+    |> TaskActions.retain_readable_detail(all_inbox_tasks, transaction_items)
   end
 
   # ============================================================================
@@ -116,10 +118,10 @@ defmodule BackfillWeb.InboxLive.TaskFiltering do
   # Private helpers
   # ============================================================================
 
-  defp transaction_items(_tenant_id, _actor, false), do: []
+  defp transaction_items(_read_opts, false), do: []
 
-  defp transaction_items(tenant_id, actor, true) do
-    case Banking.list_bank_transactions_needing_attention(tenant: tenant_id, actor: actor) do
+  defp transaction_items(read_opts, true) do
+    case Banking.list_bank_transactions_needing_attention(read_opts) do
       {:ok, txns} -> Enum.map(txns, &transaction_to_display_item/1)
       _ -> []
     end

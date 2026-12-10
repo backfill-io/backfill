@@ -9,12 +9,15 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.FinanceFixtures
   alias Backfill.Inbound.Finance.DepositWorkflow
   alias Backfill.Provenance.StoredIntegrity
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion}
   alias Backfill.Resources.Finance.Deposit
   alias Backfill.Test.TenantRecords
+  alias BackfillWeb.Canonical.DepositLive
 
   setup [:register_and_log_in_user]
 
@@ -72,6 +75,125 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
       )
 
     {:ok, deposits: [deposit2, deposit3]}
+  end
+
+  test "deposit pickers keep the newest 200 non-void receipts and eligible payments", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    # Tie across the page boundary as well as between different dates.
+    tied_ids =
+      for i <- 1..201 do
+        picker_receipt(tenant, "tied-#{i}", ~D[2026-01-01], :draft).id
+      end
+
+    newest = picker_receipt(tenant, "newest", ~D[2026-02-01], :approved)
+    picker_receipt(tenant, "void", ~D[2026-03-01], :void)
+    other_tenant = Backfill.TenantsFixtures.tenant_fixture()
+    picker_receipt(other_tenant, "foreign", ~D[2026-04-01], :approved)
+
+    for status <- ~w(completed pending failed refunded void) do
+      FinanceFixtures.create_canonical_payment!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{
+            "source_system" => "test",
+            "source_id" => status,
+            "amount" => "12.00",
+            "currency" => "USD",
+            "status" => status,
+            "occurred_at" => DateTime.utc_now()
+          }
+        },
+        tenant: tenant.id
+      )
+    end
+
+    cash = account_fixture(tenant, "asset", "bank")
+    expense = account_fixture(tenant, "expense", "expense")
+    {:ok, view, _html} = live(conn, ~p"/deposits/new")
+    socket = :sys.get_state(view.pid).socket
+
+    assert Enum.map(socket.assigns.available_receipts, & &1.id) == [
+             newest.id | Enum.take(Enum.sort(tied_ids), 199)
+           ]
+
+    assert hd(socket.assigns.available_receipts).name =~ "newest"
+    assert hd(socket.assigns.available_receipts).name =~ "$12.00"
+
+    render_change(view, "validate", %{
+      "deposit_lines" => %{"0" => %{"source_document_type" => "sales_receipt"}}
+    })
+
+    render_focus(element(view, "#deposit-line-doc-0-sales_receipt-input"))
+    option = element(view, "#deposit-line-doc-0-sales_receipt [phx-value-id='#{newest.id}']")
+    assert render(option) =~ "newest"
+    render_click(option)
+
+    assert has_element?(
+             view,
+             "input[name='deposit_lines[0][source_document_id]'][value='#{newest.id}']"
+           )
+
+    assert MapSet.new(socket.assigns.available_payments, & &1.record.status) ==
+             MapSet.new([:pending, :completed])
+
+    assert Enum.any?(socket.assigns.account_options, &(&1.id == cash.id))
+    refute Enum.any?(socket.assigns.account_options, &(&1.id == expense.id))
+    assert Enum.any?(socket.assigns.deposit_line_account_options, &(&1.id == expense.id))
+
+    restricted =
+      Phoenix.Component.assign(
+        socket,
+        :actor,
+        Actor.for_api_client(tenant, scopes: ["banking:read"])
+      )
+
+    assert {:ok, denied, _opts} = DepositLive.mount(%{}, %{}, restricted)
+
+    for key <- [
+          :available_payments,
+          :available_receipts,
+          :account_options,
+          :deposit_line_account_options
+        ] do
+      assert denied.assigns[key] == []
+    end
+  end
+
+  test "detail clears the selected deposit and version data for a restricted actor",
+       %{conn: conn, tenant: tenant} = ctx do
+    {:ok, deposit: deposit} = create_deposit(ctx)
+    {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
+    socket = :sys.get_state(view.pid).socket
+    assert socket.assigns.selected_deposit.id == deposit.id
+    assert socket.assigns.versions != []
+
+    restricted =
+      Phoenix.Component.assign(
+        socket,
+        :actor,
+        Actor.for_api_client(tenant, scopes: ["banking:read"])
+      )
+
+    denied = DepositLive.Data.load_deposit_detail(restricted, deposit.id).assigns
+    assert denied.selected_deposit == nil
+    assert denied.versions == []
+    assert denied.deposit_lines == []
+  end
+
+  defp picker_receipt(tenant, number, date, status) do
+    FinanceFixtures.create_sales_receipt!(
+      %{
+        tenant_id: tenant.id,
+        source_id: number,
+        document_number: number,
+        receipt_date: date,
+        total_amount: "12.00",
+        approval_status: status
+      },
+      tenant: tenant.id
+    )
   end
 
   describe "mount" do

@@ -36,10 +36,11 @@ defmodule BackfillWeb.Helpers.DocumentDetail do
 
   Returns `{:ok, %DocumentDetail{}}` or `{:error, reason}`.
   """
-  def load(document_id, tenant_id) do
-    with {:ok, versions} <- Document.list_document_versions(document_id, tenant: tenant_id) do
-      journal_entries = JournalEntries.load_for_versions(versions, tenant_id)
-      related = RelatedDocuments.load_related_documents(document_id, tenant_id)
+  def load(document_id, tenant_id, opts \\ []) do
+    with {:ok, versions} <-
+           Document.list_document_versions(document_id, Keyword.put(opts, :tenant, tenant_id)) do
+      journal_entries = JournalEntries.load_for_versions(versions, tenant_id, opts)
+      related = RelatedDocuments.load_related_documents(document_id, tenant_id, opts)
 
       latest_version = Enum.find(versions, & &1.latest) || List.first(versions)
       payload = if latest_version, do: latest_version.payload || %{}, else: %{}

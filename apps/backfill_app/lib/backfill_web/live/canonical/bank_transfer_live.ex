@@ -17,7 +17,6 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
 
   alias BackfillWeb.Live.Canonical.DocumentEditor
 
-  alias Ash.Query
   alias Backfill.Contracts.Surface.BankTransferProjectionData
   alias Backfill.Contracts.Surface.BankTransferProjectionMetadata
   alias Backfill.Csv.ResourceExporter
@@ -149,11 +148,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
     socket =
       case socket.assigns.live_action do
         :show ->
-          transfer_id = params["id"]
-
-          socket
-          |> assign(:selected_id, transfer_id)
-          |> load_transfer_detail(transfer_id)
+          DocumentEditor.show(socket, params["id"], &load_transfer_detail/2)
 
         :new ->
           from_account_id = params["from_account_id"]
@@ -436,14 +431,15 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
 
   defp load_transfer_detail(socket, transfer_id) do
     tenant = socket.assigns.tenant
-
-    query =
-      Query.new(Backfill.Resources.Finance.BankTransfer)
-      |> Query.load([:from_account, :to_account])
+    actor = socket.assigns.actor
 
     with {:ok, transfer} <-
-           Banking.get_bank_transfer(transfer_id, query: query, tenant: tenant.id),
-         {:ok, detail} <- DocumentDetail.load(transfer.id, tenant.id) do
+           Banking.get_bank_transfer(transfer_id,
+             load: [:from_account, :to_account],
+             tenant: tenant.id,
+             actor: actor
+           ),
+         {:ok, detail} <- DocumentDetail.load(transfer.id, tenant.id, actor: actor) do
       socket
       |> DocumentDetail.assign_detail(detail, :selected_transfer, transfer)
       |> assign(
@@ -460,6 +456,8 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
         |> assign(:page_title, "Bank Transfers")
         |> assign(:selected_transfer, nil)
         |> assign(:versions, [])
+        |> assign(:related_documents, [])
+        |> assign(:activity_timeline, [])
         |> assign(:journal_entries, [])
         |> assign(:transfer_detail_calculation, nil)
     end
@@ -468,11 +466,11 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
   defp load_transfer_for_edit(socket, transfer_id) do
     tenant = socket.assigns.tenant
 
-    query =
-      Query.new(Backfill.Resources.Finance.BankTransfer)
-      |> Query.load([:from_account, :to_account])
-
-    case Banking.get_bank_transfer(transfer_id, query: query, tenant: tenant.id) do
+    case Banking.get_bank_transfer(transfer_id,
+           load: [:from_account, :to_account],
+           tenant: tenant.id,
+           actor: socket.assigns.actor
+         ) do
       {:ok, transfer} ->
         form_data = %{
           "transfer_date" =>

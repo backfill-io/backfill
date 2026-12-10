@@ -43,6 +43,60 @@ defmodule BackfillWeb.Components.SearchableSelectTest do
     assert unchanged.assigns.is_open
   end
 
+  test "changing options while searching removes obsolete click and keyboard choices" do
+    alias BackfillWeb.Components.SearchableSelect
+
+    removed = %{id: "removed", name: "Bank A"}
+    remaining = %{id: "remaining", name: "Bank B"}
+    other = %{id: "other", name: "Cash"}
+
+    for grouped <- [false, true] do
+      choices = fn options ->
+        if grouped, do: %{groups: [{"Accounts", options}]}, else: %{options: options}
+      end
+
+      assigns = %{id: "accounts", on_select: "selected", value: nil, grouped: grouped}
+
+      {:ok, socket} =
+        SearchableSelect.mount(%Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}})
+
+      {:ok, socket} =
+        SearchableSelect.update(Map.merge(assigns, choices.([removed, remaining, other])), socket)
+
+      {:noreply, socket} = SearchableSelect.handle_event("search", %{"value" => "Bank"}, socket)
+
+      {:noreply, socket} =
+        SearchableSelect.handle_event("keydown", %{"key" => "ArrowDown"}, socket)
+
+      {:ok, socket} = SearchableSelect.update(choices.([remaining, other]), socket)
+      assert socket.assigns.is_open
+      assert socket.assigns.search == "Bank"
+
+      if grouped do
+        assert socket.assigns.filtered_groups == [{"Accounts", [remaining]}]
+      else
+        assert socket.assigns.filtered_options == [remaining]
+      end
+
+      {:noreply, socket} = SearchableSelect.handle_event("keydown", %{"key" => "Enter"}, socket)
+
+      {:noreply, socket} =
+        SearchableSelect.handle_event(
+          "select",
+          %{"id" => removed.id, "name" => removed.name},
+          socket
+        )
+
+      refute_received {"selected", _}
+
+      {:noreply, socket} =
+        SearchableSelect.handle_event("keydown", %{"key" => "ArrowDown"}, socket)
+
+      {:noreply, _} = SearchableSelect.handle_event("keydown", %{"key" => "Enter"}, socket)
+      assert_received {"selected", ^remaining}
+    end
+  end
+
   # We replicate the private helper functions here for unit testing
   # The actual component uses identical logic
 

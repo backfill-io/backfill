@@ -19,6 +19,7 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
   alias Backfill.Test.TenantRecords
   alias Backfill.TokenSalts
   alias Backfill.Workers.RunPoliciesWorker
+  alias BackfillWeb.Canonical.BankTransferLive
   alias BackfillWeb.Canonical.BankTransferLive.Provenance
 
   setup [:register_and_log_in_user]
@@ -102,6 +103,37 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
     t2 = create_draft_transfer(ctx)
     t3 = create_draft_transfer(ctx)
     [t1, t2, t3]
+  end
+
+  test "detail and edit read the transfer and cash choices as the current actor", ctx do
+    transfer = create_draft_transfer(ctx)
+    {:ok, view, _html} = live(ctx.conn, ~p"/transfers/#{transfer.id}/edit")
+    socket = :sys.get_state(view.pid).socket
+    assert socket.assigns.selected_transfer.id == transfer.id
+    assert socket.assigns.selected_transfer.from_account.name == ctx.from_account.name
+    assert socket.assigns.to_account_id == ctx.to_account.id
+    assert Enum.any?(socket.assigns.account_options, &(&1.id == ctx.to_account.id))
+
+    render_patch(view, ~p"/transfers/#{transfer.id}")
+    refute has_element?(view, "#transfer-form")
+    assert :sys.get_state(view.pid).socket.assigns.selected_transfer.id == transfer.id
+
+    restricted =
+      Phoenix.Component.assign(
+        socket,
+        :actor,
+        Actor.for_api_client(ctx.tenant, scopes: ["banking:read"])
+      )
+
+    params = %{"id" => transfer.id}
+    assert {:ok, mounted, _opts} = BankTransferLive.mount(params, %{}, restricted)
+    assert mounted.assigns.account_options == []
+    assert {:noreply, edit} = BankTransferLive.handle_params(params, "", mounted)
+    assert {:live, :redirect, %{to: "/transfers"}} = edit.redirected
+    show = Phoenix.Component.assign(mounted, :live_action, :show)
+    assert {:noreply, show} = BankTransferLive.handle_params(params, "", show)
+    assert show.assigns.selected_transfer == nil
+    assert show.assigns.versions == []
   end
 
   describe "mount" do

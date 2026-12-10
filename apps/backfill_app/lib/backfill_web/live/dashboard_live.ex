@@ -315,7 +315,7 @@ defmodule BackfillWeb.DashboardLive do
            action_queue: %{
              pending_transactions: DashboardData.pending_bank_transactions(tenant.id, actor),
              alert_connectors: DashboardData.unhealthy_connectors(tenant.id),
-             setup_checklist: SetupChecklist.compute(tenant)
+             setup_checklist: SetupChecklist.compute(tenant, actor)
            }
          }}
       end)

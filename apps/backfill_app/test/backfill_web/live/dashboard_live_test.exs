@@ -7,6 +7,7 @@ defmodule BackfillWeb.DashboardLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Dashboard.SetupChecklist
   alias Backfill.Domains.{Banking, Inbox, Ledger}
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Provenance.BankTransactionMutationAttempt
@@ -464,6 +465,34 @@ defmodule BackfillWeb.DashboardLiveTest do
       assert has_element?(view, "#dashboard-bank-accounts li", ~r/Test Checking.*6789.*€654\.32/s)
       refute has_element?(view, "#dashboard-bank-accounts", "$321.45")
       refute has_element?(view, "#dashboard-bank-accounts li", "Ledger Card")
+    end
+
+    test "checklist totals and links use only the actor's readable data sources", ctx do
+      finance = scoped_dashboard(ctx, ["finance:read"])
+      assert has_element?(finance, "#setup-checklist", "of 8 complete")
+
+      assert has_element?(
+               finance,
+               "#setup-checklist a[href='/ledger/accounts']",
+               "Connect a credit card"
+             )
+
+      assert has_element?(finance, "#setup-checklist", "Import or create customers")
+
+      banking = scoped_dashboard(ctx, ["banking:read"])
+      assert has_element?(banking, "#setup-checklist", "1 of 2 complete")
+      assert has_element?(banking, "#setup-checklist a[href='/banking']", "Connect a credit card")
+      refute has_element?(banking, "#setup-checklist", "Import or create customers")
+
+      refute has_element?(scoped_dashboard(ctx, []), "#setup-checklist")
+
+      actor =
+        Backfill.Actor.for_api_client(%{id: Ash.UUID.generate()},
+          scopes: ["banking:read", "finance:read"]
+        )
+
+      assert %{items: [], total_count: 0} =
+               SetupChecklist.compute(ctx.tenant, actor)
     end
 
     test "a caller with neither permission sees only the inbox contribution", ctx do

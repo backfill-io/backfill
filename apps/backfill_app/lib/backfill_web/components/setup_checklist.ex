@@ -15,7 +15,7 @@ defmodule BackfillWeb.Components.SetupChecklist do
   def setup_checklist(assigns) do
     ~H"""
     <div
-      :if={@checklist}
+      :if={@checklist && @checklist.total_count > 0}
       id="setup-checklist"
       phx-hook="ChecklistDismiss"
       data-tenant-id={@tenant_id}
@@ -31,7 +31,7 @@ defmodule BackfillWeb.Components.SetupChecklist do
               <div>
                 <p class="text-base font-semibold text-base-content">You're all set!</p>
                 <p class="text-sm text-base-content/60">
-                  Your company is fully configured and ready to go.
+                  Your setup checklist is complete.
                 </p>
               </div>
             </div>

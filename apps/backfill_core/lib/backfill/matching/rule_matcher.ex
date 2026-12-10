@@ -19,6 +19,8 @@ defmodule Backfill.Matching.RuleMatcher do
       RuleMatcher.apply_rule(transaction, rule, tenant, actor: actor)
   """
 
+  alias Ash.Error.{Changes.InvalidAttribute, Invalid}
+  alias AshPostgres.DataLayer.Info
   alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.{BankTransaction, BankTransactionRule}
 
@@ -109,20 +111,23 @@ defmodule Backfill.Matching.RuleMatcher do
       scope = Keyword.put(opts, :tenant, tenant.id)
 
       with {:ok, updated} <- Banking.categorize_bank_transaction(txn, params, scope) do
-        # Analytics are best effort once categorization succeeds.
-        case Banking.record_bank_transaction_rule_match(rule, scope) do
-          {:ok, _rule} ->
-            :ok
-
-          {:error, error} ->
-            Logger.warning("Failed to record bank rule match",
-              rule_id: rule.id,
-              reason: Exception.message(error)
-            )
-        end
-
+        record_match(rule, scope)
         {:ok, updated}
       end
+    end
+  end
+
+  # Recording analytics is best effort once categorization succeeds.
+  defp record_match(rule, scope) do
+    case Banking.record_bank_transaction_rule_match(rule, scope) do
+      {:ok, _rule} ->
+        :ok
+
+      {:error, error} ->
+        Logger.warning("Failed to record bank rule match",
+          rule_id: rule.id,
+          reason: Exception.message(error)
+        )
     end
   end
 
@@ -171,18 +176,20 @@ defmodule Backfill.Matching.RuleMatcher do
 
       create_opts = Keyword.take(opts, [:actor]) ++ [tenant: tenant.id]
 
-      case Banking.create_bank_transaction_rule(params, create_opts) do
-        {:error, %Ash.Error.Invalid{errors: errors}} = result ->
-          if Enum.any?(errors, &duplicate_rule_name?/1), do: {:error, :rule_exists}, else: result
-
-        result ->
-          result
-      end
+      params
+      |> Banking.create_bank_transaction_rule(create_opts)
+      |> translate_duplicate_name()
     end
   end
 
-  defp duplicate_rule_name?(%Ash.Error.Changes.InvalidAttribute{private_vars: vars}) do
-    index = AshPostgres.DataLayer.Info.identity_index_names(BankTransactionRule)[:unique_name]
+  defp translate_duplicate_name({:error, %Invalid{errors: errors}} = result) do
+    if Enum.any?(errors, &duplicate_rule_name?/1), do: {:error, :rule_exists}, else: result
+  end
+
+  defp translate_duplicate_name(result), do: result
+
+  defp duplicate_rule_name?(%InvalidAttribute{private_vars: vars}) do
+    index = Info.identity_index_names(BankTransactionRule)[:unique_name]
     vars[:constraint_type] == :unique and vars[:constraint] == index
   end
 

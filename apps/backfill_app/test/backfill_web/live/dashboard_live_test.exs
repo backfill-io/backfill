@@ -7,13 +7,33 @@ defmodule BackfillWeb.DashboardLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Dashboard.SetupChecklist
+  alias Backfill.Domains.{Banking, Inbox, Ledger}
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Provenance.BankTransactionMutationAttempt
   alias Backfill.Repo
   alias Backfill.Resources.Finance.Account
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Resources.Finance.BankTransaction
+
+  # Browser memberships use fixed roles. Mount the same dashboard with a scoped
+  # actor to exercise combinations that those roles grant together.
+  defmodule ScopedDashboard do
+    use Phoenix.LiveView
+    alias BackfillWeb.DashboardLive
+
+    @impl true
+    def mount(_params, %{"actor" => actor}, socket) do
+      socket = assign(socket, actor: actor, selected_tenant: actor.tenant, current_user: nil)
+      DashboardLive.mount(%{}, %{}, socket)
+    end
+
+    @impl true
+    defdelegate render(assigns), to: DashboardLive
+
+    @impl true
+    defdelegate handle_event(event, params, socket), to: DashboardLive
+  end
 
   setup [:register_and_log_in_user]
 
@@ -112,9 +132,25 @@ defmodule BackfillWeb.DashboardLiveTest do
         tenant: tenant.id
       )
 
+      Banking.create_bank_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "test",
+          source_id: "feed",
+          institution_name: "Test Bank",
+          name: "Feed Checking",
+          gl_account_id: cash.id,
+          currency: "EUR",
+          current_balance: Decimal.new("35.50"),
+          account_type: "checking"
+        },
+        tenant: tenant.id
+      )
+
       {:ok, view, _html} = live(conn, ~p"/dashboard")
       html = render_async(view, 1_000)
 
+      assert has_element?(view, "#dashboard-bank-accounts li", ~r/Feed Checking.*€35\.50/s)
       assert has_element?(view, "#currency-unavailable-banner")
       assert html =~ "1 journal entry needs currency classification"
       assert has_element?(view, "#currency-unavailable-banner a[href='/ledger']", "Review ledger")
@@ -249,38 +285,7 @@ defmodule BackfillWeb.DashboardLiveTest do
   end
 
   describe "to approve queue" do
-    setup %{tenant: tenant} do
-      Backfill.TenantsFixtures.create_default_chart(tenant.id)
-      _api_connection_id = ConnectionDefaults.ensure_api_connection_id!(tenant)
-
-      [bank_gl_account] =
-        Account
-        |> Ash.Query.for_read(:by_slot, %{slot: "bank"})
-        |> Ash.read!(tenant: tenant.id)
-
-      [expense_gl_account] =
-        Account
-        |> Ash.Query.for_read(:by_slot, %{slot: "expense"})
-        |> Ash.read!(tenant: tenant.id)
-
-      bank_account =
-        Ash.create!(
-          BankAccount,
-          %{
-            tenant_id: tenant.id,
-            source_system: "test",
-            source_id: "acc_#{System.unique_integer([:positive])}",
-            institution_name: "Test Bank",
-            name: "Test Checking",
-            account_type: "checking",
-            currency: "USD",
-            gl_account_id: bank_gl_account.id
-          },
-          tenant: tenant.id
-        )
-
-      %{bank_account: bank_account, expense_gl_account: expense_gl_account}
-    end
+    setup %{tenant: tenant}, do: create_banking_accounts(tenant, "USD")
 
     test "lists pending transactions with suggestion chips", %{
       conn: conn,
@@ -349,6 +354,160 @@ defmodule BackfillWeb.DashboardLiveTest do
     end
   end
 
+  describe "banking widget permissions" do
+    setup %{tenant: tenant} do
+      accounts = create_banking_accounts(tenant, "EUR")
+
+      linked =
+        Ash.update!(accounts.bank_gl_account, %{name: "Ledger Checking", sub_type: "bank"},
+          tenant: tenant.id
+        )
+
+      card =
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: "manual-card",
+            name: "Ledger Card",
+            type: "liability",
+            sub_type: "credit_card"
+          },
+          tenant: tenant.id
+        )
+
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: tenant.id,
+          entry_date: Date.utc_today(),
+          status: :posted,
+          lines: [
+            %{
+              tenant_id: tenant.id,
+              line_number: 1,
+              account_id: linked.id,
+              debit_amount: Decimal.new("321.45")
+            },
+            %{
+              tenant_id: tenant.id,
+              line_number: 2,
+              account_id: card.id,
+              credit_amount: Decimal.new("321.45")
+            }
+          ]
+        },
+        tenant: tenant.id
+      )
+
+      txn =
+        create_pending_transaction!(tenant, accounts.bank_account, "Coffee roaster",
+          expense_account_id: accounts.expense_gl_account.id
+        )
+
+      Inbox.create_task!(
+        %{
+          tenant_id: tenant.id,
+          task_type: :document_review,
+          title: "Review receipt",
+          description: "One open task"
+        },
+        tenant: tenant.id
+      )
+
+      %{txn: txn}
+    end
+
+    test "full access shows the transaction, feed name and ledger balances", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/dashboard")
+      render_async(view, 1_000)
+
+      assert_review_count(view, 2, 1)
+      assert has_element?(view, "#dashboard-to-approve li", "Coffee roaster")
+      assert has_element?(view, "#dashboard-to-approve li", "Test Checking")
+      assert has_element?(view, "#dashboard-to-approve li", "Expense")
+      assert has_element?(view, "#dashboard-to-approve button", "Post")
+
+      assert has_element?(
+               view,
+               "#dashboard-bank-accounts li",
+               ~r/Test Checking.*6789.*\$321\.45/s
+             )
+
+      assert has_element?(view, "#dashboard-bank-accounts li", ~r/Ledger Card.*\$321\.45/s)
+      refute has_element?(view, "#dashboard-bank-accounts li", "Ledger Checking")
+      refute has_element?(view, "#dashboard-bank-accounts", "€654.32")
+    end
+
+    test "finance readers see transactions, suggestions and GL accounts", ctx do
+      view = scoped_dashboard(ctx, ["finance:read"])
+
+      assert_review_count(view, 2, 1)
+      assert has_element?(view, "#dashboard-to-approve li", "Coffee roaster")
+      assert has_element?(view, "#dashboard-to-approve li", "-€42.00")
+      assert has_element?(view, "#dashboard-to-approve li", "Expense")
+      refute has_element?(view, "#dashboard-to-approve li", "Test Checking")
+      refute has_element?(view, "#dashboard-to-approve button", "Post")
+      assert has_element?(view, "#dashboard-bank-accounts li", ~r/Ledger Checking.*\$321\.45/s)
+      assert has_element?(view, "#dashboard-bank-accounts li", ~r/Ledger Card.*\$321\.45/s)
+      refute has_element?(view, "#dashboard-bank-accounts li", "Test Checking")
+      refute has_element?(view, "#dashboard-bank-accounts", "6789")
+
+      render_click(view, "post_transaction", %{"id" => ctx.txn.id})
+      assert Ash.get!(BankTransaction, ctx.txn.id, tenant: ctx.tenant.id).status == :pending
+    end
+
+    test "banking readers see the feed balance in the provider currency", ctx do
+      view = scoped_dashboard(ctx, ["banking:read"])
+
+      assert_review_count(view, 1, 0)
+      assert has_element?(view, "#dashboard-to-approve", "All transactions reviewed")
+      refute has_element?(view, "#dashboard-to-approve li")
+      assert has_element?(view, "#dashboard-bank-accounts li", ~r/Test Checking.*6789.*€654\.32/s)
+      refute has_element?(view, "#dashboard-bank-accounts", "$321.45")
+      refute has_element?(view, "#dashboard-bank-accounts li", "Ledger Card")
+    end
+
+    test "checklist totals and links use only the actor's readable data sources", ctx do
+      finance = scoped_dashboard(ctx, ["finance:read"])
+      assert has_element?(finance, "#setup-checklist", "of 8 complete")
+
+      assert has_element?(
+               finance,
+               "#setup-checklist a[href='/ledger/accounts']",
+               "Connect a credit card"
+             )
+
+      assert has_element?(finance, "#setup-checklist", "Import or create customers")
+
+      banking = scoped_dashboard(ctx, ["banking:read"])
+      assert has_element?(banking, "#setup-checklist", "1 of 2 complete")
+      assert has_element?(banking, "#setup-checklist a[href='/banking']", "Connect a credit card")
+      refute has_element?(banking, "#setup-checklist", "Import or create customers")
+
+      refute has_element?(scoped_dashboard(ctx, []), "#setup-checklist")
+
+      actor =
+        Backfill.Actor.for_api_client(%{id: Ash.UUID.generate()},
+          scopes: ["banking:read", "finance:read"]
+        )
+
+      assert %{items: [], total_count: 0} =
+               SetupChecklist.compute(ctx.tenant, actor)
+    end
+
+    test "a caller with neither permission sees only the inbox contribution", ctx do
+      for scopes <- [[], ["ledger:read"]] do
+        view = scoped_dashboard(ctx, scopes)
+
+        assert_review_count(view, 1, 0)
+        assert has_element?(view, "#dashboard-to-approve", "All transactions reviewed")
+        refute has_element?(view, "#dashboard-to-approve li")
+        assert has_element?(view, "#dashboard-bank-accounts", "0 accounts")
+        refute has_element?(view, "#dashboard-bank-accounts li")
+      end
+    end
+  end
+
   describe "widget configurability" do
     test "hidden widgets do not render", %{conn: conn, tenant: tenant} do
       {:ok, _tenant} =
@@ -378,6 +537,60 @@ defmodule BackfillWeb.DashboardLiveTest do
 
       assert render_async(view, 1_000) =~ "No payments yet."
     end
+  end
+
+  defp scoped_dashboard(%{conn: conn, tenant: tenant}, scopes) do
+    actor = Backfill.Actor.for_api_client(tenant, scopes: scopes)
+    {:ok, view, _html} = live_isolated(conn, ScopedDashboard, session: %{"actor" => actor})
+    render_async(view, 1_000)
+    view
+  end
+
+  defp assert_review_count(view, total, transactions) do
+    assert has_element?(
+             view,
+             "a[href='/inbox']",
+             ~r/Needs review\s*#{total}\s*#{transactions} transactions · 1 inbox/
+           )
+  end
+
+  defp create_banking_accounts(tenant, currency) do
+    Backfill.TenantsFixtures.create_default_chart(tenant.id)
+    _api_connection_id = ConnectionDefaults.ensure_api_connection_id!(tenant)
+
+    [bank_gl_account] =
+      Account
+      |> Ash.Query.for_read(:by_slot, %{slot: "bank"})
+      |> Ash.read!(tenant: tenant.id)
+
+    [expense_gl_account] =
+      Account
+      |> Ash.Query.for_read(:by_slot, %{slot: "expense"})
+      |> Ash.read!(tenant: tenant.id)
+
+    bank_account =
+      Ash.create!(
+        BankAccount,
+        %{
+          tenant_id: tenant.id,
+          source_system: "test",
+          source_id: "acc_#{System.unique_integer([:positive])}",
+          institution_name: "Test Bank",
+          name: "Test Checking",
+          account_type: "checking",
+          currency: currency,
+          mask: "6789",
+          current_balance: Decimal.new("654.32"),
+          gl_account_id: bank_gl_account.id
+        },
+        tenant: tenant.id
+      )
+
+    %{
+      bank_account: bank_account,
+      bank_gl_account: bank_gl_account,
+      expense_gl_account: expense_gl_account
+    }
   end
 
   defp create_pending_transaction!(tenant, bank_account, description, opts \\ []) do

@@ -2,14 +2,12 @@
 
 defmodule Backfill.Dashboard.SetupChecklist do
   @moduledoc """
-  Computes setup checklist state by querying real data.
-
-  Uses raw Ecto queries (same pattern as DashboardData) to avoid
-  Ash authorization concerns on resources with authorizers.
+  Computes dashboard setup indicators from the sources the caller may read.
   """
 
   import Ecto.Query
 
+  alias Backfill.Permissions
   alias Backfill.Repo
   alias Backfill.Resources.Tenant
 
@@ -30,67 +28,88 @@ defmodule Backfill.Dashboard.SetupChecklist do
 
   @required_slots ~w(ar ap revenue cash bank expense)
 
-  @doc """
-  Computes all checklist items for the given tenant.
-  Returns a `%Result{}` with items and counts.
-  """
-  def compute(%Tenant{} = tenant) do
-    counts = fetch_all_counts(tenant.id)
+  @doc "Returns the setup steps visible to the caller in the selected tenant."
+  def compute(%Tenant{} = tenant, actor) do
+    finance? = Permissions.permitted_in_tenant?(actor, tenant.id, "finance:read")
+    banking? = Permissions.permitted_in_tenant?(actor, tenant.id, "banking:read")
+    feeds = if banking?, do: bank_counts(tenant.id), else: %{bank: 0, cc: 0}
 
-    items = [
-      check_company_profile(tenant),
-      check_chart_of_accounts(counts),
-      check_account_slots(counts),
-      check_bank_account(counts),
-      check_credit_card(counts),
-      check_customers(counts),
-      check_items(counts),
-      check_first_invoice(counts)
-    ]
+    items =
+      cond do
+        finance? ->
+          gl = gl_counts(tenant.id)
+          documents = document_counts(tenant.id)
+          bank_link = if banking?, do: "/banking", else: "/ledger/accounts"
 
-    completed_count = Enum.count(items, & &1.completed)
+          [
+            check_company_profile(tenant),
+            check_chart_of_accounts(gl),
+            check_account_slots(gl),
+            check_bank_account(feeds.bank > 0 or gl.gl_bank > 0, bank_link),
+            check_credit_card(feeds.cc > 0 or gl.gl_cc > 0, bank_link),
+            check_customers(documents),
+            check_items(documents),
+            check_first_invoice(documents)
+          ]
+
+        banking? ->
+          [
+            check_bank_account(feeds.bank > 0, "/banking"),
+            check_credit_card(feeds.cc > 0, "/banking")
+          ]
+
+        true ->
+          []
+      end
 
     %Result{
       items: items,
-      completed_count: completed_count,
-      total_count: length(items)
+      total_count: length(items),
+      completed_count: Enum.count(items, & &1.completed)
     }
   end
 
-  # Fetch all counts needed by checklist in 2 queries instead of 9
-  defp fetch_all_counts(tenant_id) do
-    # Query 1: Account + BankAccount counts
-    account_counts =
-      from(a in Account,
-        where: a.tenant_id == ^tenant_id,
-        select: %{
-          active_accounts: count(fragment("CASE WHEN ? THEN 1 END", a.active)),
-          filled_slots:
-            fragment(
-              "COUNT(DISTINCT CASE WHEN ? AND ? = ANY(?) THEN ? END)",
-              a.active,
-              a.slot,
-              ^@required_slots,
-              a.slot
-            ),
-          gl_bank: count(fragment("CASE WHEN ? AND ? = 'bank' THEN 1 END", a.active, a.sub_type)),
-          gl_cc:
-            count(fragment("CASE WHEN ? AND ? = 'credit_card' THEN 1 END", a.active, a.sub_type))
-        }
-      )
-      |> Repo.one()
+  defp gl_counts(tenant_id) do
+    from(a in Account,
+      where: a.tenant_id == ^tenant_id,
+      select: %{
+        active_accounts: count(fragment("CASE WHEN ? THEN 1 END", a.active)),
+        filled_slots:
+          fragment(
+            "COUNT(DISTINCT CASE WHEN ? AND ? = ANY(?) THEN ? END)",
+            a.active,
+            a.slot,
+            ^@required_slots,
+            a.slot
+          ),
+        gl_bank:
+          filter(
+            count(a.id),
+            a.active and (a.sub_type == "bank" or (is_nil(a.sub_type) and a.slot == "bank"))
+          ),
+        gl_cc:
+          filter(
+            count(a.id),
+            a.active and
+              (a.sub_type == "credit_card" or (is_nil(a.sub_type) and a.slot == "credit_card"))
+          )
+      }
+    )
+    |> Repo.one()
+  end
 
-    bank_counts =
-      from(ba in BankAccount,
-        where: ba.tenant_id == ^tenant_id and ba.status == :active,
-        select: %{
-          bank: count(fragment("CASE WHEN ? != 'credit_card' THEN 1 END", ba.account_type)),
-          cc: count(fragment("CASE WHEN ? = 'credit_card' THEN 1 END", ba.account_type))
-        }
-      )
-      |> Repo.one()
+  defp bank_counts(tenant_id) do
+    from(ba in BankAccount,
+      where: ba.tenant_id == ^tenant_id and ba.status == :active,
+      select: %{
+        bank: count(fragment("CASE WHEN ? != 'credit_card' THEN 1 END", ba.account_type)),
+        cc: count(fragment("CASE WHEN ? = 'credit_card' THEN 1 END", ba.account_type))
+      }
+    )
+    |> Repo.one()
+  end
 
-    # Query 2: Customer + Item + Invoice counts (single raw SQL query)
+  defp document_counts(tenant_id) do
     %{rows: [[customer_count, item_count, invoice_count]]} =
       Repo.query!(
         """
@@ -103,12 +122,6 @@ defmodule Backfill.Dashboard.SetupChecklist do
       )
 
     %{
-      active_accounts: account_counts.active_accounts,
-      filled_slots: account_counts.filled_slots,
-      gl_bank: account_counts.gl_bank,
-      gl_cc: account_counts.gl_cc,
-      bank_accounts: bank_counts.bank,
-      cc_accounts: bank_counts.cc,
       customers: customer_count,
       items: item_count,
       invoices: invoice_count
@@ -148,23 +161,23 @@ defmodule Backfill.Dashboard.SetupChecklist do
     }
   end
 
-  defp check_bank_account(counts) do
+  defp check_bank_account(completed, link) do
     %ChecklistItem{
       key: :bank_account,
       title: "Connect a bank account",
       description: "Link your checking or savings account",
-      link: "/banking",
-      completed: counts.bank_accounts > 0 or counts.gl_bank > 0
+      link: link,
+      completed: completed
     }
   end
 
-  defp check_credit_card(counts) do
+  defp check_credit_card(completed, link) do
     %ChecklistItem{
       key: :credit_card,
       title: "Connect a credit card",
       description: "Link your business credit card for expense tracking",
-      link: "/banking",
-      completed: counts.cc_accounts > 0 or counts.gl_cc > 0
+      link: link,
+      completed: completed
     }
   end
 

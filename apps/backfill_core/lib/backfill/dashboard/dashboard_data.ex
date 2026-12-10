@@ -19,9 +19,14 @@ defmodule Backfill.Dashboard.DashboardData do
 
   import Ecto.Query
 
+  require Ash.Query
+
+  alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Ledger.Reports.{ApAging, ArAging, BalanceSheet, IncomeStatement}
+  alias Backfill.Ledger.UnresolvedCurrencyError
+  alias Backfill.Permissions
   alias Backfill.Repo
 
   alias Backfill.Resources.Finance.{
@@ -232,25 +237,28 @@ defmodule Backfill.Dashboard.DashboardData do
   # ============================================================================
 
   @doc """
-  Returns all active bank accounts with their current balances.
-  Includes both:
-  - BankAccount records (connected bank feeds)
-  - GL accounts with bank/credit_card sub_types not linked to a BankAccount
-
-  Balance is calculated from the ledger when a GL account is linked.
+  Returns active feed accounts and bank/credit-card GL accounts visible to the caller.
+  A ledger balance, when readable and available, takes precedence over the feed balance.
   """
-  def bank_accounts_with_balances(tenant_id) do
-    today = Date.utc_today()
-    CurrencyResolution.ensure_resolved!(tenant_id, nil, today)
+  def bank_accounts_with_balances(tenant_id, actor) do
+    feeds =
+      if Permissions.permitted_in_tenant?(actor, tenant_id, "banking:read"),
+        do: active_bank_accounts(tenant_id),
+        else: []
 
-    functional_currency =
-      Platform.get_tenant!(tenant_id, tenant: tenant_id, authorize?: false).functional_currency
+    accounts =
+      if Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read"),
+        do: add_gl_balances(tenant_id, feeds, actor),
+        else: feeds
 
-    # Get all active BankAccount records with their GL account IDs
-    bank_accounts =
+    accounts
+    |> Enum.map(&Map.delete(&1, :gl_account_id))
+    |> Enum.sort_by(fn account -> {account.institution_name || "", account.name || ""} end)
+  end
+
+  defp active_bank_accounts(tenant_id) do
+    Repo.all(
       from(ba in BankAccount,
-        left_join: gl in Account,
-        on: gl.id == ba.gl_account_id,
         where: ba.tenant_id == ^tenant_id and ba.status == :active,
         select: %{
           id: ba.id,
@@ -262,94 +270,72 @@ defmodule Backfill.Dashboard.DashboardData do
           current_balance: ba.current_balance,
           currency: ba.currency,
           last_import_at: ba.last_import_at,
-          gl_account_type: gl.type,
           source: "bank_account"
-        },
-        order_by: [asc: ba.institution_name, asc: ba.name]
+        }
       )
-      |> Repo.all()
-
-    # Get GL account IDs that are linked to BankAccounts
-    linked_gl_ids =
-      bank_accounts
-      |> Enum.map(& &1.gl_account_id)
-      |> Enum.reject(&is_nil/1)
-      |> MapSet.new()
-
-    # Get GL accounts with bank/credit_card sub_types NOT linked to a BankAccount
-    unlinked_gl_accounts =
-      from(a in Account,
-        where: a.tenant_id == ^tenant_id,
-        where: a.active == true,
-        where: a.sub_type in ["bank", "credit_card"],
-        select: %{
-          id: a.id,
-          gl_account_id: a.id,
-          institution_name: fragment("'Manual'"),
-          name: a.name,
-          mask: nil,
-          account_type:
-            fragment(
-              "CASE WHEN ? = 'credit_card' THEN 'credit_card' ELSE 'checking' END",
-              a.sub_type
-            ),
-          current_balance: nil,
-          currency: ^functional_currency,
-          last_import_at: nil,
-          gl_account_type: a.type,
-          source: fragment("'gl_account'")
-        },
-        order_by: [asc: a.name]
-      )
-      |> Repo.all()
-      |> Enum.reject(fn a -> MapSet.member?(linked_gl_ids, a.id) end)
-
-    # Combine and calculate ledger balances
-    all_accounts = bank_accounts ++ unlinked_gl_accounts
-
-    # Batch-calculate GL balances for all accounts with GL links (single query)
-    gl_accounts_info =
-      all_accounts
-      |> Enum.filter(& &1.gl_account_id)
-      |> Enum.map(&{&1.gl_account_id, &1.gl_account_type})
-      |> Enum.uniq_by(&elem(&1, 0))
-
-    balances_map = batch_gl_balances(tenant_id, gl_accounts_info, today)
-
-    all_accounts
-    |> Enum.map(fn account ->
-      ledger_balance =
-        if account.gl_account_id do
-          Map.get(balances_map, account.gl_account_id)
-        else
-          nil
-        end
-
-      # Use ledger balance if available, otherwise fall back to current_balance
-      balance = ledger_balance || account.current_balance
-      balance_currency = if ledger_balance, do: functional_currency, else: account.currency
-
-      %{
-        id: account.id,
-        institution_name: account.institution_name,
-        name: account.name,
-        mask: account.mask,
-        account_type: account.account_type,
-        current_balance: balance,
-        currency: balance_currency,
-        last_import_at: account.last_import_at,
-        source: account.source
-      }
-    end)
-    |> Enum.sort_by(fn a -> {a.institution_name || "", a.name || ""} end)
+    )
   end
 
-  # Batch-calculate GL balances for multiple accounts in a single query
+  defp add_gl_balances(tenant_id, feeds, actor) do
+    today = Date.utc_today()
+    CurrencyResolution.ensure_resolved!(tenant_id, nil, today)
+
+    functional_currency =
+      Platform.get_tenant!(tenant_id, tenant: tenant_id, actor: actor).functional_currency
+
+    linked_ids = feeds |> Enum.map(& &1.gl_account_id) |> Enum.reject(&is_nil/1)
+
+    query =
+      Account
+      |> Ash.Query.filter(
+        id in ^linked_ids or
+          (active and (slot in ["bank", "credit_card"] or sub_type in ["bank", "credit_card"]))
+      )
+      |> Ash.Query.select([:id, :name, :type, :slot, :sub_type])
+
+    gl_accounts = Ledger.list_canonical_accounts!(tenant: tenant_id, actor: actor, query: query)
+
+    balances = batch_gl_balances(tenant_id, gl_accounts, today)
+
+    enriched_feeds =
+      Enum.map(feeds, fn feed ->
+        case Map.fetch(balances, feed.gl_account_id) do
+          {:ok, balance} -> %{feed | current_balance: balance, currency: functional_currency}
+          :error -> feed
+        end
+      end)
+
+    linked = MapSet.new(linked_ids)
+
+    manual =
+      for account <- gl_accounts, not MapSet.member?(linked, account.id) do
+        %{
+          id: account.id,
+          institution_name: "Manual",
+          name: account.name,
+          mask: nil,
+          account_type:
+            if((account.sub_type || account.slot) == "credit_card",
+              do: "credit_card",
+              else: "checking"
+            ),
+          current_balance: Map.get(balances, account.id),
+          currency: functional_currency,
+          last_import_at: nil,
+          source: "gl_account"
+        }
+      end
+
+    enriched_feeds ++ manual
+  rescue
+    UnresolvedCurrencyError -> feeds
+  end
+
   defp batch_gl_balances(_tenant_id, [], _as_of_date), do: %{}
 
-  defp batch_gl_balances(tenant_id, gl_accounts_info, as_of_date) do
-    gl_account_ids = Enum.map(gl_accounts_info, &elem(&1, 0))
-    type_map = Map.new(gl_accounts_info)
+  defp batch_gl_balances(tenant_id, gl_accounts, as_of_date) do
+    type_map = Map.new(gl_accounts, &{&1.id, &1.type})
+    gl_account_ids = Map.keys(type_map)
 
     query =
       from(l in JournalEntryLine,
@@ -719,40 +705,59 @@ defmodule Backfill.Dashboard.DashboardData do
   # ============================================================================
 
   @doc """
-  Returns the most recent pending bank transactions with their source account
-  name and — when the row already carries a categorization suggestion — the
-  suggested account's name, so the dashboard can offer one-click posting.
+  Returns the caller's most recent pending transactions and suggested GL account names.
+  Includes the feed account name when the caller can read bank accounts.
   """
-  def pending_bank_transactions(tenant_id, limit \\ 5) do
-    rows =
-      from(t in BankTransaction,
+  def pending_bank_transactions(tenant_id, actor, limit \\ 5) do
+    if Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read") do
+      rows =
+        tenant_id
+        |> pending_transactions_query(limit)
+        |> with_bank_account_name(tenant_id, actor)
+        |> Repo.all()
+
+      attach_suggested_account_names(tenant_id, rows)
+    else
+      []
+    end
+  end
+
+  defp pending_transactions_query(tenant_id, limit) do
+    from(t in BankTransaction,
+      where: t.tenant_id == ^tenant_id,
+      where: t.status == ^:pending,
+      select: %{
+        id: t.id,
+        bank_account_id: t.bank_account_id,
+        bank_account_name: nil,
+        description: t.description,
+        merchant_name: t.merchant_name,
+        amount: t.amount,
+        currency: t.currency,
+        posted_at: t.posted_at,
+        transaction_type: t.transaction_type,
+        category: t.category,
+        expense_account_id: t.expense_account_id,
+        revenue_account_id: t.revenue_account_id,
+        transfer_account_id: t.transfer_account_id,
+        vendor_id: t.vendor_id,
+        customer_id: t.customer_id
+      },
+      order_by: [desc: t.posted_at],
+      limit: ^limit
+    )
+  end
+
+  defp with_bank_account_name(query, tenant_id, actor) do
+    if Permissions.permitted_in_tenant?(actor, tenant_id, "banking:read") do
+      from(t in query,
         left_join: ba in BankAccount,
         on: ba.id == t.bank_account_id and ba.tenant_id == t.tenant_id,
-        where: t.tenant_id == ^tenant_id,
-        where: t.status == ^:pending,
-        select: %{
-          id: t.id,
-          bank_account_id: t.bank_account_id,
-          bank_account_name: ba.name,
-          description: t.description,
-          merchant_name: t.merchant_name,
-          amount: t.amount,
-          currency: t.currency,
-          posted_at: t.posted_at,
-          transaction_type: t.transaction_type,
-          category: t.category,
-          expense_account_id: t.expense_account_id,
-          revenue_account_id: t.revenue_account_id,
-          transfer_account_id: t.transfer_account_id,
-          vendor_id: t.vendor_id,
-          customer_id: t.customer_id
-        },
-        order_by: [desc: t.posted_at],
-        limit: ^limit
+        select_merge: %{bank_account_name: ba.name}
       )
-      |> Repo.all()
-
-    attach_suggested_account_names(tenant_id, rows)
+    else
+      query
+    end
   end
 
   defp attach_suggested_account_names(tenant_id, rows) do

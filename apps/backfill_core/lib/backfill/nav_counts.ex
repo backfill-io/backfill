@@ -10,6 +10,7 @@ defmodule Backfill.NavCounts do
 
   import Ash.Query
 
+  alias Backfill.Permissions
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.BankTransaction
@@ -127,10 +128,14 @@ defmodule Backfill.NavCounts do
   @doc """
   Count of pending bank transactions.
   """
-  def pending_bank_transactions(tenant_id) do
-    BankTransaction
-    |> filter(status == :pending)
-    |> Ash.count!(tenant: tenant_id)
+  def pending_bank_transactions(tenant_id, actor) do
+    if Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read") do
+      BankTransaction
+      |> Ash.Query.for_read(:pending)
+      |> Ash.count!(tenant: tenant_id, actor: actor)
+    else
+      0
+    end
   end
 
   @doc """

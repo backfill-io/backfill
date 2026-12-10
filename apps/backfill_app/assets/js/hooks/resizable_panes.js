@@ -1,12 +1,7 @@
 // Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-// Draggable divider between the form and preview panes of the fullscreen
-// editor. On desktop (>= lg), the form pane gets a fixed width driven by an
-// inline style the hook controls; the preview pane flexes to fill the rest.
-// On mobile the panes stack vertically and the handle/width are ignored.
-//
-// The chosen width is persisted to localStorage so it survives reloads.
-const STORAGE_KEY = "fullscreen-editor-form-pane-pct"
+// The first pane gets a percentage width on desktop. Mobile layouts are
+// controlled by the view, and each split can keep its own saved width.
 const DEFAULT_PCT = 45
 const MIN_PCT = 25
 const MAX_PCT = 75
@@ -14,11 +9,12 @@ const DESKTOP_MQ = "(min-width: 1024px)"
 
 const ResizablePanes = {
   mounted() {
-    this.formPane = this.el.querySelector('[data-pane="form"]')
+    this.firstPane = this.el.querySelector("[data-pane]")
     this.handle = this.el.querySelector('[data-resize-handle]')
-    if (!this.formPane || !this.handle) return
+    if (!this.firstPane || !this.handle) return
 
-    const stored = Number(localStorage.getItem(STORAGE_KEY))
+    this.storageKey = this.el.dataset.resizeStorageKey
+    const stored = Number(localStorage.getItem(this.storageKey))
     this.pct = Number.isFinite(stored) && stored >= MIN_PCT && stored <= MAX_PCT
       ? stored
       : DEFAULT_PCT
@@ -26,67 +22,82 @@ const ResizablePanes = {
     this.mq = window.matchMedia(DESKTOP_MQ)
     this.applyWidth = () => {
       if (this.mq.matches) {
-        this.formPane.style.width = `${this.pct}%`
-        this.formPane.style.flex = "none"
+        this.firstPane.style.width = `${this.pct}%`
+        this.firstPane.style.flex = "none"
+        this.handle.setAttribute("aria-valuemin", MIN_PCT)
+        this.handle.setAttribute("aria-valuemax", MAX_PCT)
+        this.handle.setAttribute("aria-valuenow", Math.round(this.pct))
       } else {
-        this.formPane.style.width = ""
-        this.formPane.style.flex = ""
+        this.firstPane.style.width = ""
+        this.firstPane.style.flex = ""
       }
     }
+    this.setWidth = pct => {
+      this.pct = Math.max(MIN_PCT, Math.min(MAX_PCT, pct))
+      this.applyWidth()
+    }
+    const saveWidth = () => localStorage.setItem(this.storageKey, String(Math.round(this.pct * 10) / 10))
     this.applyWidth()
     this.onMqChange = () => this.applyWidth()
     this.mq.addEventListener("change", this.onMqChange)
 
     this.onPointerDown = (e) => {
-      if (!this.mq.matches) return
+      if (!this.mq.matches || this.pointerId != null) return
       if (e.button !== 0 && e.pointerType === "mouse") return
       e.preventDefault()
       this.handle.setPointerCapture(e.pointerId)
       document.body.style.cursor = "col-resize"
       document.body.style.userSelect = "none"
 
-      const onMove = (ev) => {
-        const rect = this.el.getBoundingClientRect()
-        const raw = ((ev.clientX - rect.left) / rect.width) * 100
-        const clamped = Math.max(MIN_PCT, Math.min(MAX_PCT, raw))
-        this.pct = clamped
-        this.applyWidth()
-      }
-      const onUp = (ev) => {
-        try { this.handle.releasePointerCapture(ev.pointerId) } catch (_) {}
-        document.body.style.cursor = ""
-        document.body.style.userSelect = ""
-        localStorage.setItem(STORAGE_KEY, String(Math.round(this.pct * 10) / 10))
-        this.handle.removeEventListener("pointermove", onMove)
-        this.handle.removeEventListener("pointerup", onUp)
-        this.handle.removeEventListener("pointercancel", onUp)
-      }
-      this.handle.addEventListener("pointermove", onMove)
-      this.handle.addEventListener("pointerup", onUp)
-      this.handle.addEventListener("pointercancel", onUp)
+      this.pointerId = e.pointerId
+    }
+    this.onPointerMove = e => {
+      if (this.pointerId == null || this.pointerId !== e.pointerId) return
+      const rect = this.el.getBoundingClientRect()
+      this.setWidth((e.clientX - rect.left) / rect.width * 100)
+    }
+    this.endDrag = () => {
+      if (this.pointerId == null) return
+      if (this.handle.hasPointerCapture(this.pointerId)) this.handle.releasePointerCapture(this.pointerId)
+      this.pointerId = null
+      document.body.style.cursor = ""
+      document.body.style.userSelect = ""
+      saveWidth()
     }
 
     this.onDoubleClick = () => {
       if (!this.mq.matches) return
-      this.pct = DEFAULT_PCT
-      this.applyWidth()
-      localStorage.setItem(STORAGE_KEY, String(DEFAULT_PCT))
+      this.setWidth(DEFAULT_PCT)
+      saveWidth()
+    }
+    this.onKeyDown = e => {
+      if (!this.mq.matches || !["ArrowLeft", "ArrowRight"].includes(e.key)) return
+      e.preventDefault()
+      this.setWidth(this.pct + (e.key === "ArrowLeft" ? -2 : 2))
+      saveWidth()
     }
 
     this.handle.addEventListener("pointerdown", this.onPointerDown)
+    this.handle.addEventListener("pointermove", this.onPointerMove)
+    this.handle.addEventListener("lostpointercapture", this.endDrag)
     this.handle.addEventListener("dblclick", this.onDoubleClick)
+    this.handle.addEventListener("keydown", this.onKeyDown)
   },
   updated() {
     // LiveView DOM morphing strips inline styles set by JS. Re-apply after
-    // each server patch so the chosen pane width survives form validation
-    // round-trips.
-    this.formPane = this.el.querySelector('[data-pane="form"]')
-    if (this.formPane && this.mq) this.applyWidth()
+    // each server patch so the chosen pane width survives data changes.
+    this.firstPane = this.el.querySelector("[data-pane]")
+    if (this.firstPane && this.mq) this.applyWidth()
   },
   destroyed() {
-    if (this.mq && this.onMqChange) this.mq.removeEventListener("change", this.onMqChange)
-    if (this.handle && this.onPointerDown) this.handle.removeEventListener("pointerdown", this.onPointerDown)
-    if (this.handle && this.onDoubleClick) this.handle.removeEventListener("dblclick", this.onDoubleClick)
+    if (!this.mq) return
+    this.endDrag()
+    this.mq.removeEventListener("change", this.onMqChange)
+    this.handle.removeEventListener("pointerdown", this.onPointerDown)
+    this.handle.removeEventListener("pointermove", this.onPointerMove)
+    this.handle.removeEventListener("lostpointercapture", this.endDrag)
+    this.handle.removeEventListener("dblclick", this.onDoubleClick)
+    this.handle.removeEventListener("keydown", this.onKeyDown)
   }
 }
 

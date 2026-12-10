@@ -10,9 +10,13 @@ defmodule BackfillWeb.Api.RecurringTemplates.Controller do
 
   plug(BackfillWeb.Plugs.Idempotency)
 
+  alias Ash.Query
   alias Backfill.Domains.Finance
+  alias Backfill.Resources.Finance.RecurringTemplate
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.RecurringTemplates.Params, as: RecurringTemplateParams
+
+  require Query
 
   action_fallback(BackfillWeb.Api.FallbackController)
 
@@ -22,18 +26,18 @@ defmodule BackfillWeb.Api.RecurringTemplates.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
     pagination_params = %{limit: limit, offset: offset} = H.pagination_params(params)
+    opts = [tenant: tenant_id, actor: actor, authorize?: true]
 
-    with {:ok, templates} <- Finance.list_recurring_templates(tenant: tenant_id, actor: actor) do
-      records =
-        templates
-        |> Enum.filter(&matches_filters?(&1, params))
-        |> Enum.sort_by(&next_run_sort_key/1)
+    query =
+      RecurringTemplate
+      |> filter_entity_type(params["entity_type"])
+      |> filter_active(params["active"])
+      |> Query.sort(next_run_at: :asc_nils_last, id: :asc)
 
-      page_records =
-        records
-        |> Enum.drop(offset)
-        |> Enum.take(limit)
-
+    with {:ok, total} <- Ash.count(query, opts),
+         page_query = query |> Query.limit(limit) |> Query.offset(min(offset, total)),
+         {:ok, page_records} <-
+           Finance.list_recurring_templates(Keyword.put(opts, :query, page_query)) do
       conn
       |> put_status(:ok)
       |> json(
@@ -41,7 +45,7 @@ defmodule BackfillWeb.Api.RecurringTemplates.Controller do
           page_records,
           @object_name,
           &RecurringTemplateParams.serialize/1,
-          H.pagination(pagination_params, length(records), length(page_records))
+          H.pagination(pagination_params, total, length(page_records))
         )
       )
     end
@@ -72,22 +76,18 @@ defmodule BackfillWeb.Api.RecurringTemplates.Controller do
     end
   end
 
-  defp matches_filters?(template, params) do
-    matches_entity_type?(template, params["entity_type"]) and
-      matches_active?(template, params["active"])
-  end
+  defp filter_entity_type(query, nil), do: query
 
-  defp matches_entity_type?(_template, nil), do: true
+  defp filter_entity_type(query, type) when type in ["invoice", "vendor_bill"],
+    do: Query.filter(query, entity_type == ^type)
 
-  defp matches_entity_type?(template, entity_type),
-    do: Atom.to_string(template.entity_type) == entity_type
+  defp filter_entity_type(query, _type), do: Query.filter(query, false)
 
-  defp matches_active?(_template, nil), do: true
-  defp matches_active?(template, "true"), do: template.active
-  defp matches_active?(template, "false"), do: not template.active
-  defp matches_active?(template, active) when is_boolean(active), do: template.active == active
-  defp matches_active?(_template, _active), do: true
+  defp filter_active(query, value) when value in [true, "true"],
+    do: Query.filter(query, active == true)
 
-  defp next_run_sort_key(%{next_run_at: nil}), do: {1, ~U[9999-12-31 00:00:00Z]}
-  defp next_run_sort_key(%{next_run_at: next_run_at}), do: {0, next_run_at}
+  defp filter_active(query, value) when value in [false, "false"],
+    do: Query.filter(query, active == false)
+
+  defp filter_active(query, _value), do: query
 end

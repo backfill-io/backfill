@@ -1103,6 +1103,30 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert Banking.get_bank_transaction!(transaction.id, tenant: tenant.id).status == :pending
     end
 
+    test "party creation can restore its transaction after click-away only in the same account",
+         context do
+      %{conn: conn, bank_account: account, transaction: transaction, tenant: tenant} = context
+      {:ok, bank_account: other_account} = create_bank_account(context)
+      vendor = create_vendor!(tenant, "created-vendor", "Created Vendor")
+      detail_path = ~p"/banking/#{account.id}/transactions/#{transaction.id}"
+      {:ok, view, _html} = live(conn, detail_path)
+
+      for {destination, expected_vendor_id, expected_detail_id} <- [
+            {other_account, nil, ""},
+            {account, vendor.id, transaction.id}
+          ] do
+        render_patch(view, detail_path)
+        send(view.pid, {"open_party_creator", %{party_type: :vendor}})
+        render_patch(view, ~p"/banking/#{destination.id}")
+        send(view.pid, {:party_created, %{party: vendor, party_type: :vendor}})
+        render(view)
+
+        assert has_element?(view, "#assistant-page-context[data-id='#{expected_detail_id}']")
+        stored = Banking.get_bank_transaction!(transaction.id, tenant: tenant.id)
+        assert stored.vendor_id == expected_vendor_id
+      end
+    end
+
     test "excludes transaction", %{
       conn: conn,
       bank_account: bank_account,
@@ -1224,6 +1248,112 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ "Bank"
     end
   end
+
+  describe "bulk actions spanning two bank accounts" do
+    setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
+
+    setup context do
+      {:ok, bank_account: other_account} = create_bank_account(context)
+
+      {:ok, transaction: other_transaction} =
+        create_bank_transaction(%{context | bank_account: other_account})
+
+      {:ok, view, _html} = live_account(context.conn, context.bank_account)
+      %{view: view, other_account: other_account, other_transaction: other_transaction}
+    end
+
+    test "categorization, exclusion and restore apply only the eligible items", context do
+      %{view: view, transaction: own, other_transaction: other, tenant: tenant} = context
+      ids = [own.id, other.id, "invalid-id"]
+
+      select_transactions(view, ids)
+      render_hook(view, "bulk_categorize", %{})
+
+      render_hook(view, "update_categorize_form", %{
+        "transaction_type" => "expense",
+        "expense_account_id" => context.expense_gl_account.id,
+        "category" => "Register category"
+      })
+
+      render_hook(view, "save_bulk_categorization", %{})
+
+      assert :sys.get_state(view.pid).socket.assigns.flash["warning"] ==
+               "Categorized 1 transactions, 2 failed"
+
+      assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).category ==
+               "Register category"
+
+      assert Banking.get_bank_transaction!(other.id, tenant: tenant.id).category == other.category
+
+      select_transactions(view, ids)
+      assert render_hook(view, "bulk_exclude", %{}) =~ "Excluded 1 transactions"
+      assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).status == :excluded
+      assert Banking.get_bank_transaction!(other.id, tenant: tenant.id).status == :pending
+
+      Banking.exclude_bank_transaction!(other, %{reason: "other account"}, tenant: tenant.id)
+      select_transactions(view, ids)
+      assert render_hook(view, "bulk_restore", %{}) =~ "Restored 1 transactions"
+      assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).status == :pending
+      assert Banking.get_bank_transaction!(other.id, tenant: tenant.id).status == :excluded
+    end
+
+    test "post reads the selected IDs together and rejects the whole mixed selection", context do
+      %{view: view, transaction: first, other_transaction: other, tenant: tenant} = context
+      {:ok, transaction: second} = create_bank_transaction(context)
+      ids = [first.id, second.id, other.id]
+      select_transactions(view, ids)
+
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backfill, :repo, :query],
+          &__MODULE__.track_transaction_read/4,
+          {view.pid, self()}
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert render_hook(view, "bulk_post", %{}) =~ "Transaction #{other.id} is not eligible"
+      assert_received {:transaction_read, params}
+      assert Enum.any?(params, &(is_list(&1) and Enum.sort(&1) == Enum.sort(ids)))
+      refute_received {:transaction_read, _}
+
+      for id <- ids do
+        assert Banking.get_bank_transaction!(id, tenant: tenant.id).status == :pending
+      end
+    end
+
+    test "unpost rejects the whole mixed selection even when both rows are posted", context do
+      %{view: view, transaction: own, other_transaction: other, tenant: tenant} = context
+      assert render_hook(view, "quick_post", %{"id" => own.id}) =~ "Transaction posted"
+
+      {:ok, other_view, _html} = live_account(context.conn, context.other_account)
+      assert render_hook(other_view, "quick_post", %{"id" => other.id}) =~ "Transaction posted"
+
+      select_transactions(view, [own.id, other.id])
+      assert render_hook(view, "bulk_unpost", %{}) =~ "Transaction #{other.id} is not eligible"
+      assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).status == :posted
+      assert Banking.get_bank_transaction!(other.id, tenant: tenant.id).status == :posted
+    end
+  end
+
+  defp select_transactions(view, ids) do
+    for id <- ids, do: render_hook(view, "toggle_select", %{"id" => id})
+  end
+
+  def track_transaction_read(
+        _,
+        _,
+        %{source: "finance_bank_transactions", cast_params: params},
+        {view, test}
+      )
+      when self() == view do
+    send(test, {:transaction_read, params})
+  end
+
+  def track_transaction_read(_, _, _, _), do: :ok
 
   describe "categorization panel" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]

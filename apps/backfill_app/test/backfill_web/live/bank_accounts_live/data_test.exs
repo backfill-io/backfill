@@ -9,7 +9,7 @@ defmodule BackfillWeb.BankAccountsLive.DataTest do
 
   alias BackfillWeb.BankAccountsLive.Data
 
-  describe "load_filtered_transactions/1" do
+  describe "register transaction reads" do
     setup do
       tenant = TenantsFixtures.tenant_fixture()
 
@@ -44,6 +44,36 @@ defmodule BackfillWeb.BankAccountsLive.DataTest do
         )
 
       %{socket: socket, tenant: tenant, account: account}
+    end
+
+    test "action lookups require a selected account and the caller's read permission", %{
+      socket: socket,
+      tenant: tenant,
+      account: account
+    } do
+      %{id: id} =
+        Banking.create_bank_transaction!(
+          %{
+            tenant_id: tenant.id,
+            bank_account_id: account.id,
+            source_system: "test",
+            source_id: "register-action",
+            amount: "5",
+            currency: "USD",
+            posted_at: ~U[2026-03-02 00:00:00Z]
+          },
+          tenant: tenant.id
+        )
+
+      assert {:ok, %{id: ^id}} = Data.get_account_transaction(socket, id)
+
+      denied = Phoenix.Component.assign(socket, :actor, Actor.for_api_client(tenant, scopes: []))
+
+      assert [{^id, {:error, %Ash.Error.Forbidden{}}}] =
+               Data.account_transaction_results(denied, [id])
+
+      index = Phoenix.Component.assign(socket, :selected_account, nil)
+      assert {:error, :not_found} = Data.get_account_transaction(index, id)
     end
 
     test "sorts by the displayed Unicode name, using description then merchant", %{

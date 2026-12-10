@@ -46,7 +46,6 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> assign(:selected_entry, nil)
       |> assign(:show_set_balance_modal, false)
       |> assign(:set_balance_form, Data.default_set_balance_form())
-      |> assign(:set_balance_saving, false)
       |> assign(:set_balance_current, Decimal.new(0))
       |> Data.assign_reconciliation(nil)
       |> assign(:previously_reconciled_ids, MapSet.new())

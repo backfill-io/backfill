@@ -288,9 +288,6 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
-  def parse_date_result(nil), do: {:error, :invalid}
-  def parse_date_result(""), do: {:error, :invalid}
-
   def parse_date_result(str) when is_binary(str) do
     case Date.from_iso8601(str) do
       {:ok, date} -> {:ok, date}
@@ -298,15 +295,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
-  def parse_decimal(nil), do: {:error, :invalid}
-  def parse_decimal(""), do: {:error, :invalid}
-
-  def parse_decimal(str) when is_binary(str) do
-    case Decimal.parse(str) do
-      {decimal, _} -> {:ok, decimal}
-      :error -> {:error, :invalid}
-    end
-  end
+  def parse_date_result(_), do: {:error, :invalid}
 
   def show_running_balance?(type) when type in ["asset", "liability", "equity"], do: true
   def show_running_balance?(_), do: false
@@ -477,52 +466,38 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   end
 
   def handle_save_set_balance(params, socket) do
-    socket = assign(socket, :set_balance_saving, true)
-    account = socket.assigns.account
-    tenant = socket.assigns.tenant
+    opts =
+      [actor: socket.assigns.actor]
+      |> maybe_put_period_unlock_context(
+        params["period_unlock_password"],
+        "Account register balance adjustment override",
+        %{"source" => "account_register_set_balance"}
+      )
 
-    with {:ok, new_balance} <- parse_decimal(params["balance"]),
-         {:ok, as_of_date} <- parse_date_result(params["as_of_date"]),
-         current_balance = balance_as_of_date(socket, Date.to_iso8601(as_of_date)),
-         adjustment = Decimal.sub(new_balance, current_balance),
-         false <- Decimal.eq?(adjustment, Decimal.new(0)) do
-      opts =
-        [actor: socket.assigns[:actor]]
-        |> maybe_put_period_unlock_context(
-          params["period_unlock_password"],
-          "Account register balance adjustment override",
-          %{"source" => "account_register_set_balance"}
-        )
-
-      case create_balance_adjustment(tenant, account, adjustment, as_of_date, opts) do
-        {:ok, _entry} ->
-          {:noreply,
-           socket
-           |> assign(:set_balance_saving, false)
-           |> assign(:show_set_balance_modal, false)
-           |> put_flash(:success, "Balance adjusted successfully")
-           |> load_transactions()}
-
-        {:error, reason} ->
-          message = register_error_message(reason, "Could not post the balance adjustment.")
-
-          {:noreply,
-           socket
-           |> assign(:set_balance_saving, false)
-           |> put_flash(:error, message)}
-      end
+    with {:ok, date} <- parse_date_result(params["as_of_date"]),
+         {:ok, %{} = _entry} <-
+           BalanceAdjustment.set_balance(
+             socket.assigns.tenant,
+             socket.assigns.account,
+             params["balance"],
+             date,
+             opts
+           ) do
+      {:noreply,
+       socket
+       |> assign(:show_set_balance_modal, false)
+       |> put_flash(:success, "Balance adjusted successfully")
+       |> load_transactions()}
     else
-      true ->
-        {:noreply,
-         socket
-         |> assign(:set_balance_saving, false)
-         |> put_flash(:info, "No adjustment needed - balance already matches")}
+      {:ok, :unchanged} ->
+        {:noreply, put_flash(socket, :info, "No adjustment needed - balance already matches")}
 
-      {:error, _} ->
-        {:noreply,
-         socket
-         |> assign(:set_balance_saving, false)
-         |> put_flash(:error, "Invalid balance or date")}
+      {:error, :invalid} ->
+        {:noreply, put_flash(socket, :error, "Invalid balance or date")}
+
+      {:error, reason} ->
+        message = register_error_message(reason, "Could not post the balance adjustment.")
+        {:noreply, put_flash(socket, :error, message)}
     end
   end
 
@@ -560,6 +535,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
              :functional_ending_book_balance,
              :functional_difference,
              :adjustment_amount,
+             :target_balance,
              :status,
              :functional_currency,
              :offset_account_id

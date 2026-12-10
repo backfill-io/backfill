@@ -41,35 +41,6 @@ defmodule BackfillWeb.AccountRegisterLive.DataTest do
     end
   end
 
-  describe "parse_decimal/1" do
-    test "returns {:ok, decimal} for valid decimal string" do
-      assert {:ok, decimal} = Data.parse_decimal("123.45")
-      assert Decimal.equal?(decimal, Decimal.new("123.45"))
-    end
-
-    test "returns {:error, :invalid} for invalid string" do
-      assert Data.parse_decimal("abc") == {:error, :invalid}
-    end
-
-    test "returns {:error, :invalid} for nil" do
-      assert Data.parse_decimal(nil) == {:error, :invalid}
-    end
-
-    test "returns {:error, :invalid} for empty string" do
-      assert Data.parse_decimal("") == {:error, :invalid}
-    end
-
-    test "parses integer strings" do
-      assert {:ok, decimal} = Data.parse_decimal("100")
-      assert Decimal.equal?(decimal, Decimal.new("100"))
-    end
-
-    test "parses negative decimal strings" do
-      assert {:ok, decimal} = Data.parse_decimal("-50.99")
-      assert Decimal.equal?(decimal, Decimal.new("-50.99"))
-    end
-  end
-
   describe "show_running_balance?/1" do
     test "returns true for asset type" do
       assert Data.show_running_balance?("asset") == true

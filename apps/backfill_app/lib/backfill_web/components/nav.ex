@@ -41,6 +41,8 @@ defmodule BackfillWeb.Components.Nav do
   )
 
   def nav(assigns) do
+    assigns = assign(assigns, :release_version, to_string(Application.spec(:backfill_app, :vsn)))
+
     ~H"""
     <%!-- Mobile overlay backdrop --%>
     <div
@@ -420,6 +422,17 @@ defmodule BackfillWeb.Components.Nav do
             <p class="text-sm">No company selected</p>
           </div>
         <% end %>
+      </div>
+      <div class="shrink-0 border-t border-neutral/30 px-6 py-2 text-xs text-base-content/70">
+        <a
+          href={"https://github.com/backfill-io/backfill/releases/tag/v#{@release_version}"}
+          aria-label={"Release notes for Backfill v#{@release_version}"}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="no-underline hover:text-base-content"
+        >
+          Backfill v{@release_version}
+        </a>
       </div>
     </nav>
     """

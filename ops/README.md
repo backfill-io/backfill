@@ -68,6 +68,11 @@ Tables are owned by the migration role, with FORCE RLS and grants to the app rol
 `./backfill configure IMAGE` remains available for local qualification and reviewed
 baselines. It does not make an arbitrary image eligible for managed upgrades.
 
+The version at the bottom of the navigation sidebar links to the release notes for that version. Run
+`./backfill version` to print the active release number, including while a
+managed installation is stopped. Before configuration, the command prints the
+version of the downloaded bundle or source checkout.
+
 ## Upgrade and rollback
 
 Managed upgrades check free space in the container engine's data directory.

@@ -16,6 +16,7 @@ defmodule Backfill.Resources.Finance.VendorBill do
 
   alias Ash.Changeset
   alias Backfill.Documents.Versioning
+  alias Backfill.Resources.Finance.DocumentRejection
 
   postgres do
     table("finance_vendor_bills")
@@ -274,6 +275,7 @@ defmodule Backfill.Resources.Finance.VendorBill do
           Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
 
         changeset
+        |> Changeset.filter(approval_status: changeset.data.approval_status)
         |> Changeset.force_change_attribute(:approval_status, :approved)
         |> Changeset.force_change_attribute(:approved_at, accepted_at)
         |> Changeset.force_change_attribute(:approved_by, approved_by)
@@ -292,22 +294,11 @@ defmodule Backfill.Resources.Finance.VendorBill do
     update :reject do
       description("Reject a pending vendor bill")
       require_atomic?(false)
-
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :pending_approval do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only reject pending vendor bills, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :rejected)
-      end)
+      change(get_and_lock_for_update())
+      validate({DocumentRejection, documents: "vendor bills"}, before_action?: true)
+      change(before_action(&DocumentRejection.mark_rejected/2))
     end
 
     update :void do

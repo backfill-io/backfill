@@ -20,6 +20,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
   alias Ash.Changeset
   alias Backfill.Resources.Finance.CustomerResolver
+  alias Backfill.Resources.Finance.DocumentRejection
 
   postgres do
     table("finance_quotes")
@@ -293,6 +294,7 @@ defmodule Backfill.Resources.Finance.Quote do
         approved_by = Changeset.get_argument(changeset, :approved_by)
 
         changeset
+        |> Changeset.filter(approval_status: changeset.data.approval_status)
         |> Changeset.force_change_attribute(:approval_status, :approved)
         |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
         |> Changeset.force_change_attribute(:approved_by, approved_by)
@@ -306,22 +308,11 @@ defmodule Backfill.Resources.Finance.Quote do
     update :reject do
       description("Reject a pending quote")
       require_atomic?(false)
-
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :pending_approval do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only reject pending quotes, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :rejected)
-      end)
+      change(get_and_lock_for_update())
+      validate({DocumentRejection, documents: "quotes"}, before_action?: true)
+      change(before_action(&DocumentRejection.mark_rejected/2))
     end
 
     update :void do

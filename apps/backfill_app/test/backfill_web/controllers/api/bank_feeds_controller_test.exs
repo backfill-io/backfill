@@ -161,23 +161,23 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
       assert Enum.sort(Enum.map(accounts, & &1.source_id)) == ["fca_first", "fca_second"]
     end
 
-    test "only an explicit re-link restores the unlinked register and its history", %{
-      conn: conn,
-      client: client
-    } do
+    test "re-link preserves the register and ignores delayed webhooks for every retired provider ID",
+         %{
+           conn: conn,
+           client: client
+         } do
       tenant = client.tenant
       original = fc_account("fca_original", "cus_owned")
       replacement = fc_account("fca_replacement", "cus_owned")
-      stub_stripe([original, replacement], [fc_customer("cus_owned", tenant.id)])
+      current = fc_account("fca_current", "cus_owned")
+      stub_stripe([original, replacement, current], [fc_customer("cus_owned", tenant.id)])
       opts = [tenant: tenant.id]
 
-      assert %{"accounts" => [%{"id" => id}]} =
-               conn |> link_accounts(client, [original["id"]]) |> json_response(200)
-
-      assert_receive {:stripe_write, "/v1/financial_connections/accounts/fca_original/subscribe"}
+      id = link_and_subscribe!(conn, client, original["id"])
       bank = Banking.get_bank_account!(id, opts)
       gl_id = bank.gl_account_id
       assert is_binary(gl_id)
+      gl_ids = MapSet.new(Ledger.list_canonical_accounts!(opts), & &1.id)
 
       txn =
         Banking.create_bank_transaction!(
@@ -193,28 +193,102 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
           opts
         )
 
-      Banking.unlink_bank_account!(bank, opts)
+      for {previous, next} <- [{original, replacement}, {replacement, current}] do
+        bank = Banking.get_bank_account!(id, opts)
+        assert bank.source_id == previous["id"]
+        Banking.unlink_bank_account!(bank, opts)
+        assert {:ok, %{status: :ignored}} = deliver_created(previous, tenant)
+        assert [%{id: ^id, status: :inactive}] = Banking.list_bank_accounts!(opts)
+        refute_received {:stripe_write, _}
+        assert link_and_subscribe!(conn, client, next["id"]) == id
+      end
 
-      event = %{
-        "type" => "financial_connections.account.created",
-        "data" => %{"object" => original}
-      }
+      refreshed = put_in(current, ["balance", "current"], %{"usd" => 55_555})
 
-      assert {:ok, %{reason: :awaiting_relink}} = EventHandler.handle_event(event, tenant: tenant)
+      assert {:ok, %{bank_account_id: ^id, sync_enqueued: true, job_id: sync_id}} =
+               deliver_created(refreshed, tenant)
+
+      assert_receive {:stripe_write, "/v1/financial_connections/accounts/fca_current/subscribe"}
+
+      # Retired IDs still identify a replay when Stripe sends different details or no balance.
+      for delayed <- [Map.put(original, "last4", "8901"), Map.delete(replacement, "balance")] do
+        assert {:ok, %{status: :ignored}} = deliver_created(delayed, tenant)
+      end
+
       refute_received {:stripe_write, _}
-      assert all_enqueued(worker: Backfill.Workers.FcSyncWorker) == []
-      assert [%{id: ^id, status: :inactive}] = Banking.list_bank_accounts!(opts)
+      assert all_enqueued(worker: Backfill.Workers.FcAccountLinkWorker) == []
+      assert [%{id: ^sync_id}] = all_enqueued(worker: Backfill.Workers.FcSyncWorker)
 
-      assert %{"accounts" => [%{"id" => ^id}]} =
-               conn |> link_accounts(client, [replacement["id"]]) |> json_response(200)
-
-      assert [%{id: ^id, gl_account_id: ^gl_id, status: :active, source_id: "fca_replacement"}] =
+      assert [%{id: ^id, gl_account_id: ^gl_id, status: :active, source_id: "fca_current"} = bank] =
                Banking.list_bank_accounts!(opts)
 
+      assert Decimal.equal?(bank.current_balance, "555.55")
       assert Banking.get_bank_transaction!(txn.id, opts).bank_account_id == id
+      assert MapSet.new(Ledger.list_canonical_accounts!(opts), & &1.id) == gl_ids
+    end
 
-      assert_receive {:stripe_write,
-                      "/v1/financial_connections/accounts/fca_replacement/subscribe"}
+    test "a retired provider ID can be reclaimed explicitly only after the register is unlinked",
+         %{
+           conn: conn,
+           client: client
+         } do
+      tenant = client.tenant
+      opts = [tenant: tenant.id]
+      original = fc_account("fca_original", "cus_owned")
+      replacement = fc_account("fca_replacement", "cus_owned")
+      customer = fc_customer("cus_owned", tenant.id)
+      stub_stripe([original, replacement], [customer])
+
+      id = link_and_subscribe!(conn, client, original["id"])
+      bank = Banking.get_bank_account!(id, opts)
+      gl_id = bank.gl_account_id
+      Banking.unlink_bank_account!(bank, opts)
+      assert link_and_subscribe!(conn, client, replacement["id"]) == id
+
+      original = Map.put(original, "last4", "8901")
+      stub_stripe([original, replacement], [customer])
+
+      assert %{"error" => _} =
+               conn |> link_accounts(client, [original["id"]]) |> json_response(409)
+
+      refute_received {:stripe_write, _}
+
+      assert [
+               %{id: ^id, gl_account_id: ^gl_id, source_id: "fca_replacement", status: :active} =
+                 active
+             ] =
+               Banking.list_bank_accounts!(opts)
+
+      Banking.unlink_bank_account!(active, opts)
+      assert link_and_subscribe!(conn, client, original["id"]) == id
+      refreshed = put_in(original, ["balance", "current"], %{"usd" => 67_890})
+      assert {:ok, %{bank_account_id: ^id}} = deliver_created(refreshed, tenant)
+
+      assert [
+               %{id: ^id, gl_account_id: ^gl_id, source_id: "fca_original", status: :active} =
+                 bank
+             ] =
+               Banking.list_bank_accounts!(opts)
+
+      assert Decimal.equal?(bank.current_balance, "678.90")
+    end
+
+    test "retired provider IDs are scoped to the unlinking tenant", %{conn: conn, client: client} do
+      other = api_client_fixture(%{scopes: ["banking:write"]})
+      provider_id = "fca_shared_fixture"
+      provider = fc_account(provider_id, "cus_other")
+      stub_stripe([provider], [fc_customer("cus_other", other.tenant.id)])
+
+      other_id = link_and_subscribe!(conn, other, provider_id)
+      other_bank = Banking.get_bank_account!(other_id, tenant: other.tenant.id)
+      Banking.unlink_bank_account!(other_bank, tenant: other.tenant.id)
+
+      provider = fc_account(provider_id, "cus_owned")
+      stub_stripe([provider], [fc_customer("cus_owned", client.tenant.id)])
+      id = link_and_subscribe!(conn, client, provider_id)
+      refute id == other_id
+      assert {:ok, %{bank_account_id: ^id}} = deliver_created(provider, client.tenant)
+      assert Banking.get_bank_account!(other_id, tenant: other.tenant.id).status == :inactive
     end
 
     test "ambiguous adoption rolls back the batch without subscribing or scheduling a retry", %{
@@ -402,6 +476,20 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
       "tenant_id" => client.tenant.id,
       "accounts" => account_ids
     })
+  end
+
+  defp link_and_subscribe!(conn, client, provider_id) do
+    assert %{"accounts" => [%{"id" => id}]} =
+             conn |> link_accounts(client, [provider_id]) |> json_response(200)
+
+    path = "/v1/financial_connections/accounts/#{provider_id}/subscribe"
+    assert_receive {:stripe_write, ^path}
+    id
+  end
+
+  defp deliver_created(account, tenant) do
+    event = %{"type" => "financial_connections.account.created", "data" => %{"object" => account}}
+    EventHandler.handle_event(event, tenant: tenant)
   end
 
   defp fc_account(id, customer_id, balance \\ %{"current" => %{"usd" => 1200}}) do

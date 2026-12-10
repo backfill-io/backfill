@@ -13,7 +13,6 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Stripe.FinancialConnections.AccountLink
   alias Backfill.Stripe.FinancialConnections.Client
-  alias Backfill.Stripe.FinancialConnections.TransactionTransformer
   alias Backfill.Workers.FcAccountLinkWorker
   alias Backfill.Workers.FcSyncWorker
 
@@ -26,7 +25,6 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
     tenant = Keyword.fetch!(opts, :tenant)
 
     with {:ok, fc_account} <- fc_account_from_event(event),
-         {:ok, _currency} <- TransactionTransformer.account_currency(fc_account),
          {:ok, %BankAccount{} = bank_account} <- AccountLink.sync_account(fc_account, tenant.id) do
       best_effort_subscribe(fc_account["id"], bank_account.id)
 
@@ -42,8 +40,8 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
           error
       end
     else
-      {:ok, :awaiting_relink} ->
-        {:ok, %{status: :ignored, reason: :awaiting_relink}}
+      {:ok, reason} when reason in [:awaiting_relink, :retired_provider_id] ->
+        {:ok, %{status: :ignored, reason: reason}}
 
       {:error, :currency_unavailable} ->
         FcAccountLinkWorker.enqueue(get_in(event, ["data", "object", "id"]), tenant.id)

@@ -52,6 +52,12 @@ defmodule Backfill.Resources.Finance.BankAccount do
     # Provider identification
     attribute(:source_system, :string, allow_nil?: false)
     attribute(:source_id, :string, allow_nil?: false)
+
+    attribute(:previous_financial_connections_ids, {:array, :string},
+      allow_nil?: false,
+      default: []
+    )
+
     attribute(:institution_name, :string, allow_nil?: false)
     attribute(:institution_id, :string)
 
@@ -326,7 +332,9 @@ defmodule Backfill.Resources.Finance.BankAccount do
 
       filter(
         expr(
-          (source_system == "stripe_financial_connections" and source_id == ^arg(:provider_id)) or
+          (source_system == "stripe_financial_connections" and
+             (source_id == ^arg(:provider_id) or
+                ^arg(:provider_id) in previous_financial_connections_ids)) or
             ((source_system != "stripe_financial_connections" or
                 (status == :inactive and source_id == "unlinked-" <> type(id, :string))) and
                not is_nil(^arg(:institution)) and
@@ -345,6 +353,8 @@ defmodule Backfill.Resources.Finance.BankAccount do
              source_system == "stripe_financial_connections" and source_id == ^provider_id,
              :boolean
            ), :desc},
+          {Ash.Sort.expr_sort(^provider_id in previous_financial_connections_ids, :boolean),
+           :desc},
           {:id, :asc}
         ])
         |> Ash.Query.limit(2)
@@ -369,11 +379,43 @@ defmodule Backfill.Resources.Finance.BankAccount do
       change(set_attribute(:metadata, %{}))
 
       change(fn changeset, _ctx ->
-        id = Changeset.get_data(changeset, :id)
-        Changeset.force_change_attribute(changeset, :source_id, "unlinked-#{id}")
+        bank = changeset.data
+        marker = "unlinked-#{bank.id}"
+
+        changeset
+        |> Changeset.before_action(fn changeset ->
+          lock_financial_connections_links(bank.tenant_id)
+          changeset
+        end)
+        |> Changeset.filter(source_system: bank.source_system, source_id: bank.source_id)
+        |> remember_provider_id(bank, marker)
+        |> Changeset.force_change_attribute(:source_id, marker)
       end)
     end
   end
+
+  @doc false
+  def lock_financial_connections_links(tenant_id),
+    do: Backfill.Repo.advisory_xact_lock("financial_connections_link", tenant_id)
+
+  defp remember_provider_id(
+         changeset,
+         %{source_system: "stripe_financial_connections", source_id: id} = bank,
+         marker
+       )
+       when id != marker do
+    previous = bank.previous_financial_connections_ids
+
+    # A stale unlink must not overwrite history if this provider ID has since been reclaimed.
+    changeset
+    |> Changeset.filter(previous_financial_connections_ids: [eq: previous])
+    |> Changeset.force_change_attribute(
+      :previous_financial_connections_ids,
+      Enum.uniq([id | previous])
+    )
+  end
+
+  defp remember_provider_id(changeset, _bank, _marker), do: changeset
 
   defp map_canonical_status("active"), do: :active
   defp map_canonical_status("inactive"), do: :inactive

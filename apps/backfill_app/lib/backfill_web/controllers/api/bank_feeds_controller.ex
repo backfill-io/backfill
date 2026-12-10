@@ -219,6 +219,10 @@ defmodule BackfillWeb.Api.BankFeedsController do
       {:error, %MultipleResults{}} ->
         {:error, :conflict, "Multiple bank accounts match this Financial Connections account"}
 
+      {:error, %Ash.Error.Changes.StaleRecord{}} ->
+        {:error, :conflict,
+         "This bank account is already linked to a different Financial Connections account"}
+
       {:error, reason} ->
         Logger.error("Could not link Financial Connections accounts",
           tenant_id: tenant_id,

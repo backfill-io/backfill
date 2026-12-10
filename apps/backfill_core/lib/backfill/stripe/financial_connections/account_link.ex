@@ -3,11 +3,11 @@
 defmodule Backfill.Stripe.FinancialConnections.AccountLink do
   @moduledoc "Persists ownership-verified provider accounts from callbacks, webhooks, and deferred jobs."
 
+  alias Ash.Error.Changes.StaleRecord
   alias Ash.Error.Invalid.MultipleResults
   alias Backfill.Domains.Banking
   alias Backfill.Finance.BankAccountService
   alias Backfill.Permissions
-  alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankAccount}
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
   alias Backfill.TenantContext
@@ -34,30 +34,32 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
     # Event handlers and deferred jobs have already verified the provider's ownership.
     scope = [tenant: tenant_id, authorize?: false]
 
-    transaction(tenant_id, fn ->
-      with {:ok, candidate} <- find_candidate(account, scope) do
-        sync_candidate(candidate, account, scope)
-      end
-    end)
+    result =
+      transaction(tenant_id, fn ->
+        with {:ok, candidate} <- find_candidate(account, scope) do
+          sync_candidate(candidate, account, scope)
+        end
+      end)
+
+    # Missing currency is a provider outcome that can trigger a retry outside the transaction.
+    case result do
+      {:ok, {:currency_error, reason}} -> {:error, reason}
+      other -> other
+    end
   end
 
-  # Unlink clears the provider ID. A matching fingerprint alone cannot distinguish
-  # a delayed account.created event from a user's new connection.
-  defp sync_candidate(
-         %{
-           source_system: "stripe_financial_connections",
-           source_id: "unlinked-" <> id,
-           id: id,
-           status: :inactive
-         },
-         _account,
-         _scope
-       ),
-       do: {:ok, :awaiting_relink}
+  defp sync_candidate(:retired_provider_id, _account, _scope), do: {:ok, :retired_provider_id}
+  defp sync_candidate({:unlinked, _bank}, _account, _scope), do: {:ok, :awaiting_relink}
 
   defp sync_candidate(candidate, account, scope) do
-    with {:ok, bank} <- claim(candidate, account, %{}, scope) do
-      ingest(account, bank, scope)
+    case TransactionTransformer.account_currency(account) do
+      {:ok, _currency} ->
+        with {:ok, bank} <- claim(candidate, account, %{}, scope) do
+          persist_account(account, bank, scope)
+        end
+
+      {:error, reason} ->
+        {:ok, {:currency_error, reason}}
     end
   end
 
@@ -67,7 +69,7 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
         Ash.transact(
           [BankAccount, Account],
           fn ->
-            Repo.advisory_xact_lock("financial_connections_link", tenant_id)
+            BankAccount.lock_financial_connections_links(tenant_id)
             fun.()
           end,
           tenant: tenant_id
@@ -85,6 +87,11 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
       link_candidate(bank, account, scope)
     end
   end
+
+  defp link_candidate(:retired_provider_id, account, _scope),
+    do: {:error, StaleRecord.exception(resource: BankAccount, filter: [source_id: account["id"]])}
+
+  defp link_candidate({:unlinked, bank}, account, scope), do: link_candidate(bank, account, scope)
 
   defp link_candidate(nil, account, scope) do
     case ingest(account, nil, scope) do
@@ -116,21 +123,40 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
              type,
              Keyword.put(scope, :query, lock: :for_update)
            ) do
-      case candidates do
-        [%{source_system: "stripe_financial_connections", source_id: ^provider_id} = exact | _] ->
-          {:ok, exact}
-
-        [manual] ->
-          {:ok, manual}
-
-        [] ->
-          {:ok, nil}
-
-        [_first, _second] ->
-          {:error, MultipleResults.exception(count: 2, at_least?: true)}
-      end
+      select_candidate(candidates, provider_id)
     end
   end
+
+  defp select_candidate([], _provider_id), do: {:ok, nil}
+
+  defp select_candidate(
+         [%{source_system: "stripe_financial_connections", source_id: id} = exact | _],
+         id
+       ),
+       do: {:ok, exact}
+
+  defp select_candidate([first | rest] = candidates, provider_id) do
+    case Enum.filter(candidates, &(provider_id in &1.previous_financial_connections_ids)) do
+      [previous] -> candidate_for_link(previous, :previous_id)
+      [] when rest == [] -> candidate_for_link(first, :fingerprint)
+      _ -> {:error, MultipleResults.exception(count: 2, at_least?: true)}
+    end
+  end
+
+  # Only a user-initiated callback may restore a deliberately unlinked register.
+  defp candidate_for_link(
+         %{
+           source_system: "stripe_financial_connections",
+           source_id: "unlinked-" <> id,
+           id: id,
+           status: :inactive
+         } = bank,
+         _match
+       ),
+       do: {:ok, {:unlinked, bank}}
+
+  defp candidate_for_link(_bank, :previous_id), do: {:ok, :retired_provider_id}
+  defp candidate_for_link(bank, :fingerprint), do: {:ok, bank}
 
   defp claim(nil, _account, _attrs, _scope), do: {:ok, nil}
 
@@ -144,13 +170,14 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
   end
 
   defp ingest(account, bank, scope) do
-    tenant_id = scope[:tenant]
-
     with {:ok, _currency} <- TransactionTransformer.account_currency(account) do
-      canonical = TransactionTransformer.to_bank_account(account, tenant_id: tenant_id)
-
-      persist_canonical(canonical, bank, scope)
+      persist_account(account, bank, scope)
     end
+  end
+
+  defp persist_account(account, bank, scope) do
+    canonical = TransactionTransformer.to_bank_account(account, tenant_id: scope[:tenant])
+    persist_canonical(canonical, bank, scope)
   end
 
   defp persist_canonical(canonical, %{gl_account_id: gl_id}, scope) when not is_nil(gl_id) do

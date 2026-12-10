@@ -3,6 +3,7 @@
 defmodule Backfill.Ledger.ReconciliationLifecycleTest do
   use ExUnit.Case, async: false
 
+  import Backfill.Test.LockContention, only: [blocked_task: 1]
   import Ecto.Query
 
   alias Backfill.{AccountsFixtures, Actor}
@@ -417,40 +418,5 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
       %{tenant_id: tenant.id, source_system: "test", source_id: name, name: name, type: "asset"},
       opts
     )
-  end
-
-  defp blocked_task(fun) do
-    parent = self()
-
-    task =
-      Task.async(fn ->
-        :ok = Sandbox.checkout(Repo, sandbox: false)
-
-        try do
-          [[backend]] = Repo.query!("SELECT pg_backend_pid()").rows
-          send(parent, {:starting, backend})
-          fun.()
-        after
-          Sandbox.checkin(Repo)
-        end
-      end)
-
-    assert_receive {:starting, backend}, 5_000
-    assert_waiting_on_lock(backend, System.monotonic_time(:millisecond) + 5_000)
-    task
-  end
-
-  defp assert_waiting_on_lock(backend, deadline) do
-    case Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [backend]).rows do
-      [[true]] ->
-        :ok
-
-      [[false]] ->
-        assert System.monotonic_time(:millisecond) < deadline,
-               "second connection did not wait for the first"
-
-        Process.sleep(10)
-        assert_waiting_on_lock(backend, deadline)
-    end
   end
 end

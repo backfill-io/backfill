@@ -15,14 +15,15 @@ defmodule Backfill.Matching.RuleMatcher do
 
   ## Usage
 
-      RuleMatcher.find_matching_rule(transaction, tenant)
-      RuleMatcher.apply_rule(transaction, rule, tenant)
+      RuleMatcher.find_matching_rule(transaction, tenant, actor: actor)
+      RuleMatcher.apply_rule(transaction, rule, tenant, actor: actor)
   """
 
+  alias Ash.Error.{Changes.InvalidAttribute, Invalid}
+  alias AshPostgres.DataLayer.Info
   alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.{BankTransaction, BankTransactionRule}
 
-  require Ash.Query
   require Logger
 
   import Backfill.MapUtils, only: [maybe_put: 3]
@@ -30,20 +31,15 @@ defmodule Backfill.Matching.RuleMatcher do
   @doc """
   Finds the first matching rule for a bank transaction.
 
-  Returns `{:ok, rule}` if a match is found, `{:ok, nil}` if no match.
+  Returns `{:ok, rule}` for a match, `{:ok, nil}` for no match, or the rule read error.
   """
-  def find_matching_rule(%BankTransaction{} = txn, tenant) do
-    # Get enabled rules for this account (or global rules)
-    case Banking.list_bank_transaction_rules_for_account(txn.bank_account_id,
-           tenant: tenant.id
-         ) do
-      {:ok, rules} ->
-        matching_rule = Enum.find(rules, &matches?(&1, txn))
-        {:ok, matching_rule}
-
-      {:error, reason} ->
-        Logger.error("Failed to load rules for matching: #{inspect(reason)}")
-        {:ok, nil}
+  def find_matching_rule(%BankTransaction{} = txn, tenant, opts \\ []) do
+    with {:ok, rules} <-
+           Banking.list_bank_transaction_rules_for_account(
+             txn.bank_account_id,
+             Keyword.put(opts, :tenant, tenant.id)
+           ) do
+      {:ok, Enum.find(rules, &matches?(&1, txn))}
     end
   end
 
@@ -53,25 +49,25 @@ defmodule Backfill.Matching.RuleMatcher do
   Already-categorized transactions are returned unchanged so imports and replay
   jobs never overwrite a user's account selection.
   """
-  def evaluate_transaction(%BankTransaction{} = txn, tenant) do
+  def evaluate_transaction(%BankTransaction{} = txn, tenant, opts \\ []) do
     if categorized?(txn) do
       {:ok, :already_categorized, txn}
     else
-      txn
-      |> find_matching_rule(tenant)
-      |> apply_evaluation(txn, tenant)
+      with {:ok, rule} <- find_matching_rule(txn, tenant, opts) do
+        apply_evaluation(rule, txn, tenant, opts)
+      end
     end
   end
 
-  defp apply_evaluation({:ok, nil}, txn, _tenant), do: {:ok, :no_match, txn}
+  defp apply_evaluation(nil, txn, _tenant, _opts), do: {:ok, :no_match, txn}
 
-  defp apply_evaluation({:ok, rule}, txn, tenant) do
+  defp apply_evaluation(rule, txn, tenant, opts) do
     Logger.debug("Applying matching rule to transaction",
       rule_name: rule.name,
       transaction_id: txn.id
     )
 
-    case apply_rule(txn, rule, tenant) do
+    case apply_rule(txn, rule, tenant, opts) do
       {:ok, updated_txn} -> {:ok, {:matched, rule}, updated_txn}
       {:error, reason} -> {:error, reason}
     end
@@ -82,7 +78,7 @@ defmodule Backfill.Matching.RuleMatcher do
 
   Returns `{:ok, updated_transaction}` or `{:error, reason}`.
   """
-  def apply_rule(%BankTransaction{} = txn, %BankTransactionRule{} = rule, tenant) do
+  def apply_rule(%BankTransaction{} = txn, %BankTransactionRule{} = rule, tenant, opts \\ []) do
     # Build params from rule - include both account_id and account_code
     # The ID provides FK integrity, the code is for display/audit
     params =
@@ -112,15 +108,26 @@ defmodule Backfill.Matching.RuleMatcher do
       updated_metadata = Map.put(existing_metadata, "matched_rule", rule_meta)
       params = Map.put(params, :metadata, updated_metadata)
 
-      case Banking.categorize_bank_transaction(txn, params, tenant: tenant.id, authorize?: false) do
-        {:ok, updated} ->
-          # Record the match for analytics
-          Banking.record_bank_transaction_rule_match(rule, tenant: tenant.id)
-          {:ok, updated}
+      scope = Keyword.put(opts, :tenant, tenant.id)
 
-        {:error, reason} ->
-          {:error, reason}
+      with {:ok, updated} <- Banking.categorize_bank_transaction(txn, params, scope) do
+        record_match(rule, scope)
+        {:ok, updated}
       end
+    end
+  end
+
+  # Recording analytics is best effort once categorization succeeds.
+  defp record_match(rule, scope) do
+    case Banking.record_bank_transaction_rule_match(rule, scope) do
+      {:ok, _rule} ->
+        :ok
+
+      {:error, error} ->
+        Logger.warning("Failed to record bank rule match",
+          rule_id: rule.id,
+          reason: Exception.message(error)
+        )
     end
   end
 
@@ -132,7 +139,6 @@ defmodule Backfill.Matching.RuleMatcher do
   def create_rule_from_transaction(%BankTransaction{} = txn, name, tenant, opts \\ []) do
     priority = Keyword.get(opts, :priority, 0)
     bank_account_id = Keyword.get(opts, :bank_account_id)
-    actor = Keyword.get(opts, :actor)
 
     description_pattern = normalize_pattern(txn.description)
 
@@ -146,42 +152,48 @@ defmodule Backfill.Matching.RuleMatcher do
         normalize_pattern(txn.merchant_name)
       end
 
-    cond do
-      is_nil(description_pattern) and is_nil(merchant_pattern) ->
-        {:error, :no_match_pattern}
+    if is_nil(description_pattern) and is_nil(merchant_pattern) do
+      {:error, :no_match_pattern}
+    else
+      params = %{
+        tenant_id: tenant.id,
+        name: name,
+        rule_type: "merchant",
+        priority: priority,
+        enabled: true,
+        merchant_pattern: merchant_pattern,
+        description_pattern: description_pattern,
+        bank_account_id: bank_account_id,
+        transaction_type: txn.transaction_type,
+        expense_account_id: txn.expense_account_id,
+        expense_account_code: txn.expense_account_code,
+        revenue_account_id: txn.revenue_account_id,
+        revenue_account_code: txn.revenue_account_code,
+        transfer_account_id: txn.transfer_account_id,
+        transfer_account_code: txn.transfer_account_code,
+        category: txn.category
+      }
 
-      rule_exists?(name, tenant) ->
-        {:error, :rule_exists}
+      create_opts = Keyword.take(opts, [:actor]) ++ [tenant: tenant.id]
 
-      true ->
-        params = %{
-          tenant_id: tenant.id,
-          name: name,
-          rule_type: "merchant",
-          priority: priority,
-          enabled: true,
-          merchant_pattern: merchant_pattern,
-          description_pattern: description_pattern,
-          bank_account_id: bank_account_id,
-          transaction_type: txn.transaction_type,
-          expense_account_id: txn.expense_account_id,
-          expense_account_code: txn.expense_account_code,
-          revenue_account_id: txn.revenue_account_id,
-          revenue_account_code: txn.revenue_account_code,
-          transfer_account_id: txn.transfer_account_id,
-          transfer_account_code: txn.transfer_account_code,
-          category: txn.category
-        }
-
-        create_opts =
-          case actor do
-            nil -> [tenant: tenant.id]
-            actor -> [tenant: tenant.id, actor: actor]
-          end
-
-        Banking.create_bank_transaction_rule(params, create_opts)
+      params
+      |> Banking.create_bank_transaction_rule(create_opts)
+      |> translate_duplicate_name()
     end
   end
+
+  defp translate_duplicate_name({:error, %Invalid{errors: errors}} = result) do
+    if Enum.any?(errors, &duplicate_rule_name?/1), do: {:error, :rule_exists}, else: result
+  end
+
+  defp translate_duplicate_name(result), do: result
+
+  defp duplicate_rule_name?(%InvalidAttribute{private_vars: vars}) do
+    index = Info.identity_index_names(BankTransactionRule)[:unique_name]
+    vars[:constraint_type] == :unique and vars[:constraint] == index
+  end
+
+  defp duplicate_rule_name?(_error), do: false
 
   # Check if a rule matches a transaction
   defp matches?(%BankTransactionRule{rule_type: "merchant"} = rule, txn) do
@@ -194,17 +206,6 @@ defmodule Backfill.Matching.RuleMatcher do
   defp matches?(%BankTransactionRule{rule_type: _other}, _txn) do
     # Future rule types (transfer, payment) not yet implemented
     false
-  end
-
-  defp rule_exists?(name, tenant) do
-    BankTransactionRule
-    |> Ash.Query.filter(name == ^name)
-    |> Ash.read_one(tenant: tenant.id, authorize?: false)
-    |> case do
-      {:ok, nil} -> false
-      {:ok, _rule} -> true
-      {:error, _reason} -> false
-    end
   end
 
   defp matches_merchant?(%{merchant_pattern: nil}, _txn), do: true

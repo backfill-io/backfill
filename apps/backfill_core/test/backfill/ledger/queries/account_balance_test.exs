@@ -512,6 +512,33 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
       assert read.("", 1, :asc).total_count == 5
     end
 
+    test "a filtered page past the end still counts each matching account line", ctx do
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: ctx.tenant.id,
+          entry_date: ~D[2025-01-15],
+          status: :draft,
+          lines: [
+            %{line_number: 1, account_id: ctx.cash_id, debit_amount: 15},
+            %{line_number: 2, account_id: ctx.cash_id, debit_amount: 35},
+            %{line_number: 3, account_id: ctx.revenue_id, credit_amount: 50}
+          ]
+        },
+        tenant: ctx.tenant.id
+      )
+
+      assert %{transactions: [], total_count: 2, total_pages: 2} =
+               AccountBalance.transactions_by_id(
+                 ctx.tenant.id,
+                 ctx.cash_id,
+                 ~D[2025-01-01],
+                 ~D[2025-01-31],
+                 status_filter: "draft",
+                 page_size: 1,
+                 page: 3
+               )
+    end
+
     test "supports pagination", %{tenant: tenant, cash_id: cash_id} do
       # Create 5 entries
       for i <- 1..5 do

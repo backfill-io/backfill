@@ -348,17 +348,21 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       opening = balance_as_of_by_id(tenant_id, account_id, Date.add(start_date, -1), opts)
       closing = balance_as_of_by_id(tenant_id, account_id, end_date, opts)
 
-      # Compute the book balance before applying the display filter or pagination.
-      # A draft can be visible in the register without changing a posted balance.
-      lines =
+      period_lines =
         from(l in JournalEntryLine,
           join: e in JournalEntry,
           on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-          left_join: cv in "canonical_versions",
-          on: cv.id == e.canonical_document_version_id,
           where: l.tenant_id == ^tenant_id and l.account_id == ^account_id,
           where: e.status in ^display_statuses,
-          where: e.entry_date >= ^start_date and e.entry_date <= ^end_date,
+          where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
+        )
+
+      # Compute the book balance before applying the display filter or pagination.
+      # A draft can be visible in the register without changing a posted balance.
+      lines =
+        from([l, e] in period_lines,
+          left_join: cv in "canonical_versions",
+          on: cv.id == e.canonical_document_version_id,
           windows: [
             chronological: [order_by: [e.entry_date, e.inserted_at, e.id, l.line_number, l.id]]
           ],
@@ -398,7 +402,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
         )
 
       visible = filter_register_lines(from(row in subquery(lines)), opts[:status_filter])
-      total_count = Repo.aggregate(visible, :count)
+      total_count = register_line_count(period_lines, opts[:status_filter])
 
       order =
         Enum.map(
@@ -458,6 +462,19 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   defp balance_statuses(opts) do
     if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
+  end
+
+  defp register_line_count(period_lines, status_filter) do
+    # A window in the count subquery would keep PostgreSQL from pushing down the status filter.
+    statuses =
+      from([_line, e] in period_lines,
+        select: %{entry_status: e.status, reverses_entry_id: e.reverses_entry_id}
+      )
+
+    statuses
+    |> subquery()
+    |> filter_register_lines(status_filter)
+    |> Repo.aggregate(:count)
   end
 
   defp filter_register_lines(query, "posted"),

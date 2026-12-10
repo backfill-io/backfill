@@ -6,6 +6,8 @@ defmodule BackfillWeb.LocationsLiveTest do
   import Phoenix.LiveViewTest
   import Backfill.FinanceFixtures
 
+  alias Backfill.Domains.Ledger
+
   require Ash.Query
 
   setup [:register_and_log_in_user]
@@ -56,6 +58,42 @@ defmodule BackfillWeb.LocationsLiveTest do
       )
 
     {:ok, parent_loc: parent, child_loc: child}
+  end
+
+  test "list, parent choices, detail and action lookups respect the caller", %{tenant: tenant} do
+    {:ok, record} =
+      create_manual_location(%{name: "Sensitive location"}, tenant: tenant.id, authorize?: false)
+
+    for actor <- [
+          Backfill.Actor.for_api_client(tenant, scopes: ["finance:write"]),
+          Backfill.Actor.for_api_client(%{id: Ash.UUID.generate()}, scopes: ["finance:read"]),
+          nil
+        ] do
+      view = BackfillWeb.LocationsLive
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{__changed__: %{}, selected_tenant: tenant, actor: actor, flash: %{}}
+      }
+
+      {:ok, socket} = view.mount(%{}, %{}, socket)
+
+      {:noreply, socket} =
+        view.handle_params(
+          %{"search" => "Sensitive", "action" => "edit", "id" => record.id},
+          "",
+          socket
+        )
+
+      assert socket.assigns.locations == []
+      assert socket.assigns.all_locations == []
+      assert socket.assigns.source_options == []
+      assert is_nil(socket.assigns.editing_location)
+      {:noreply, socket} = view.handle_event("request_delete", %{"id" => record.id}, socket)
+      assert is_nil(socket.assigns.confirm_delete_location)
+      assert {:noreply, _} = view.handle_event("toggle_active", %{"id" => record.id}, socket)
+    end
+
+    assert Ledger.get_canonical_location!(record.id, tenant: tenant.id).active
   end
 
   describe "mount and render" do

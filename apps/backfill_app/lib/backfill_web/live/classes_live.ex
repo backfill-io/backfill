@@ -9,6 +9,9 @@ defmodule BackfillWeb.ClassesLive do
   """
   use BackfillWeb, :live_view
 
+  on_mount({BackfillWeb.Live.TenantPermission, "finance:read"})
+
+  alias Backfill.Domains.Ledger
   alias Backfill.Resources.Finance.Class
   alias BackfillWeb.Components.FilterPanel
   alias BackfillWeb.Components.ListPage.DetailPane
@@ -74,12 +77,7 @@ defmodule BackfillWeb.ClassesLive do
   end
 
   defp apply_action(socket, "edit", id) when is_binary(id) do
-    tenant_id = socket.assigns.tenant.id
-
-    case Class
-         |> Ash.Query.filter(id == ^id)
-         |> Ash.Query.set_tenant(tenant_id)
-         |> Ash.read_one() do
+    case Ledger.get_canonical_class(id, ledger_opts(socket)) do
       {:ok, class} when not is_nil(class) ->
         socket
         |> assign(:panel_mode, :edit)
@@ -166,17 +164,13 @@ defmodule BackfillWeb.ClassesLive do
 
   @impl true
   def handle_event("create_class", %{"class" => params}, socket) do
-    tenant_id = socket.assigns.tenant.id
-
     attrs = %{
       name: params["name"],
       parent_id: if(params["parent_id"] == "", do: nil, else: params["parent_id"]),
       active: true
     }
 
-    case Class
-         |> Ash.Changeset.for_create(:create, attrs, actor: socket.assigns[:actor])
-         |> Ash.create(tenant: tenant_id) do
+    case Ledger.create_class(attrs, ledger_opts(socket)) do
       {:ok, created} ->
         {:noreply,
          socket
@@ -199,7 +193,6 @@ defmodule BackfillWeb.ClassesLive do
 
   @impl true
   def handle_event("update_class", %{"class" => params}, socket) do
-    tenant_id = socket.assigns.tenant.id
     class = socket.assigns.editing_class
 
     attrs = %{
@@ -207,9 +200,7 @@ defmodule BackfillWeb.ClassesLive do
       parent_id: if(params["parent_id"] == "", do: nil, else: params["parent_id"])
     }
 
-    case class
-         |> Ash.Changeset.for_update(:update, attrs, actor: socket.assigns[:actor])
-         |> Ash.update(tenant: tenant_id) do
+    case Ledger.update_class(class, attrs, ledger_opts(socket)) do
       {:ok, updated} ->
         {:noreply,
          socket
@@ -232,33 +223,24 @@ defmodule BackfillWeb.ClassesLive do
 
   @impl true
   def handle_event("toggle_active", %{"id" => id}, socket) do
-    tenant_id = socket.assigns.tenant.id
+    opts = ledger_opts(socket)
 
-    class =
-      Class
-      |> Ash.Query.filter(id == ^id)
-      |> Ash.Query.set_tenant(tenant_id)
-      |> Ash.read_one!()
+    with {:ok, class} <- Ledger.get_canonical_class(id, opts),
+         {:ok, updated} <- toggle_class(class, opts) do
+      label = if updated.active, do: "activated", else: "deactivated"
 
-    {action, label} =
-      if class.active, do: {:deactivate, "deactivated"}, else: {:activate, "activated"}
-
-    case class
-         |> Ash.Changeset.for_update(action, %{}, actor: socket.assigns[:actor])
-         |> Ash.update(tenant: tenant_id) do
-      {:ok, updated} ->
-        {:noreply,
-         socket
-         |> assign(
-           :editing_class,
-           if(socket.assigns.editing_class && socket.assigns.editing_class.id == class.id,
-             do: updated,
-             else: socket.assigns.editing_class
-           )
+      {:noreply,
+       socket
+       |> assign(
+         :editing_class,
+         if(socket.assigns.editing_class && socket.assigns.editing_class.id == class.id,
+           do: updated,
+           else: socket.assigns.editing_class
          )
-         |> load_classes()
-         |> put_flash(:success, "Class \"#{class.name}\" #{label}")}
-
+       )
+       |> load_classes()
+       |> put_flash(:success, "Class \"#{class.name}\" #{label}")}
+    else
       {:error, error} ->
         {:noreply, put_flash(socket, :error, "Failed to update class: #{inspect(error)}")}
     end
@@ -266,25 +248,21 @@ defmodule BackfillWeb.ClassesLive do
 
   @impl true
   def handle_event("request_delete", %{"id" => id}, socket) do
-    tenant_id = socket.assigns.tenant.id
+    case Ledger.get_canonical_class(id, ledger_opts(socket)) do
+      {:ok, class} ->
+        {:noreply, assign(socket, :confirm_delete_class, class)}
 
-    class =
-      Class
-      |> Ash.Query.filter(id == ^id)
-      |> Ash.Query.set_tenant(tenant_id)
-      |> Ash.read_one!()
-
-    {:noreply, assign(socket, :confirm_delete_class, class)}
+      {:error, _} ->
+        {:noreply,
+         socket |> assign(:confirm_delete_class, nil) |> put_flash(:error, "Class not found")}
+    end
   end
 
   @impl true
   def handle_event("confirm_delete", _, socket) do
-    tenant_id = socket.assigns.tenant.id
     class = socket.assigns.confirm_delete_class
 
-    case class
-         |> Ash.Changeset.for_destroy(:destroy, %{}, actor: socket.assigns[:actor])
-         |> Ash.destroy(tenant: tenant_id) do
+    case Ledger.destroy_class(class, ledger_opts(socket)) do
       :ok ->
         {:noreply,
          socket
@@ -309,32 +287,53 @@ defmodule BackfillWeb.ClassesLive do
   # ── Data Loading ───────────────────────────────────────────────────
 
   defp load_classes(socket) do
-    tenant_id = socket.assigns.tenant.id
+    opts = ledger_opts(socket)
+    query = apply_filters(Ash.Query.new(Class), socket.assigns)
 
-    query =
-      Class
-      |> Ash.Query.for_read(:read, %{}, tenant: tenant_id)
-      |> apply_filters(socket.assigns)
+    with {:ok, classes} <- Ledger.list_canonical_classes(Keyword.put(opts, :query, query)),
+         {:ok, all_classes} <- class_options(query, classes, opts) do
+      sources =
+        all_classes
+        |> Enum.map(& &1.source_system)
+        |> Enum.uniq()
+        |> Enum.sort()
 
-    all_query = Ash.Query.for_read(Class, :read, %{}, tenant: tenant_id)
+      sort_fn = build_sort_fn(socket.assigns.sort_by, socket.assigns.sort_order)
+      class_tree = TreeHelpers.build_tree(classes, sort_fn: sort_fn)
 
-    classes = Ash.read!(query)
-    all_classes = Ash.read!(all_query)
+      socket
+      |> assign(:classes, classes)
+      |> assign(:all_classes, all_classes)
+      |> assign(:class_tree, class_tree)
+      |> assign(:source_options, sources)
+    else
+      {:error, _reason} ->
+        socket
+        |> assign(
+          classes: [],
+          all_classes: [],
+          class_tree: [],
+          source_options: [],
+          editing_class: nil,
+          confirm_delete_class: nil,
+          panel_mode: nil
+        )
+        |> put_flash(:error, "Could not load classes")
+    end
+  end
 
-    sources =
-      all_classes
-      |> Enum.map(& &1.source_system)
-      |> Enum.uniq()
-      |> Enum.sort()
+  defp ledger_opts(socket),
+    do: [tenant: socket.assigns.tenant.id, actor: socket.assigns[:actor], authorize?: true]
 
-    sort_fn = build_sort_fn(socket.assigns.sort_by, socket.assigns.sort_order)
-    class_tree = TreeHelpers.build_tree(classes, sort_fn: sort_fn)
+  defp toggle_class(%{active: true} = class, opts), do: Ledger.deactivate_class(class, %{}, opts)
+  defp toggle_class(class, opts), do: Ledger.activate_class(class, %{}, opts)
 
-    socket
-    |> assign(:classes, classes)
-    |> assign(:all_classes, all_classes)
-    |> assign(:class_tree, class_tree)
-    |> assign(:source_options, sources)
+  defp class_options(%Ash.Query{filter: nil}, rows, _opts), do: {:ok, rows}
+
+  defp class_options(_filtered_query, _rows, opts) do
+    Ledger.list_canonical_classes(
+      Keyword.put(opts, :query, select: [:id, :name, :parent_id, :source_system])
+    )
   end
 
   defp apply_filters(query, assigns) do

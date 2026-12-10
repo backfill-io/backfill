@@ -25,6 +25,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Provenance.Digest
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
+  alias BackfillWeb.LedgerExplorerLive.SourceDocuments
 
   @per_page 25
 
@@ -203,8 +204,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
           :ok ->
             {:noreply,
              socket
-             |> assign(:selected_entry, nil)
-             |> assign(:page_title, "Ledger")
+             |> maybe_select_entry(nil)
              |> put_flash(:success, "Journal entry deleted.")
              |> load_entries()}
 
@@ -337,6 +337,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     do:
       socket
       |> assign(:selected_entry, nil)
+      |> assign(:selected_entry_source, nil)
       |> assign(:editing_memo, false)
       |> assign(:page_title, "Ledger")
 
@@ -347,14 +348,18 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
            lines: [:account]
          ]) do
       nil ->
-        socket
-        |> assign(:selected_entry, nil)
-        |> assign(:editing_memo, false)
-        |> assign(:page_title, "Ledger")
+        maybe_select_entry(socket, nil)
 
       entry ->
+        source =
+          SourceDocuments.for_entry(entry,
+            tenant: socket.assigns.tenant.id,
+            actor: socket.assigns[:actor]
+          )
+
         socket
         |> assign(:selected_entry, entry)
+        |> assign(:selected_entry_source, source)
         |> assign(:editing_memo, false)
         |> assign(
           :page_title,

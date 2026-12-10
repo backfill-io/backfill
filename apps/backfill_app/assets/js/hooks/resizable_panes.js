@@ -2,6 +2,7 @@
 
 // The first pane gets a percentage width on desktop. Mobile layouts are
 // controlled by the view, and each split can keep its own saved width.
+const FULL_WIDTH_PCT = 100
 const DEFAULT_PCT = 45
 const MIN_PCT = 25
 const MAX_PCT = 75
@@ -54,7 +55,7 @@ const ResizablePanes = {
     this.onPointerMove = e => {
       if (this.pointerId == null || this.pointerId !== e.pointerId) return
       const rect = this.el.getBoundingClientRect()
-      this.setWidth((e.clientX - rect.left) / rect.width * 100)
+      this.setWidth((e.clientX - rect.left) / rect.width * FULL_WIDTH_PCT)
     }
     this.endDrag = () => {
       if (this.pointerId == null) return

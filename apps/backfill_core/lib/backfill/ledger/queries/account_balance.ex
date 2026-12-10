@@ -14,6 +14,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Repo
+  alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
   alias Backfill.TenantContext
 
@@ -349,20 +350,14 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       closing = balance_as_of_by_id(tenant_id, account_id, end_date, opts)
 
       period_lines =
-        from(l in JournalEntryLine,
-          join: e in JournalEntry,
-          on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-          where: l.tenant_id == ^tenant_id and l.account_id == ^account_id,
-          where: e.status in ^display_statuses,
-          where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
-        )
+        register_period_lines(tenant_id, account_id, start_date, end_date, display_statuses)
 
       # Compute the book balance before applying the display filter or pagination.
       # A draft can be visible in the register without changing a posted balance.
       lines =
         from([l, e] in period_lines,
-          left_join: cv in "canonical_versions",
-          on: cv.id == e.canonical_document_version_id,
+          left_join: cv in CanonicalVersion,
+          on: cv.id == e.canonical_document_version_id and cv.tenant_id == e.tenant_id,
           windows: [
             chronological: [order_by: [e.entry_date, e.inserted_at, e.id, l.line_number, l.id]]
           ],
@@ -397,6 +392,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
             functional_credit_amount: l.functional_credit_amount,
             source_version_id: l.source_version_id,
             canonical_document_id: e.canonical_document_id,
+            source_document_id: cv.document_id,
             document_type: cv.document_type
           }
         )
@@ -462,6 +458,16 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   defp balance_statuses(opts) do
     if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
+  end
+
+  defp register_period_lines(tenant_id, account_id, start_date, end_date, display_statuses) do
+    from(l in JournalEntryLine,
+      join: e in JournalEntry,
+      on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
+      where: l.tenant_id == ^tenant_id and l.account_id == ^account_id,
+      where: e.status in ^display_statuses,
+      where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
+    )
   end
 
   defp register_line_count(period_lines, status_filter) do

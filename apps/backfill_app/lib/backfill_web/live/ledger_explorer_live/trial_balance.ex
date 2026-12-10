@@ -17,6 +17,7 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
 
   alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.Reports.DimensionFilter
+  alias BackfillWeb.LedgerExplorerLive.SourceDocuments
 
   @account_type_order ~w(asset liability equity revenue expense)
   @account_detail_page_size 50
@@ -200,8 +201,14 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
         page_size: @account_detail_page_size
       )
 
+    transactions =
+      SourceDocuments.for_activity(detail.transactions,
+        tenant: socket.assigns.tenant.id,
+        actor: socket.assigns[:actor]
+      )
+
     socket
-    |> assign(:account_detail, detail)
+    |> assign(:account_detail, %{detail | transactions: transactions})
     |> assign(:page_title, "Account • #{display_account_label(detail)}")
   end
 end

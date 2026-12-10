@@ -237,7 +237,11 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
               <td class="px-4 py-1.5 text-base-content/70">{format_date(row.entry_date)}</td>
               <td class="px-4 py-1.5 truncate max-w-[400px]">{row.line_memo || row.entry_memo || "-"}</td>
               <td class={["px-4 py-1.5 text-right font-mono", Decimal.negative?(row.amount) && "text-error"]}>
-                {format_currency(row.amount, Map.get(row, :currency) || @currency)}
+                <%= if currency = Map.get(row, :currency, @currency) do %>
+                  {format_currency(row.amount, currency)}
+                <% else %>
+                  Amount unavailable
+                <% end %>
               </td>
             </tr>
           </tbody>

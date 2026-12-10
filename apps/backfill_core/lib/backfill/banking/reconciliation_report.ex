@@ -202,6 +202,12 @@ defmodule Backfill.Banking.ReconciliationReport do
         &(&1 not in [nil, ""])
       )
 
+    currency =
+      case Currency.normalize_code(transaction.currency) do
+        {:ok, code} -> code
+        {:error, _} -> nil
+      end
+
     %{
       entry_id: transaction.id,
       source_id: transaction.source_id,
@@ -209,7 +215,7 @@ defmodule Backfill.Banking.ReconciliationReport do
       entry_memo: memo,
       line_memo: nil,
       amount: transaction.amount,
-      currency: transaction.currency
+      currency: currency
     }
   end
 

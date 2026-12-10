@@ -108,6 +108,46 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
     assert "%PDF-" <> _ = File.read!(path)
   end
 
+  @tag :tmp_dir
+  test "legacy selected rows without a recognized currency keep their memo in the report and PDF",
+       %{conn: conn, tenant: tenant, bank: bank, tmp_dir: tmp_dir} do
+    invalid = transaction!(bank, "Invalid denomination", "37.14", "USD")
+    missing = transaction!(bank, "Missing denomination", "42.59", "USD")
+    opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+    statement =
+      tenant
+      |> reconciliation!(bank)
+      |> Banking.add_reconciled_transaction!(invalid.id, opts)
+      |> Banking.add_reconciled_transaction!(missing.id, opts)
+
+    Backfill.Repo.with_tenant(tenant.id, fn ->
+      invalid |> Ecto.Changeset.change(currency: "BAD") |> Backfill.Repo.update!()
+      missing |> Ecto.Changeset.change(currency: nil) |> Backfill.Repo.update!()
+    end)
+
+    {:ok, view, _} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
+
+    for memo <- ["Invalid denomination", "Missing denomination"] do
+      assert has_element?(view, "tbody tr", ~r/#{memo}.*Amount unavailable/s)
+    end
+
+    refute has_element?(view, "tfoot", "Cleared Total")
+    view |> element("button[phx-click=export_pdf]") |> render_click()
+    assert_push_event(view, "download_url", %{url: url})
+    export_id = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+    on_exit(fn -> File.rm(Export.pdf_file_path_for_export(tenant.id, export_id)) end)
+    assert "%PDF-" <> _ = pdf = conn |> get(url) |> response(200)
+
+    if pdftotext = System.find_executable("pdftotext") do
+      path = Path.join(tmp_dir, "statement.pdf")
+      File.write!(path, pdf)
+      assert {text, 0} = System.cmd(pdftotext, ["-layout", path, "-"])
+      assert text =~ ~r/Invalid denomination\s+Amount unavailable/
+      assert text =~ ~r/Missing denomination\s+Amount unavailable/
+    end
+  end
+
   test "missing feed currency makes both the detail and an already-open export unavailable",
        ctx do
     statement = completed_reconciliation!(ctx.tenant, ctx.bank)

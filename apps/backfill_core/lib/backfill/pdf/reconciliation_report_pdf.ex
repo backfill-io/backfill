@@ -133,10 +133,10 @@ defmodule Backfill.PDF.ReconciliationReportPDF do
         transactions
         |> Enum.map_join("\n    ", fn txn ->
           amount =
-            Helpers.format_amount(
-              transaction_net_amount(txn),
-              Map.get(txn, :currency) || currency
-            )
+            case Map.get(txn, :currency, currency) do
+              nil -> "Amount unavailable"
+              code -> Helpers.format_amount(transaction_net_amount(txn), code)
+            end
 
           memo = txn.line_memo || txn.entry_memo || "-"
 

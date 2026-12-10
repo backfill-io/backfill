@@ -19,11 +19,12 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
 
   alias Backfill.Actor
   alias Backfill.Connectors.Csv.Exports
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Ledger, Platform}
   alias Backfill.Inbound.Finance.JournalEntryWorkflow
   alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Provenance.Digest
+  alias Backfill.Resources.Tenant
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
 
   @per_page 25
@@ -373,25 +374,41 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
 
   defp assign_period_closed_or_flash(socket, entry_id, error, fallback_message) do
     if PeriodLock.period_closed?(error) do
-      reason = PeriodLock.period_closed_reason(error) || "The accounting period is closed."
-
-      socket = put_flash(socket, :error, reason)
-
-      assign(socket, :period_unlock_modal, %{
-        action: :post_entry,
-        entry_id: entry_id,
-        reason: reason,
-        can_override: admin_password_override_available?(socket)
-      })
+      assign_period_closed_modal(socket, %{action: :post_entry, entry_id: entry_id}, error)
     else
       put_flash(socket, :error, fallback_message)
     end
   end
 
-  defp admin_password_override_available?(socket) do
-    tenant = socket.assigns.tenant
+  def assign_period_closed_modal(socket, attrs, error) do
+    tenant_id = socket.assigns.tenant.id
+    actor = socket.assigns.actor
+    reason = PeriodLock.period_closed_reason(error) || "The accounting period is closed."
 
-    Actor.admin?(socket.assigns[:actor]) &&
-      (tenant.closing_date_enforcement || :password) == :password
+    {socket, enforcement} =
+      case Platform.get_tenant(tenant_id,
+             tenant: tenant_id,
+             actor: actor,
+             authorize?: true,
+             query: Ash.Query.select(Tenant, [:books_closed_through, :closing_date_enforcement])
+           ) do
+        {:ok, settings} ->
+          {assign(socket, :books_closed_through, settings.books_closed_through),
+           settings.books_closed_through && settings.closing_date_enforcement}
+
+        {:error, _error} ->
+          {socket, nil}
+      end
+
+    modal =
+      Map.merge(attrs, %{
+        reason: reason,
+        enforcement: enforcement,
+        can_override: enforcement == :password and Actor.admin?(actor)
+      })
+
+    socket
+    |> put_flash(:error, reason)
+    |> assign(:period_unlock_modal, modal)
   end
 end

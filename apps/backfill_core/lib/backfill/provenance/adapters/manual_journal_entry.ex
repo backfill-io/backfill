@@ -176,10 +176,13 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
       |> Map.put(:lineage_kind, :manual_workflow)
       |> Map.put(:lineage_key, "#{payload["source_system"]}:#{payload["source_id"]}")
 
-    ResourceWriter.create_adapter_document(JournalEntry, :create, attrs, ash_opts, fn changeset ->
-      changeset
-      |> Changeset.set_context(%{provenance_manual_journal_writer?: true})
-    end)
+    ResourceWriter.create_adapter_document(
+      JournalEntry,
+      :create,
+      attrs,
+      ash_opts,
+      &set_journal_write_context(&1, opts)
+    )
   end
 
   @impl true
@@ -196,7 +199,7 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
 
         locked
         |> Changeset.for_update(:update_draft, attrs, ash_opts)
-        |> Changeset.set_context(%{provenance_manual_journal_writer?: true})
+        |> set_journal_write_context(opts)
         |> Ash.update(Keyword.put(ash_opts, :return_notifications?, true))
 
       _other ->
@@ -417,10 +420,10 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
   @impl true
   def enqueue_policies(version, _tenant_id, _opts), do: {:ok, version}
 
-  defp run_semantic_action(_tenant, document, :post, _payload, ash_opts, _opts) do
+  defp run_semantic_action(_tenant, document, :post, _payload, ash_opts, opts) do
     document
     |> Changeset.for_update(:manual_post, %{}, ash_opts)
-    |> Changeset.set_context(%{provenance_manual_journal_writer?: true})
+    |> set_journal_write_context(opts)
     |> Ash.update(Keyword.put(ash_opts, :return_notifications?, true))
   end
 
@@ -788,6 +791,19 @@ defmodule Backfill.Provenance.Adapters.ManualJournalEntry do
 
   defp locator_connection(query, nil), do: where(query, [entry], is_nil(entry.connection_id))
   defp locator_connection(query, id), do: where(query, [entry], entry.connection_id == ^id)
+
+  defp set_journal_write_context(changeset, opts) do
+    override =
+      case Keyword.get(opts, :context) do
+        %{period_unlock: {:password, password}} = context when is_binary(password) ->
+          Map.take(context, [:period_unlock, :period_unlock_reason, :period_unlock_context])
+
+        _ ->
+          %{}
+      end
+
+    Changeset.set_context(changeset, Map.put(override, :provenance_manual_journal_writer?, true))
+  end
 
   defp ash_opts(tenant_id, nil), do: [tenant: tenant_id, authorize?: false]
   defp ash_opts(tenant_id, actor), do: [tenant: tenant_id, actor: actor]

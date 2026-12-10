@@ -31,21 +31,29 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
 
   @impl true
   def update(%{action: :start} = assigns, socket) do
-    # Triggered by parent via send_update to open the reconciliation modal
     account = assigns[:account] || socket.assigns.account
 
-    today = Date.utc_today()
-    end_of_last_month = Date.add(Date.beginning_of_month(today), -1)
-    start_of_last_month = Date.beginning_of_month(end_of_last_month)
+    case open_statement(account, socket.assigns.actor) do
+      {:ok, nil} ->
+        last = Date.add(Date.beginning_of_month(Date.utc_today()), -1)
 
-    {:ok,
-     socket
-     |> assign(:reconciling, true)
-     |> assign(:reconcile_form, %{
-       "statement_start_date" => Date.to_iso8601(start_of_last_month),
-       "statement_end_date" => Date.to_iso8601(end_of_last_month),
-       "statement_ending_balance" => format_balance_for_input(account.current_balance)
-     })}
+        {:ok,
+         assign(socket,
+           reconciling: true,
+           reconcile_form: %{
+             "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(last)),
+             "statement_end_date" => Date.to_iso8601(last),
+             "statement_ending_balance" => format_balance_for_input(account.current_balance)
+           }
+         )}
+
+      {:ok, statement} ->
+        {:ok, show_statement(socket, statement)}
+
+      {:error, _reason} ->
+        send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
+        {:ok, socket}
+    end
   end
 
   def update(%{action: :cancel}, socket) do
@@ -76,6 +84,9 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
   end
 
   def update(assigns, socket) do
+    account_changed? =
+      socket.assigns[:account] != nil && socket.assigns.account.id != assigns.account.id
+
     socket =
       socket
       |> assign(:tenant, assigns.tenant)
@@ -86,7 +97,7 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
       |> assign(:transactions, assigns[:transactions] || [])
 
     socket =
-      if socket.assigns[:initialized] do
+      if socket.assigns[:initialized] && not account_changed? do
         socket
       else
         socket
@@ -94,9 +105,42 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
         |> assign(:reconciliation, nil)
         |> assign(:reconcile_form, default_reconcile_form())
         |> assign(:initialized, true)
+        |> resume_open_statement()
       end
 
     {:ok, socket}
+  end
+
+  defp open_statement(account, actor) do
+    Banking.open_feed_reconciliation(account.id,
+      tenant: account.tenant_id,
+      actor: actor,
+      authorize?: true
+    )
+  end
+
+  defp resume_open_statement(socket) do
+    with true <- connected?(socket),
+         {:ok, statement} when not is_nil(statement) <-
+           open_statement(socket.assigns.account, socket.assigns.actor) do
+      show_statement(socket, statement)
+    else
+      _ -> socket
+    end
+  end
+
+  defp show_statement(socket, statement) do
+    send(
+      self(),
+      {:reconciliation_started,
+       %{
+         reconciliation: statement,
+         date_from: statement.statement_start_date,
+         date_to: statement.statement_end_date
+       }}
+    )
+
+    assign(socket, reconciliation: statement, reconciling: false)
   end
 
   @impl true
@@ -141,6 +185,30 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
     UserAuthHooks.with_fresh_actor(socket, &complete_reconciliation/1)
   end
 
+  def handle_event("discard_reconciliation", _params, socket) do
+    UserAuthHooks.with_fresh_actor(socket, &discard_reconciliation/1)
+  end
+
+  defp discard_reconciliation(%{assigns: %{reconciliation: nil}} = socket), do: {:noreply, socket}
+
+  defp discard_reconciliation(socket) do
+    %{reconciliation: draft, actor: actor} = socket.assigns
+
+    case Banking.destroy_bank_reconciliation(draft,
+           tenant: draft.tenant_id,
+           actor: actor,
+           authorize?: true
+         ) do
+      :ok ->
+        send(self(), {:reconciliation_cancelled})
+        send(self(), {:put_flash, :info, "Reconciliation draft discarded."})
+        {:noreply, assign(socket, reconciliation: nil, reconciling: false)}
+
+      {:error, _} ->
+        fail(socket, "Review the current draft and undo its selections before discarding.")
+    end
+  end
+
   defp begin_reconciliation(socket, params) do
     %{account: account, actor: actor} = socket.assigns
 
@@ -167,17 +235,11 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
            ) do
       send(
         self(),
-        {:reconciliation_started,
-         %{reconciliation: reconciliation, date_from: start_date, date_to: end_date}}
-      )
-
-      send(
-        self(),
         {:put_flash, :info,
          "Reconciliation started. Difference: #{format_currency(reconciliation.difference, reconciliation.statement_currency)}"}
       )
 
-      {:noreply, assign(socket, :reconciliation, reconciliation)}
+      {:noreply, show_statement(socket, reconciliation)}
     else
       {:error, {:currency_mismatch, mismatch}} ->
         fail(
@@ -451,6 +513,16 @@ defmodule BackfillWeb.BankAccountsLive.ReconciliationComponent do
           </div>
 
           <div class="flex items-center gap-2">
+            <button
+              :if={@reconciliation.reconciled_transaction_ids == []}
+              type="button"
+              phx-click="discard_reconciliation"
+              phx-target={@myself}
+              data-confirm="Discard this reconciliation draft?"
+              class="btn btn-sm btn-ghost"
+            >
+              Discard draft
+            </button>
             <button
               type="button"
               phx-click="cancel_reconciliation"

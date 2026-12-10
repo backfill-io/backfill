@@ -9,16 +9,57 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   native match can never be mistaken for a functional-currency match.
   """
 
+  alias Ash.{Changeset, Query}
   alias Ash.Error.Changes.InvalidAttribute
-  alias Ash.Query
   alias Ash.Resource.Info
   alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Domains.Banking
   alias Backfill.Finance.FxRates
   alias Backfill.Money.Currency
-  alias Backfill.Resources.Finance.{BankReconciliation, BankTransaction}
+  alias Backfill.Resources.Finance.{BankAccount, BankReconciliation, BankTransaction}
 
   require Query
+
+  @doc "Locks the bank account and checks for overlapping statements inside the create or completion action."
+  def check_period_available(changeset, opts) do
+    opts = Keyword.put(opts, :tenant, changeset.tenant)
+    account_id = Changeset.get_attribute(changeset, :bank_account_id)
+    start_date = Changeset.get_attribute(changeset, :statement_start_date)
+    end_date = Changeset.get_attribute(changeset, :statement_end_date)
+
+    overlap =
+      Query.filter(
+        BankReconciliation,
+        bank_account_id == ^account_id and statement_start_date <= ^end_date and
+          statement_end_date >= ^start_date
+      )
+
+    # A legacy pair of overlapping drafts may still exist. The first may close;
+    # the second cannot create another completed report for the same period.
+    overlap =
+      if changeset.action_type == :create,
+        do: overlap,
+        else: Query.filter(overlap, status == "completed")
+
+    with {:ok, _account} <- lock_account(account_id, opts),
+         {:ok, false} <- Ash.exists(overlap, opts) do
+      changeset
+    else
+      {:ok, true} ->
+        Changeset.add_error(changeset,
+          field: :statement_start_date,
+          message: "This account already has a reconciliation for this period."
+        )
+
+      {:error, error} ->
+        Changeset.add_error(changeset, error)
+    end
+  end
+
+  defp lock_account(account_id, opts) do
+    query = BankAccount |> Query.select([:id, :currency]) |> Query.lock(:for_update)
+    Banking.get_bank_account(account_id, Keyword.put(opts, :query, query))
+  end
 
   @doc "Opens a feed statement using posted book activity through the statement end."
   def start_statement(account_id, tenant, start_date, end_date, amount, actor) do
@@ -63,9 +104,9 @@ defmodule Backfill.Banking.CurrencyReconciliation do
     Ash.transact(
       BankReconciliation,
       fn ->
-        with {:ok, statement} <-
+        with {:ok, account} <- lock_account(bank_account_id, opts),
+             {:ok, statement} <-
                Banking.get_bank_reconciliation(expected.id, Keyword.put(opts, :query, query)),
-             {:ok, account} <- Banking.get_bank_account(bank_account_id, opts),
              {:ok, balances} <-
                book_balances(
                  account,
@@ -119,6 +160,12 @@ defmodule Backfill.Banking.CurrencyReconciliation do
   end
 
   defp refresh_book_snapshot(statement, balances, opts) do
+    with {:ok, updated} <-
+           Banking.update_bank_reconciliation(statement, book_snapshot(statement, balances), opts),
+         do: {:review, updated}
+  end
+
+  defp book_snapshot(statement, balances) do
     # Keep the reviewed exchange rate, fees and functional statement valuation.
     recalculated =
       amounts(
@@ -134,19 +181,80 @@ defmodule Backfill.Banking.CurrencyReconciliation do
         functional_tolerance: statement.functional_tolerance
       )
 
-    attrs =
-      recalculated
-      |> Map.take([
-        :ending_book_balance,
-        :functional_ending_book_balance,
-        :difference,
-        :functional_difference,
-        :fx_residual
-      ])
-      |> Map.put(:beginning_balance, balances.opening)
+    recalculated
+    |> Map.take([
+      :ending_book_balance,
+      :functional_ending_book_balance,
+      :difference,
+      :functional_difference,
+      :fx_residual
+    ])
+    |> Map.put(:beginning_balance, balances.opening)
+  end
 
-    with {:ok, updated} <- Banking.update_bank_reconciliation(statement, attrs, opts),
-         do: {:review, updated}
+  @doc "Verifies the book snapshot and selected feed transactions inside the final statement write."
+  def verify_completed_statement(statement, actor) do
+    opts = [tenant: statement.tenant_id, actor: actor, authorize?: true]
+
+    with {:ok, account} <- Banking.get_bank_account(statement.bank_account_id, opts),
+         {:ok, balances} <-
+           book_balances(
+             account,
+             statement.statement_start_date,
+             statement.statement_end_date,
+             opts
+           ),
+         true <- account.currency == statement.statement_currency and balanced?(statement),
+         true <-
+           Enum.all?(book_snapshot(statement, balances), fn {field, value} ->
+             not is_nil(Map.get(statement, field)) and
+               Decimal.equal?(Map.fetch!(statement, field), value)
+           end),
+         :ok <- verify_selections(statement, opts) do
+      {:ok, statement}
+    else
+      false ->
+        {:error,
+         InvalidAttribute.exception(
+           field: :difference,
+           message: "Review the current book balance before completing the statement."
+         )}
+
+      {:error, {:currency_mismatch, _}} ->
+        {:error,
+         InvalidAttribute.exception(
+           field: :statement_currency,
+           message: "The posted transactions include a different currency."
+         )}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp verify_selections(statement, opts) do
+    ids = statement.reconciled_transaction_ids || []
+    from = DateTime.new!(statement.statement_start_date, ~T[00:00:00], "Etc/UTC")
+    until = DateTime.new!(Date.add(statement.statement_end_date, 1), ~T[00:00:00], "Etc/UTC")
+
+    selected =
+      Query.filter(
+        BankTransaction,
+        id in ^ids and bank_account_id == ^statement.bank_account_id and status == :reconciled and
+          posted_at >= ^from and posted_at < ^until
+      )
+
+    with {:ok, count} <- Ash.count(selected, opts) do
+      if count == length(ids) and count == statement.transaction_count do
+        :ok
+      else
+        {:error,
+         InvalidAttribute.exception(
+           field: :reconciled_transaction_ids,
+           message: "Review the selected transactions before completing the statement."
+         )}
+      end
+    end
   end
 
   defp book_balances(account, start_date, end_date, opts) do

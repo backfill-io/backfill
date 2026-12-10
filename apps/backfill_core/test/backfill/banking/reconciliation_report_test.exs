@@ -26,11 +26,18 @@ defmodule Backfill.Banking.ReconciliationReportTest do
 
     transaction!(ctx.account, "not-selected", "120", nil, ~U[2026-01-03 01:00:00Z])
 
-    completed =
+    draft =
       ctx.reconciliation
       |> Banking.add_reconciled_transaction!(expense.id, tenant: ctx.tenant.id)
       |> Banking.add_reconciled_transaction!(deposit.id, tenant: ctx.tenant.id)
-      |> Banking.complete_bank_reconciliation!(%{}, tenant: ctx.tenant.id)
+
+    # Historical statements could complete with a difference before feed completion enforced it.
+    completed =
+      Repo.with_tenant(ctx.tenant.id, fn ->
+        draft
+        |> Ecto.Changeset.change(status: "completed", completed_at: DateTime.utc_now())
+        |> Repo.update!()
+      end)
 
     # A feed row can be unreconciled independently after the report is complete.
     Banking.update_bank_transaction!(deposit, %{status: :posted}, tenant: ctx.tenant.id)
@@ -66,7 +73,7 @@ defmodule Backfill.Banking.ReconciliationReportTest do
              ReconciliationReport.read(ctx.tenant.id, ctx.actor, reconciliation.id)
 
     reconciliation =
-      ctx.reconciliation
+      reconciliation
       |> Banking.update_bank_reconciliation!(%{reconciled_transaction_ids: [foreign_currency.id]},
         tenant: ctx.tenant.id
       )

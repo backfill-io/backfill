@@ -45,7 +45,7 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
       })
       |> Banking.add_reconciled_transaction!(deposit.id, tenant: tenant.id)
       |> Banking.add_reconciled_transaction!(charge.id, tenant: tenant.id)
-      |> Banking.complete_bank_reconciliation!(tenant: tenant.id)
+      |> complete_legacy_feed_statement!()
 
     {:ok, view, html} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
     assert html =~ bank.name

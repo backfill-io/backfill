@@ -30,6 +30,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
   alias Ash.Changeset
   alias Ash.Error.Changes.InvalidAttribute
+  alias Backfill.Banking.CurrencyReconciliation
   alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Changes.EnsureGLStatementOrder
@@ -144,7 +145,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
     )
 
     validate(compare(:statement_end_date, greater_than_or_equal_to: :statement_start_date),
-      where: [action_is([:create_for_gl_account, :complete]), absent(:bank_account_id)],
+      where: [action_is([:create, :create_for_gl_account, :complete])],
       message: @invalid_period_message
     )
 
@@ -161,6 +162,13 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
   end
 
   changes do
+    change(
+      before_action(fn changeset, context ->
+        CurrencyReconciliation.check_period_available(changeset, Ash.Scope.to_opts(context))
+      end),
+      where: [action_is([:create, :complete]), present(:bank_account_id)]
+    )
+
     change(
       fn changeset, _context ->
         Changeset.change_new_attribute(
@@ -199,9 +207,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
           :add_reconciled_transaction,
           :remove_reconciled_transaction,
           :complete
-        ]),
-        present(:gl_account_id),
-        absent(:bank_account_id)
+        ])
       ]
     )
   end
@@ -233,12 +239,17 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
 
     destroy :destroy do
       primary?(true)
+      require_atomic?(false)
 
-      change(
-        filter(
-          expr(is_nil(gl_account_id) or not is_nil(bank_account_id) or status == "in_progress")
+      change(fn changeset, _ ->
+        Changeset.filter(
+          changeset,
+          expr(
+            status == "in_progress" and updated_at == ^changeset.data.updated_at and
+              (is_nil(bank_account_id) or reconciled_transaction_ids == [])
+          )
         )
-      )
+      end)
     end
 
     destroy :discard_gl_draft do
@@ -385,6 +396,13 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
         end),
         where: [present(:gl_account_id), absent(:bank_account_id)]
       )
+
+      change(
+        after_action(fn _changeset, statement, context ->
+          CurrencyReconciliation.verify_completed_statement(statement, context.actor)
+        end),
+        where: [present(:bank_account_id)]
+      )
     end
 
     create :create_for_gl_account do
@@ -449,6 +467,12 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       argument(:gl_account_id, :uuid, allow_nil?: false)
       filter(expr(gl_account_id == ^arg(:gl_account_id)))
       prepare(build(sort: [statement_end_date: :desc]))
+    end
+
+    read :open_for_bank_account do
+      argument(:bank_account_id, :uuid, allow_nil?: false)
+      filter(expr(bank_account_id == ^arg(:bank_account_id) and status == "in_progress"))
+      prepare(build(sort: [:statement_start_date, :inserted_at, :id], limit: 1))
     end
 
     read :open_for_gl_account do

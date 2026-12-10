@@ -125,6 +125,11 @@ defmodule BackfillWeb.BankAccountsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
+    socket =
+      if params["account_id"] != socket.assigns[:current_bank_account_id],
+        do: assign(socket, :reconciliation, nil),
+        else: socket
+
     case socket.assigns.live_action do
       :show_transaction ->
         handle_show_transaction(params, socket)

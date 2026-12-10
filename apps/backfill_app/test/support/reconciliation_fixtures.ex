@@ -4,7 +4,8 @@ defmodule BackfillWeb.ReconciliationFixtures do
   @moduledoc false
 
   alias Backfill.Domains.{Banking, Ledger}
-  alias Backfill.Resources.Finance.{Account, BankAccount}
+  alias Backfill.Repo
+  alias Backfill.Resources.Finance.{Account, BankAccount, BankReconciliation}
 
   def gl_account!(tenant, attrs \\ %{}) do
     defaults = %{
@@ -74,6 +75,16 @@ defmodule BackfillWeb.ReconciliationFixtures do
   def completed_reconciliation!(tenant, %BankAccount{} = account, attrs) do
     tenant
     |> reconciliation!(account, attrs)
-    |> Banking.complete_bank_reconciliation!(tenant: tenant.id)
+    |> complete_legacy_feed_statement!()
+  end
+
+  # Report fixtures include historical statements that today's completion action rejects.
+  def complete_legacy_feed_statement!(%BankReconciliation{bank_account_id: id} = draft)
+      when not is_nil(id) do
+    Repo.with_tenant(draft.tenant_id, fn ->
+      draft
+      |> Ecto.Changeset.change(status: "completed", completed_at: DateTime.utc_now())
+      |> Repo.update!()
+    end)
   end
 end

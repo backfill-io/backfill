@@ -45,7 +45,11 @@ defmodule BackfillWeb.ReportsLive.ReconciliationIndexLiveTest do
          context do
       %{conn: conn, tenant: tenant, gl_account: gl_account, bank: bank} = context
 
-      reconciliation!(tenant, bank)
+      reconciliation!(tenant, bank, %{
+        statement_start_date: ~D[2026-02-01],
+        statement_end_date: ~D[2026-02-28]
+      })
+
       other = Backfill.TenantsFixtures.tenant_fixture()
       completed_reconciliation!(other, gl_account!(other))
 

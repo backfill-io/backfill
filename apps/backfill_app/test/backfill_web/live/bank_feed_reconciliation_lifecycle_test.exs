@@ -6,7 +6,7 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
   import BackfillWeb.ReconciliationFixtures
   import Phoenix.LiveViewTest
 
-  alias Backfill.Banking.ReconciliationReport
+  alias Backfill.Banking.{CurrencyReconciliation, ReconciliationReport}
   alias Backfill.Domains.Banking
   alias BackfillWeb.Api.BankTransactions.Controller
 
@@ -15,6 +15,75 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
   setup %{tenant: tenant, conn: conn} do
     Backfill.Repo.put_tenant(tenant.id)
     %{account: bank_account!(tenant), opts: [tenant: tenant.id, actor: conn.assigns.actor]}
+  end
+
+  test "cancel, resume and reconnect retain the original draft and its selection", ctx do
+    tx = post!(ctx)
+    {:ok, view, _} = live(ctx.conn, ~p"/banking/#{ctx.account.id}")
+    begin_statement(view)
+    checkbox = "#transactions-table-row-#{tx.id} input[type=checkbox]"
+    view |> element(checkbox) |> render_click()
+    assert has_element?(view, checkbox <> "[checked]")
+    view |> element("button[phx-click=cancel_reconciliation]") |> render_click()
+    refute has_element?(view, "button[phx-click=complete_reconciliation]")
+    view |> element("[phx-click=start_reconciliation]") |> render_click()
+    assert has_element?(view, "button[phx-click=complete_reconciliation]")
+    assert has_element?(view, checkbox <> "[checked]:not([disabled])")
+    refute has_element?(view, "#reconcile-form")
+
+    {:ok, resumed, _} = live(ctx.conn, ~p"/banking/#{ctx.account.id}")
+    assert has_element?(resumed, checkbox <> "[checked]")
+    refute has_element?(resumed, "button[phx-click=discard_reconciliation]")
+    assert [_] = Banking.list_bank_reconciliations!(ctx.opts)
+    assert {:error, error} = start(ctx, "100")
+    assert Exception.message(error) =~ "already has a reconciliation"
+    resumed |> element("button[phx-click=complete_reconciliation]") |> render_click()
+
+    assert [%{status: "completed", reconciled_transaction_ids: [id]}] =
+             Banking.list_bank_reconciliations!(ctx.opts)
+
+    assert id == tx.id
+    assert {:error, _} = start(ctx, "100")
+  end
+
+  test "an empty resumed draft can be discarded before correcting the statement", ctx do
+    {:ok, draft} = start(ctx, "10")
+    {:ok, view, _} = live(ctx.conn, ~p"/banking/#{ctx.account.id}")
+    view |> element("button[phx-click=discard_reconciliation][data-confirm]") |> render_click()
+    assert has_element?(view, "#flash-info", "Reconciliation draft discarded.")
+    assert [] = Banking.list_bank_reconciliations!(ctx.opts)
+    {:ok, replacement} = start(ctx, "0")
+    refute replacement.id == draft.id
+  end
+
+  test "two existing overlapping drafts cannot both become completed reports", ctx do
+    {:ok, january} = start(ctx, "0")
+
+    {:ok, february} =
+      CurrencyReconciliation.start_statement(
+        ctx.account.id,
+        ctx.tenant,
+        ~D[2026-02-01],
+        ~D[2026-02-28],
+        Decimal.new(0),
+        ctx.opts[:actor]
+      )
+
+    # Older releases allowed multiple drafts for the same account and dates.
+    duplicate =
+      Backfill.Repo.with_tenant(ctx.tenant.id, fn ->
+        february
+        |> Ecto.Changeset.change(
+          statement_start_date: january.statement_start_date,
+          statement_end_date: january.statement_end_date
+        )
+        |> Backfill.Repo.update!()
+      end)
+
+    assert {:ok, _completed} = Banking.complete_bank_reconciliation(january, ctx.opts)
+    assert {:error, error} = Banking.complete_bank_reconciliation(duplicate, ctx.opts)
+    assert Exception.message(error) =~ "already has a reconciliation"
+    assert :ok = Banking.destroy_bank_reconciliation(duplicate, ctx.opts)
   end
 
   test "API undo updates the open statement and requires a fresh review before completion", ctx do
@@ -42,6 +111,44 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
 
     assert {:ok, %{cleared_transactions: []}} =
              ReconciliationReport.read(ctx.tenant.id, ctx.opts[:actor], id)
+  end
+
+  test "direct feed completion checks the live books, differences and selection status", ctx do
+    assert {:ok, draft} = start(ctx, "100")
+    assert {:error, _} = Banking.complete_bank_reconciliation(draft, ctx.opts)
+
+    forged =
+      Banking.update_bank_reconciliation!(
+        draft,
+        %{difference: 0, functional_difference: 0},
+        ctx.opts
+      )
+
+    assert {:error, _} = Banking.complete_bank_reconciliation(forged, ctx.opts)
+
+    tx = post!(ctx)
+
+    assert {:ok, {:review, refreshed}} =
+             CurrencyReconciliation.complete_statement(forged, ctx.account.id, ctx.opts[:actor])
+
+    selected = Banking.add_reconciled_transaction!(refreshed, tx.id, ctx.opts)
+    assert {:error, error} = Banking.complete_bank_reconciliation(selected, ctx.opts)
+    assert Exception.message(error) =~ "selected transactions"
+
+    corrected = Banking.remove_reconciled_transaction!(selected, tx.id, ctx.opts)
+    assert {:error, _} = Banking.complete_bank_reconciliation(refreshed, ctx.opts)
+    assert {:ok, completed} = Banking.complete_bank_reconciliation(corrected, ctx.opts)
+
+    assert {:error, _} =
+             Banking.update_bank_reconciliation(
+               completed,
+               %{statement_ending_balance: 500},
+               ctx.opts
+             )
+
+    assert {:error, _} = Banking.add_reconciled_transaction(completed, tx.id, ctx.opts)
+    assert {:error, _} = Banking.complete_bank_reconciliation(completed, ctx.opts)
+    assert {:error, _} = Banking.destroy_bank_reconciliation(completed, ctx.opts)
   end
 
   defp post!(ctx) do
@@ -72,5 +179,16 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
       "statement_ending_balance" => "100"
     })
     |> render_submit()
+  end
+
+  defp start(ctx, amount) do
+    CurrencyReconciliation.start_statement(
+      ctx.account.id,
+      ctx.tenant,
+      ~D[2026-01-01],
+      ~D[2026-01-31],
+      Decimal.new(amount),
+      ctx.opts[:actor]
+    )
   end
 end

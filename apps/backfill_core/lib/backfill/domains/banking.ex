@@ -95,6 +95,13 @@ defmodule Backfill.Domains.Banking do
 
       define(:create_gl_reconciliation, action: :create_for_gl_account)
 
+      define(:open_feed_reconciliation,
+        action: :open_for_bank_account,
+        args: [:bank_account_id],
+        get?: true,
+        not_found_error?: false
+      )
+
       define(:open_gl_reconciliation,
         action: :open_for_gl_account,
         args: [:gl_account_id],

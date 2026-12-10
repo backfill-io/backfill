@@ -6,6 +6,8 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
   import Backfill.ApiClientsFixtures
 
   alias Backfill.Domains.Banking
+  alias Backfill.Domains.Ledger
+  alias Backfill.Stripe.FinancialConnections.EventHandler
   alias Backfill.TenantsFixtures
 
   use Oban.Testing, repo: Backfill.Repo
@@ -28,6 +30,53 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
       end)
 
       %{client: client}
+    end
+
+    test "ownership-verified webhook retains an adopted user-selected ledger", %{
+      conn: conn,
+      client: client
+    } do
+      tenant = client.tenant
+
+      {:ok, gl} =
+        Ledger.create_canonical_account(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: Ecto.UUID.generate(),
+            name: "Corporate card clearing",
+            type: "liability",
+            sub_type: "credit_card"
+          },
+          tenant: tenant.id
+        )
+
+      existing = manual_account!(tenant, "selected-gl", %{gl_account_id: gl.id})
+
+      provider = fc_account("fca_webhook_review", "cus_owned")
+      stub_stripe([provider], [fc_customer("cus_owned", tenant.id)])
+
+      assert %{"accounts_created" => 1} =
+               conn |> link_accounts(client, [provider["id"]]) |> json_response(200)
+
+      assert Banking.get_bank_account!(existing.id, tenant: tenant.id).gl_account_id == gl.id
+
+      provider = put_in(provider, ["balance", "current"], %{"usd" => 55_555})
+
+      event = %{
+        "type" => "financial_connections.account.created",
+        "data" => %{"object" => provider}
+      }
+
+      assert {:ok, _} =
+               EventHandler.handle_event(event,
+                 tenant: tenant
+               )
+
+      refreshed = Banking.get_bank_account!(existing.id, tenant: tenant.id)
+      assert refreshed.gl_account_id == gl.id
+      assert Decimal.equal?(refreshed.current_balance, "555.55")
+      assert_audited(client, existing.id, "bank_account")
     end
 
     test "linking an owned account without balances returns pending", %{
@@ -276,7 +325,10 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
           currency: "USD"
         },
         attrs
-      ), tenant: tenant.id, authorize?: false)
+      ),
+      tenant: tenant.id,
+      authorize?: false
+    )
   end
 
   defp assert_audited(client, resource_id, resource_type) do

@@ -3,9 +3,11 @@
 defmodule Backfill.Stripe.FinancialConnections.EventHandlerTest do
   use Backfill.DataCase, async: false
 
+  alias Backfill.Actor
   alias Backfill.Domains.Banking
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
+  alias Backfill.Stripe.FinancialConnections.AccountLink
   alias Backfill.Stripe.FinancialConnections.EventHandler
   alias Backfill.TenantsFixtures
   alias Backfill.Workers.FcAccountLinkWorker
@@ -82,6 +84,13 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandlerTest do
     assert_receive {:stripe_request, %{method: "POST", path: ^subscribe_path}}
   end
 
+  test "a banking reader cannot schedule deferred linking", %{tenant: tenant} do
+    account = account_created_event("fca_read_only")["data"]["object"] |> Map.delete("balance")
+    reader = Actor.for_api_client(tenant, scopes: ["banking:read"])
+    assert {:error, :forbidden} = AccountLink.link_accounts([account], tenant.id, reader)
+    refute Enum.any?(Repo.all(Oban.Job), &(&1.worker == "Backfill.Workers.FcAccountLinkWorker"))
+  end
+
   test "missing balance defers linking and the worker uses fresh Stripe currency", %{
     tenant: tenant
   } do
@@ -136,9 +145,26 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandlerTest do
       end
     )
 
+    # A manual account can appear after the initial callback, while the job is waiting for a balance.
+    manual =
+      Banking.create_bank_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "manual",
+          source_id: "pending-manual",
+          institution_name: ready["institution_name"],
+          name: "Operating",
+          mask: ready["last4"],
+          account_type: "checking",
+          currency: "JPY"
+        },
+        tenant: tenant.id
+      )
+
     assert :ok = FcAccountLinkWorker.perform(job)
     accounts = Banking.list_bank_accounts!(tenant: tenant.id, authorize?: false)
     assert [linked] = Enum.filter(accounts, &(&1.source_id == account["id"]))
+    assert linked.id == manual.id
     assert linked.currency == "JPY"
     assert Decimal.equal?(linked.current_balance, "12345")
     assert linked.gl_account_id

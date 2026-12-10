@@ -8,6 +8,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
 
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Money.Currency
+  alias Backfill.Permissions
   alias BackfillWeb.AccountRegisterLive.Data
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.Components.DateRangePicker
@@ -21,7 +22,13 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   # ============================================================================
 
   def register_page(assigns) do
-    assigns = assign(assigns, :is_cash_account, Data.is_cash_account?(assigns.account))
+    assigns =
+      assigns
+      |> assign(:is_cash_account, Data.is_cash_account?(assigns.account))
+      |> assign(
+        :can_set_balance?,
+        Permissions.permitted_in_tenant?(assigns.actor, assigns.tenant.id, "ledger:write")
+      )
 
     ~H"""
     <div class="h-full flex flex-col bg-base-200 relative">
@@ -106,6 +113,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                 show_save_modal={@show_save_modal}
               />
               <button
+                :if={@can_set_balance?}
                 phx-click="open_set_balance_modal"
                 class="btn btn-ghost btn-sm"
               >
@@ -391,7 +399,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
       <% end %>
 
       <%!-- Set Balance Modal --%>
-      <%= if @show_set_balance_modal do %>
+      <%= if @show_set_balance_modal and @can_set_balance? do %>
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div class="bg-base-100 rounded-lg shadow-xl w-full max-w-md mx-4" phx-click-away="close_set_balance_modal">
             <div class="px-6 py-4 border-b border-neutral">

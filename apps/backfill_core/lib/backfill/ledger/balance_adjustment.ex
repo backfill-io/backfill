@@ -241,6 +241,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   def set_balance(tenant, account, value, %Date{} = as_of_date, opts) do
     actor = opts[:actor]
     Permissions.authorize_tenant!(actor, tenant.id, "finance:read")
+    Permissions.authorize_tenant!(actor, tenant.id, "ledger:write")
     read_opts = [tenant: tenant.id, actor: actor, authorize?: true]
 
     with {:ok, target} <- cast_target_balance(value, tenant.functional_currency) do

@@ -95,6 +95,11 @@ defmodule Backfill.Ledger.BalanceAdjustmentTest do
                BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, 10, @date, actor: actor)
     end
 
+    reader = Actor.for_api_client(ctx.tenant, scopes: ["finance:read"])
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             BalanceAdjustment.set_balance(ctx.tenant, ctx.cash, 0, @date, actor: reader)
+
     assert [] == Ledger.list_journal_entries!(ctx.opts)
   end
 

@@ -24,10 +24,11 @@ defmodule Backfill.CredoDiffTest do
     git!(dir, ~w(init -q))
     git!(dir, ~w(add .))
     git!(dir, ~w(commit -qm base))
+    git!(dir, ~w(update-ref refs/remotes/origin/review-base HEAD))
 
     cache = Path.join(dir, "baseline")
     File.write!(cache, "incomplete cache")
-    assert {cold, 0} = credo(dir, cache)
+    assert {cold, 0} = credo(dir, cache, "origin/review-base")
     assert cold =~ "Saved strict Credo baseline"
 
     File.write!(
@@ -52,10 +53,10 @@ defmodule Backfill.CredoDiffTest do
     assert changed =~ "added no issues"
   end
 
-  defp credo(dir, cache) do
+  defp credo(dir, cache, base \\ "HEAD") do
     beams = Path.expand("lib/*/ebin", Mix.Project.build_path())
 
-    System.cmd("elixir", ["-pa", beams, @script, "HEAD"],
+    System.cmd("elixir", ["-pa", beams, @script, base],
       cd: dir,
       env: [{"BACKFILL_CREDO_BASELINE", cache}, {"ELIXIR_ERL_OPTIONS", "+S 2:2"}],
       stderr_to_stdout: true

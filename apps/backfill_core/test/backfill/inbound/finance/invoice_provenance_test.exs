@@ -68,6 +68,29 @@ defmodule Backfill.Inbound.Finance.InvoiceProvenanceTest do
     %{tenant: tenant, connection: connection, context: context}
   end
 
+  test "a system command can refetch its invoice by ID only within its tenant", context do
+    alias Backfill.Provenance.Adapters.Invoice, as: Adapter
+
+    result =
+      process!(
+        context.tenant,
+        payload(context.connection.id, "10.00"),
+        context.context,
+        event(context.context, 1, "adapter-lookup")
+      )
+
+    assert %Invoice{id: id} = Adapter.get_document(context.tenant.id, result.document_id)
+    assert id == result.document_id
+
+    other = TenantsFixtures.committed_tenant_fixture()
+    assert Adapter.get_document(other.id, id) == nil
+    assert Adapter.get_document(context.tenant.id, Ecto.UUID.generate()) == nil
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Adapter.get_document(context.tenant.id, "invalid-uuid")
+    end
+  end
+
   test "shared writer versions the accepted customer address snapshot exactly once", context do
     {:ok, customer} =
       Finance.create_canonical_customer(

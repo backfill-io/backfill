@@ -112,6 +112,14 @@ defmodule Backfill.Inbound.Finance.JournalEntryWorkflowTest do
                args: %{"version_id" => hd(versions).id}
              ) == []
 
+      assert %{id: id} =
+               Backfill.Provenance.Adapters.ManualJournalEntry.get_document(
+                 context.tenant.id,
+                 first.id
+               )
+
+      assert id == first.id
+
       loaded = Ash.load!(first, :lines, tenant: context.tenant.id, actor: context.actor)
 
       assert Enum.map(loaded.lines, & &1.account_id) |> Enum.sort() ==
@@ -453,6 +461,11 @@ defmodule Backfill.Inbound.Finance.JournalEntryWorkflowTest do
 
       {:ok, policy} =
         Ledger.create_journal_entry(policy_attrs, tenant: context.tenant.id, authorize?: false)
+
+      assert Backfill.Provenance.Adapters.ManualJournalEntry.get_document(
+               context.tenant.id,
+               policy.id
+             ) == nil
 
       assert {:error, :manual_journal_bootstrap_target_missing} =
                JournalEntryWorkflow.post(policy,

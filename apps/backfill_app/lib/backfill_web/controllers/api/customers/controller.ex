@@ -17,6 +17,7 @@ defmodule BackfillWeb.Api.Customers.Controller do
   import Backfill.MapUtils, only: [maybe_put: 3]
 
   alias Backfill.Contracts.Surface.Customer, as: Contract
+  alias Backfill.Domains.Finance
   alias Backfill.Resources.Finance.Customer
   alias BackfillWeb.Api.ControllerHelpers, as: H
 
@@ -55,19 +56,10 @@ defmodule BackfillWeb.Api.Customers.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    case Customer
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
-      {:ok, nil} ->
-        {:error, {:not_found, "Customer not found"}}
-
-      {:ok, record} ->
-        conn
-        |> put_status(:ok)
-        |> json(H.serialize_record(record, Contract))
-
-      {:error, _} ->
-        {:error, {:server_error, "Failed to fetch customer"}}
+    with {:ok, record} <- fetch_customer(id, tenant_id, actor) do
+      conn
+      |> put_status(:ok)
+      |> json(H.serialize_record(record, Contract))
     end
   end
 
@@ -76,7 +68,7 @@ defmodule BackfillWeb.Api.Customers.Controller do
     actor = conn.assigns.actor
 
     with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
-      case Backfill.Domains.Finance.create_canonical_customer(ingest_params,
+      case Finance.create_canonical_customer(ingest_params,
              tenant: tenant_id,
              actor: actor
            ) do
@@ -95,43 +87,34 @@ defmodule BackfillWeb.Api.Customers.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    case Customer
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
-      {:ok, nil} ->
-        {:error, {:not_found, "Customer not found"}}
+    with {:ok, record} <- fetch_customer(id, tenant_id, actor) do
+      update_attrs =
+        %{}
+        |> maybe_put(:name, params["name"])
+        |> maybe_put(:company_name, params["company_name"])
+        |> maybe_put(:email, params["email"])
+        |> maybe_put(:phone, params["phone"])
+        |> maybe_put(:currency, params["currency"])
+        |> maybe_put(:tax_exempt, params["tax_exempt"])
+        |> maybe_put(:description, params["description"])
+        |> maybe_put(:credit_limit, params["credit_limit"])
+        |> maybe_put(:sales_rep_id, params["sales_rep_id"])
+        |> maybe_put(:price_level_id, params["price_level_id"])
+        |> maybe_put(:category_ids, params["category_ids"])
+        |> maybe_put(:metadata, params["metadata"])
+        |> maybe_put(:address, params["address"])
+        |> maybe_put(:billing_address, params["billing_address"])
+        |> maybe_put(:shipping_address, params["shipping_address"])
 
-      {:ok, record} ->
-        update_attrs =
-          %{}
-          |> maybe_put(:name, params["name"])
-          |> maybe_put(:company_name, params["company_name"])
-          |> maybe_put(:email, params["email"])
-          |> maybe_put(:phone, params["phone"])
-          |> maybe_put(:currency, params["currency"])
-          |> maybe_put(:tax_exempt, params["tax_exempt"])
-          |> maybe_put(:description, params["description"])
-          |> maybe_put(:credit_limit, params["credit_limit"])
-          |> maybe_put(:sales_rep_id, params["sales_rep_id"])
-          |> maybe_put(:price_level_id, params["price_level_id"])
-          |> maybe_put(:category_ids, params["category_ids"])
-          |> maybe_put(:metadata, params["metadata"])
-          |> maybe_put(:address, params["address"])
-          |> maybe_put(:billing_address, params["billing_address"])
-          |> maybe_put(:shipping_address, params["shipping_address"])
+      case Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
+        {:ok, updated} ->
+          conn
+          |> put_status(:ok)
+          |> json(H.serialize_record(updated, Contract))
 
-        case Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
-          {:ok, updated} ->
-            conn
-            |> put_status(:ok)
-            |> json(H.serialize_record(updated, Contract))
-
-          {:error, error} ->
-            {:error, {:invalid_payload, H.format_ash_error(error)}}
-        end
-
-      {:error, _} ->
-        {:error, {:server_error, "Failed to fetch customer"}}
+        {:error, error} ->
+          {:error, {:invalid_payload, H.format_ash_error(error)}}
+      end
     end
   end
 
@@ -139,25 +122,29 @@ defmodule BackfillWeb.Api.Customers.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    case Customer
-         |> filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
-      {:ok, nil} ->
-        {:error, {:not_found, "Customer not found"}}
+    with {:ok, record} <- fetch_customer(id, tenant_id, actor) do
+      case Ash.destroy(record, actor: actor, tenant: tenant_id) do
+        :ok ->
+          conn
+          |> put_status(:ok)
+          |> json(H.serialize_deleted(id, Contract))
 
-      {:ok, record} ->
-        case Ash.destroy(record, actor: actor, tenant: tenant_id) do
-          :ok ->
-            conn
-            |> put_status(:ok)
-            |> json(H.serialize_deleted(id, Contract))
+        {:error, _} ->
+          {:error, {:server_error, "Failed to delete customer"}}
+      end
+    end
+  end
 
-          {:error, _} ->
-            {:error, {:server_error, "Failed to delete customer"}}
-        end
-
-      {:error, _} ->
-        {:error, {:server_error, "Failed to fetch customer"}}
+  defp fetch_customer(id, tenant_id, actor) do
+    case Finance.get_canonical_customer(id,
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true,
+           not_found_error?: false
+         ) do
+      {:ok, nil} -> {:error, {:not_found, "Customer not found"}}
+      {:ok, record} -> {:ok, record}
+      {:error, _} -> {:error, {:server_error, "Failed to fetch customer"}}
     end
   end
 

@@ -17,6 +17,11 @@ defmodule Backfill.Provenance.ResourceAdapter do
   @callback document_type() :: String.t()
   @callback normalize_canonical(term()) :: term()
   @callback locate_document(Ecto.UUID.t(), map()) :: struct() | nil
+
+  @doc """
+  Fetches a document within the tenant and authority of the enclosing provenance command.
+  A missing record returns nil. Other read failures abort the command.
+  """
   @callback get_document(Ecto.UUID.t(), Ecto.UUID.t()) :: struct() | nil
 
   @callback prepare_dependencies(map(), keyword()) ::

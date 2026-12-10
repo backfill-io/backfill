@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.SalesReceipt do
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
   alias Backfill.Documents.{LinesPersistence, Versioning}
+  alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.SalesReceipt, as: SalesReceiptCodec
@@ -80,12 +81,11 @@ defmodule Backfill.Provenance.Adapters.SalesReceipt do
 
   @impl true
   def get_document(tenant_id, document_id) do
-    SalesReceipt
-    |> where(
-      [memo],
-      memo.tenant_id == ^tenant_id and memo.id == ^document_id
+    Finance.get_sales_receipt!(document_id,
+      tenant: tenant_id,
+      authorize?: false,
+      not_found_error?: false
     )
-    |> Repo.one()
   end
 
   @impl true

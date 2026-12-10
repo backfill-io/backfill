@@ -243,6 +243,45 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
     end
   end
 
+  test "individual reads and mutations return not found for another tenant's customer", %{
+    conn: conn
+  } do
+    caller = api_client_fixture()
+    owner = api_client_fixture()
+    customer = customer_fixture(owner.tenant)
+    path = "/v1/customers/#{customer.id}"
+
+    for response <- [
+          get(bearer_auth(conn, caller), path),
+          put(bearer_auth(conn, caller), path, %{"name" => "Changed"}),
+          delete(bearer_auth(conn, caller), path)
+        ] do
+      assert %{"code" => "not_found", "message" => "Customer not found"} =
+               json_response(response, 404)
+    end
+
+    assert Finance.get_canonical_customer!(customer.id, tenant: owner.tenant.id).name ==
+             customer.name
+  end
+
+  test "a client without finance read cannot fetch or mutate its tenant's customer", %{conn: conn} do
+    writer = api_client_fixture(%{scopes: ["finance:write"]})
+    customer = customer_fixture(writer.tenant)
+    path = "/v1/customers/#{customer.id}"
+
+    for response <- [
+          get(bearer_auth(conn, writer), path),
+          put(bearer_auth(conn, writer), path, %{"name" => "Changed"}),
+          delete(bearer_auth(conn, writer), path)
+        ] do
+      assert %{"code" => "server_error", "message" => "Failed to fetch customer"} =
+               json_response(response, 500)
+    end
+
+    assert Finance.get_canonical_customer!(customer.id, tenant: writer.tenant.id).name ==
+             customer.name
+  end
+
   defp customer_fixture(tenant, attrs \\ %{}) do
     {:ok, customer} =
       Finance.create_canonical_customer(

@@ -10,6 +10,48 @@ defmodule BackfillWeb.Canonical.OrderActionsTest do
 
   setup [:register_and_log_in_user]
 
+  for {first, second, status} <- [
+        {"approve_po", "reject_po", :approved},
+        {"reject_po", "approve_po", :rejected}
+      ] do
+    test "a stale purchase order tab shows the #{status} decision in the detail and list",
+         %{
+           conn: conn,
+           tenant: tenant
+         } do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+      order =
+        FinanceFixtures.create_purchase_order!(
+          %{
+            tenant_id: tenant.id,
+            currency: "USD",
+            total_amount: Decimal.new("25"),
+            issued_at: DateTime.utc_now()
+          },
+          opts
+        )
+        |> Procurement.submit_purchase_order!(opts)
+
+      {:ok, first_tab, _} = live(conn, ~p"/purchase-orders/#{order.id}")
+      {:ok, second_tab, _} = live(conn, ~p"/purchase-orders/#{order.id}")
+
+      first_tab |> element("#po-show button[phx-click=#{unquote(first)}]") |> render_click()
+      second_tab |> element("#po-show button[phx-click=#{unquote(second)}]") |> render_click()
+
+      status = unquote(status)
+      label = status |> Atom.to_string() |> String.capitalize()
+      assert render(second_tab) =~ "This purchase order was already #{status}."
+      assert has_element?(second_tab, "#po-show", label)
+      assert has_element?(second_tab, "#po-table tbody", label)
+      refute has_element?(second_tab, "#po-show button[phx-click=approve_po]")
+      refute has_element?(second_tab, "#po-show button[phx-click=reject_po]")
+
+      assert %{approval_status: ^status} =
+               Procurement.get_canonical_purchase_order!(order.id, opts)
+    end
+  end
+
   for {kind, path, event, label} <- [
         {:quote, "/quotes", "quote", "Quote"},
         {:purchase_order, "/purchase-orders", "po", "Purchase order"}

@@ -39,8 +39,10 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
       {:ok, record} ->
         transition = transition(action, kind, socket)
 
+        result = perform(record, transition, opts)
+
         socket =
-          case perform(record, transition, opts) do
+          case resolve_decision_conflict(result, record, action, opts) do
             :ok ->
               socket |> refresh.() |> put_flash(:success, "#{order.label} deleted")
 
@@ -49,6 +51,12 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
               |> assign(order.selected, updated)
               |> refresh.()
               |> put_flash(:success, "#{order.label} #{status(transition)}")
+
+            {:already_decided, current} ->
+              socket
+              |> assign(order.selected, current)
+              |> refresh.()
+              |> put_flash(:error, "This purchase order was already #{current.approval_status}.")
 
             {:error, reason} ->
               put_flash(socket, :error, error_message(reason, transition, order.label))
@@ -60,6 +68,32 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
         {:noreply, put_flash(socket, :error, "#{order.label} not found")}
     end
   end
+
+  # A decision may commit between this tab's read and its update. Only report
+  # the saved outcome after a status conflict and a fresh, authorized read.
+  defp resolve_decision_conflict(
+         {:error, %Ash.Error.Invalid{errors: errors}} = result,
+         %PurchaseOrder{id: id},
+         action,
+         opts
+       )
+       when action in [:approve, :approve_direct, :reject] do
+    with true <- Enum.any?(errors, &approval_status_conflict?/1),
+         {:ok, %{approval_status: status} = current} when status in [:approved, :rejected] <-
+           Procurement.get_canonical_purchase_order(id, opts) do
+      {:already_decided, current}
+    else
+      _ -> result
+    end
+  end
+
+  defp resolve_decision_conflict(result, _record, _action, _opts), do: result
+
+  defp approval_status_conflict?(%Ash.Error.Changes.InvalidAttribute{field: :approval_status}),
+    do: true
+
+  defp approval_status_conflict?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp approval_status_conflict?(_error), do: false
 
   defp order(:quote),
     do: %{label: "Quote", selected: :selected_quote, read: &Procurement.get_canonical_quote/2}

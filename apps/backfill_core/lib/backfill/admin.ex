@@ -34,14 +34,14 @@ defmodule Backfill.Admin do
     base =
       Tenant
       |> Ash.Query.for_read(:read)
-      |> Ash.Query.sort(inserted_at: :desc)
+      |> Ash.Query.sort(inserted_at: :desc, id: :asc)
 
     base = if search && search != "", do: filter_tenant_search(base, search), else: base
 
     Repo.with_cross_tenant_lookup(fn ->
-      all = Ash.read!(base)
-      total = length(all)
-      tenants = all |> Enum.drop((page - 1) * per_page) |> Enum.take(per_page)
+      total = Ash.count!(base)
+      offset = min(max(page - 1, 0) * per_page, total)
+      tenants = base |> Ash.Query.offset(offset) |> Ash.Query.limit(per_page) |> Ash.read!()
       {tenants, total}
     end)
   end

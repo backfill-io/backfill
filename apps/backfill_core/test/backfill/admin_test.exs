@@ -44,16 +44,16 @@ defmodule Backfill.AdminTest do
       assert tenants == []
     end
 
-    test "paginates results" do
-      # Create 3 tenants
-      for _ <- 1..3, do: AccountsFixtures.user_with_tenant_fixture()
-
-      {page1, total} = Admin.list_tenants(page: 1, per_page: 2)
-      assert total >= 3
-      assert length(page1) == 2
-
-      {page2, _total} = Admin.list_tenants(page: 2, per_page: 2)
-      assert page2 != []
+    test "paginates the filtered collection and returns its total even past the last page" do
+      prefix = "Pageable-#{System.unique_integer([:positive])}"
+      tenants = for n <- 1..3, do: TenantsFixtures.tenant_fixture(%{name: "#{prefix}-#{n}"})
+      {expected, 3} = Admin.list_tenants(search: prefix)
+      assert MapSet.new(expected, & &1.id) == MapSet.new(tenants, & &1.id)
+      assert {first, 3} = Admin.list_tenants(search: prefix, page: 1, per_page: 2)
+      assert {last, 3} = Admin.list_tenants(search: prefix, page: 2, per_page: 2)
+      assert length(first) == 2
+      assert first ++ last == expected
+      assert {[], 3} = Admin.list_tenants(search: prefix, page: 3, per_page: 2)
     end
   end
 

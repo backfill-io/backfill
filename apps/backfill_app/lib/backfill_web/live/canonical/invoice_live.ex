@@ -27,6 +27,8 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   alias Backfill.Extensions.PaymentLinks
   alias Backfill.Extensions.PaymentLinks.Service, as: PaymentLinkService
   alias Backfill.Finance.SalesList
+  alias Backfill.PDF.Filename
+  alias Backfill.PDF.InvoicePDF
   alias Backfill.Permissions
   alias Backfill.Resources.CanonicalUtils
   alias Backfill.Resources.CanonicalVersion
@@ -299,9 +301,9 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       customer = socket.assigns.invoice_customer
       line_items = socket.assigns.invoice_line_items
 
-      case Backfill.PDF.InvoicePDF.generate(invoice, customer, line_items) do
+      case InvoicePDF.generate(invoice, customer, line_items) do
         {:ok, pdf_binary} ->
-          filename = "invoice_#{invoice.document_number || String.slice(invoice.id, 0, 8)}.pdf"
+          filename = Filename.invoice(invoice, socket.assigns.tenant.name)
 
           {:noreply,
            socket

@@ -441,6 +441,30 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
     end
   end
 
+  test "signed financial statement downloads use the reporting cutoff and printed title", ctx do
+    period = %{"start_date" => "2025-02-01", "end_date" => "2025-02-28"}
+
+    for {route, params, title} <- [
+          {"balance_sheet", %{"as_of_date" => "2025-02-28"}, "Balance Sheet"},
+          {"income_statement", period, "Profit & Loss"},
+          {"cash_flow", period, "Statement of Cash Flows"}
+        ] do
+      assert %{"download_url" => url} =
+               ctx.conn
+               |> put_signature(ctx.client, "")
+               |> post("/v1/reports/#{route}/export_pdf", params)
+               |> json_response(201)
+
+      download = get(build_conn(), url)
+      assert "%PDF-" <> _ = response(download, 200)
+      assert response_content_type(download, :pdf) =~ "application/pdf"
+      name = "2025-02-28 - #{ctx.tenant.name} - #{title}.pdf"
+
+      assert get_resp_header(download, "content-disposition") ==
+               [BackfillWeb.DownloadHeaders.content_disposition("attachment", name)]
+    end
+  end
+
   describe "POST /v1/reports/trial_balance/export" do
     test "exports trial balance to CSV", %{conn: conn, client: client, tenant: tenant} do
       create_posted_entry(tenant.id, ~D[2025-01-15], [

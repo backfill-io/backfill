@@ -240,9 +240,10 @@ defmodule BackfillWeb.Api.ReportsController do
     tenant = conn.assigns.current_tenant
 
     with {:ok, report} <- generate_income_statement(tenant.id, params),
-         {:ok, export_id, file_name} <-
+         {:ok, export_id, file_name, download_name} <-
            Export.export_income_statement_pdf(tenant, report, company_name: tenant.name || "") do
-      download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+      download_url =
+        ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
       conn
       |> put_status(:created)
@@ -268,9 +269,10 @@ defmodule BackfillWeb.Api.ReportsController do
     tenant = conn.assigns.current_tenant
 
     with {:ok, report} <- generate_balance_sheet(tenant.id, params),
-         {:ok, export_id, file_name} <-
+         {:ok, export_id, file_name, download_name} <-
            Export.export_balance_sheet_pdf(tenant, report, company_name: tenant.name || "") do
-      download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+      download_url =
+        ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
       conn
       |> put_status(:created)
@@ -296,9 +298,10 @@ defmodule BackfillWeb.Api.ReportsController do
     tenant = conn.assigns.current_tenant
 
     with {:ok, report} <- generate_cash_flow(tenant.id, params),
-         {:ok, export_id, file_name} <-
+         {:ok, export_id, file_name, download_name} <-
            Export.export_cash_flow_statement_pdf(tenant, report, company_name: tenant.name || "") do
-      download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+      download_url =
+        ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
       conn
       |> put_status(:created)

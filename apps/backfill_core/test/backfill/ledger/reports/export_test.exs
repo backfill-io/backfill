@@ -374,9 +374,10 @@ defmodule Backfill.Ledger.Reports.ExportTest do
     test "generates PDF summary file", %{tenant: tenant} do
       report = form_1099_report(tenant.id)
 
-      assert {:ok, export_id, file_name} =
+      assert {:ok, export_id, file_name, download_name} =
                Export.export_form_1099_pdf(tenant, report, company_name: tenant.name)
 
+      assert download_name == "2025-12-31 - #{tenant.name} - Form 1099 Summary.pdf"
       assert String.contains?(file_name, "form_1099")
 
       file_path = Export.pdf_file_path_for_export(tenant.id, export_id)
@@ -544,10 +545,16 @@ defmodule Backfill.Ledger.Reports.ExportTest do
     test "finds cash-flow PDF export", %{tenant: tenant} do
       report = CashFlowStatement.generate(tenant.id, ~D[2025-01-01], ~D[2025-01-31])
 
-      assert {:ok, export_id, file_name} =
-               Export.export_cash_flow_statement_pdf(tenant, report,
-                 company_name: tenant.name || ""
-               )
+      assert {:ok, export_id, file_name, download_name} =
+               Export.export_cash_flow_statement_pdf(tenant, report)
+
+      assert download_name == "2025-01-31 - #{tenant.name} - Statement of Cash Flows.pdf"
+
+      assert {:ok, other_id, other_file_name, ^download_name} =
+               Export.export_cash_flow_statement_pdf(tenant, report)
+
+      assert export_id != other_id
+      assert file_name != other_file_name
 
       file_path = Export.pdf_file_path_for_export(tenant.id, export_id, file_name: file_name)
       assert file_path != nil

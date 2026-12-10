@@ -13,6 +13,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
   alias BackfillWeb.Canonical.InvoiceLive
   alias Phoenix.Component
   alias Phoenix.LiveView.Socket
+  alias Phoenix.LiveView.Utils
 
   setup [:register_and_log_in_user]
 
@@ -344,7 +345,10 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
               %{redirected: {:redirect, %{to: "/downloads/attachments?token=" <> _} = to}}} =
                InvoiceLive.handle_event("download_attachment", %{}, socket)
 
-      assert conn |> recycle() |> get(to.to) |> response(200) == "%PDF-invoice-source"
+      download = conn |> recycle() |> get(to.to)
+      assert response(download, 200) == "%PDF-invoice-source"
+      assert [header] = get_resp_header(download, "content-disposition")
+      assert header =~ ~s(filename="source.pdf")
     end
 
     test "refuses an invoice attachment whose path belongs to another tenant", %{
@@ -844,18 +848,23 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
   end
 
   describe "PDF download" do
-    @describetag skip:
-                   "waiting for lazy_html to upgrade Lexbor; interactive /invoices LiveView tests currently crash the BEAM"
     setup [:create_invoice]
 
-    test "triggers PDF download", %{conn: conn, invoice: invoice} do
-      {:ok, view, _html} = live(conn, ~p"/invoices?id=#{invoice.id}")
+    test "sends the generated PDF with the invoice date and number", ctx do
+      socket =
+        Component.assign(%Socket{},
+          tenant: ctx.tenant,
+          selected_invoice: ctx.invoice,
+          invoice_customer: ctx.customer,
+          invoice_line_items: []
+        )
 
-      html = view |> render_hook("download_pdf", %{})
+      assert {:noreply, socket} = InvoiceLive.handle_event("download_pdf", %{}, socket)
 
-      # Should trigger download, show invoice, or show error message
-      assert html =~ "Invoice" or html =~ "PDF" or html =~ invoice.document_number or
-               html =~ "select an invoice"
+      assert [["download_file", payload]] = Utils.get_push_events(socket)
+      assert %{content_type: "application/pdf", filename: filename, data: data} = payload
+      assert filename == "2026-04-01 - #{ctx.tenant.name} - INV-TEST-001 - Invoice.pdf"
+      assert {:ok, "%PDF-" <> _} = Base.decode64(data)
     end
   end
 

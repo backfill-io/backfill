@@ -103,7 +103,7 @@ defmodule BackfillWeb.CsvExportDownloadController do
          :ok <- validate_export_id(token_data, export_id),
          file_path when is_binary(file_path) <- find_pdf_export_file(token_data, export_id),
          {:ok, file_path} <- ExportPath.validate_existing_file(file_path) do
-      filename = Path.basename(file_path)
+      filename = Map.get(token_data, :download_name, Path.basename(file_path))
 
       conn
       |> put_resp_header("connection", "close")
@@ -142,18 +142,19 @@ defmodule BackfillWeb.CsvExportDownloadController do
     |> text("missing token")
   end
 
-  def sign_pdf_token!(tenant_id, export_id, file_name)
+  def sign_pdf_token!(tenant_id, export_id, file_name, download_name \\ nil)
       when is_binary(tenant_id) and is_binary(export_id) and is_binary(file_name) do
     Phoenix.Token.sign(BackfillWeb.Endpoint, pdf_token_salt(), %{
+      download_name: download_name || file_name,
       tenant_id: tenant_id,
       export_id: export_id,
       file_name: file_name
     })
   end
 
-  def pdf_download_url(tenant_id, export_id, file_name)
+  def pdf_download_url(tenant_id, export_id, file_name, download_name \\ nil)
       when is_binary(tenant_id) and is_binary(export_id) and is_binary(file_name) do
-    token = sign_pdf_token!(tenant_id, export_id, file_name)
+    token = sign_pdf_token!(tenant_id, export_id, file_name, download_name)
     ~p"/downloads/pdf_exports/#{export_id}?token=#{token}"
   end
 

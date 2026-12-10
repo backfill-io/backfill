@@ -33,6 +33,17 @@ defmodule BackfillWeb.ReportsLive.Form1099LiveTest do
       assert html =~ "Form 1099"
     end
 
+    test "downloads the PDF summary using the selected tax year", %{conn: conn, tenant: tenant} do
+      {:ok, view, _} = live(conn, ~p"/reports/form-1099?preset=custom&year=2024")
+      view |> element("#form-1099-export-pdf") |> render_click()
+      assert_push_event(view, "download_url", %{url: url})
+
+      download = conn |> recycle() |> get(url)
+      assert "%PDF-" <> _ = response(download, 200)
+      assert [header] = get_resp_header(download, "content-disposition")
+      assert header =~ ~s(filename="2024-12-31 - #{tenant.name} - Form 1099 Summary.pdf")
+    end
+
     test "exports csv for the loaded report", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/reports/form-1099")
 

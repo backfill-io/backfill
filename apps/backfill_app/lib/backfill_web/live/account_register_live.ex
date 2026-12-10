@@ -161,8 +161,9 @@ defmodule BackfillWeb.AccountRegisterLive do
   def handle_info({:reconciliation_balance_changed, reconciliation}, socket) do
     {:noreply,
      socket
-     |> Data.assign_reconciliation(reconciliation)
-     |> put_flash(:error, "The cleared balance changed. Review the statement again.")}
+     |> assign(:reconciliation, reconciliation)
+     |> put_flash(:error, "The cleared balance changed. Review the statement again.")
+     |> Data.load_transactions()}
   end
 
   @impl true
@@ -197,8 +198,9 @@ defmodule BackfillWeb.AccountRegisterLive do
       {:ok, {:balance_changed, reconciliation}} ->
         {:noreply,
          socket
-         |> Data.assign_reconciliation(reconciliation)
-         |> put_flash(:error, "The cleared balance changed. Review the adjustment again.")}
+         |> assign(:reconciliation, reconciliation)
+         |> put_flash(:error, "The cleared balance changed. Review the adjustment again.")
+         |> Data.load_transactions()}
 
       {:ok, completed} ->
         {:noreply,

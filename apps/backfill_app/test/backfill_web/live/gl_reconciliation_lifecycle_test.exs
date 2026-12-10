@@ -70,6 +70,61 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     assert [] == Ledger.list_journal_entries!(ctx.opts)
   end
 
+  test "completing after an external clearing refreshes eligible rows and earlier outstanding items",
+       ctx do
+    view = open_register(ctx)
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], "0")
+    complete = "button[phx-click='complete_reconciliation']:not([disabled])"
+    assert has_element?(view, complete)
+    [statement] = statements(ctx)
+
+    offset = gl_account!(ctx.tenant, %{name: "Offset"})
+    earlier = post_deposit!(ctx, offset, ~D[2025-12-31])
+    current = post_deposit!(ctx, offset, ~D[2026-01-15])
+    Banking.add_reconciled_transaction!(statement, earlier.id, ctx.opts)
+
+    row = "tr[phx-value-entry-id='#{current.id}']"
+    refute has_element?(view, row)
+    refute has_element?(view, "#earlier-outstanding")
+    view |> element(complete) |> render_click()
+
+    assert has_element?(
+             view,
+             "#flash-error",
+             "The cleared balance changed. Review the statement again."
+           )
+
+    assert has_element?(
+             view,
+             "#{row} input[phx-click='toggle_cleared']:not([disabled]):not([checked])"
+           )
+
+    assert has_element?(view, "#earlier-outstanding input[phx-value-id='#{earlier.id}'][checked]")
+  end
+
+  test "confirming a stale adjustment shows the entry cleared since the preview", ctx do
+    view = open_register(ctx)
+    preview_january_adjustment(view)
+    [statement] = statements(ctx)
+
+    offset = gl_account!(ctx.tenant, %{name: "Offset"})
+    current = post_deposit!(ctx, offset, ~D[2026-01-15])
+    Banking.add_reconciled_transaction!(statement, current.id, ctx.opts)
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+
+    assert has_element?(
+             view,
+             "#flash-error",
+             "The cleared balance changed. Review the adjustment again."
+           )
+
+    assert has_element?(
+             view,
+             "tr[phx-value-entry-id='#{current.id}'] input[phx-click='toggle_cleared'][checked]"
+           )
+  end
+
   test "confirming a USD adjustment after the ledger switches to EUR leaves the draft open",
        ctx do
     view = open_register(ctx)
@@ -250,6 +305,21 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
            )
 
     assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  defp post_deposit!(ctx, offset, date) do
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: ctx.tenant.id,
+        status: :posted,
+        entry_date: date,
+        lines: [
+          %{line_number: 1, account_id: ctx.cash.id, debit_amount: 10},
+          %{line_number: 2, account_id: offset.id, credit_amount: 10}
+        ]
+      },
+      ctx.opts
+    )
   end
 
   defp close_january!(ctx, mode) do

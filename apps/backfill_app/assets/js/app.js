@@ -114,81 +114,47 @@ Hooks.ItemCombobox = ItemCombobox
 Hooks.AccountCombobox = AccountCombobox
 Hooks.ResizablePanes = ResizablePanes
 
-// SearchableSelect Hook - keyboard navigation for searchable dropdowns
+// Keep the picker keys local to its input. The LiveComponent owns which
+// filtered row is active and validates the selection before notifying its parent.
 Hooks.SearchableSelect = {
   mounted() {
-    this.highlightedIndex = -1
-    this.input = this.el.querySelector('input[type="text"]')
+    this.onKeyDown = event => {
+      const key = event.key
+      if (!["Enter", "ArrowDown", "ArrowUp", "Escape"].includes(key)) return
+      if (event.isComposing || event.keyCode === 229) {
+        event.stopPropagation()
+        return
+      }
+      if (key === "Escape" && this.el.getAttribute("aria-expanded") !== "true") return
 
-    if (this.input) {
-      this.input.addEventListener('keydown', (e) => this.handleKeyDown(e))
+      event.preventDefault()
+      event.stopPropagation()
+      this.pushEventTo(this.el, "keydown", {key})
     }
+    this.el.addEventListener("keydown", this.onKeyDown)
   },
 
   updated() {
-    // Reset highlight when dropdown updates
-    this.highlightedIndex = -1
-    this.updateHighlight()
-  },
+    const label = this.el.dataset.selectedLabel
+    if (this.el.getAttribute("aria-expanded") === "false" && this.el.value !== label) {
+      // LiveView preserves the value of a focused input, even when the
+      // component closes and switches from the query to the selected label.
+      this.el.value = label
+      if (this.el === document.activeElement) this.el.select()
+    }
 
-  handleKeyDown(e) {
-    const dropdown = this.el.querySelector('[id$="-dropdown"]')
-    if (!dropdown) return
-
-    const options = dropdown.querySelectorAll('.searchable-select-option')
-    if (options.length === 0) return
-
-    switch (e.key) {
-      case 'ArrowDown':
-        e.preventDefault()
-        this.highlightedIndex = Math.min(this.highlightedIndex + 1, options.length - 1)
-        this.updateHighlight()
-        this.scrollIntoView(options[this.highlightedIndex])
-        break
-
-      case 'ArrowUp':
-        e.preventDefault()
-        this.highlightedIndex = Math.max(this.highlightedIndex - 1, 0)
-        this.updateHighlight()
-        this.scrollIntoView(options[this.highlightedIndex])
-        break
-
-      case 'Enter':
-        e.preventDefault()
-        if (this.highlightedIndex >= 0 && options[this.highlightedIndex]) {
-          options[this.highlightedIndex].click()
-        }
-        break
-
-      case 'Escape':
-        e.preventDefault()
-        const selectEvent = this.el.dataset.selectEvent
-        if (selectEvent) {
-          this.pushEvent(selectEvent + ':close', {})
-        }
-        this.input.blur()
-        break
+    cancelAnimationFrame(this.scrollFrame)
+    const activeId = this.el.getAttribute("aria-activedescendant")
+    if (activeId) {
+      this.scrollFrame = requestAnimationFrame(() => {
+        document.getElementById(activeId)?.scrollIntoView({block: "nearest", inline: "nearest"})
+      })
     }
   },
 
-  updateHighlight() {
-    const dropdown = this.el.querySelector('[id$="-dropdown"]')
-    if (!dropdown) return
-
-    const options = dropdown.querySelectorAll('.searchable-select-option')
-    options.forEach((opt, idx) => {
-      if (idx === this.highlightedIndex) {
-        opt.classList.add('bg-base-200')
-      } else {
-        opt.classList.remove('bg-base-200')
-      }
-    })
-  },
-
-  scrollIntoView(element) {
-    if (element) {
-      element.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    }
+  destroyed() {
+    this.el.removeEventListener("keydown", this.onKeyDown)
+    cancelAnimationFrame(this.scrollFrame)
   }
 }
 

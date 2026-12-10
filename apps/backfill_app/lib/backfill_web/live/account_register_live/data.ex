@@ -489,6 +489,12 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
 
       {:noreply, socket |> assign(:show_set_balance_modal, false) |> load_transactions()}
     else
+      {:error, %Ash.Error.Forbidden{}} ->
+        {:noreply,
+         socket
+         |> assign(:show_set_balance_modal, false)
+         |> put_flash(:error, "You don't have permission to set this account's balance.")}
+
       {:error, :invalid} ->
         {:noreply, put_flash(socket, :error, "Invalid balance or date")}
 

@@ -99,6 +99,34 @@ defmodule BackfillWeb.AccountRegisterAuthorizationTest do
     assert [%{status: "in_progress"}] = statements(ctx)
   end
 
+  test "Set Balance is hidden for viewers and explains a write permission lost after opening",
+       ctx do
+    view = open_register(ctx)
+    click(view, "open_set_balance_modal")
+    form_selector = "form[phx-submit=save_set_balance]"
+
+    Platform.update_tenant_user!(ctx.tenant_user, %{role: :viewer},
+      tenant: ctx.tenant.id,
+      authorize?: false
+    )
+
+    view
+    |> form(form_selector, %{"as_of_date" => "2026-01-31", "balance" => "101.00"})
+    |> render_submit()
+
+    assert has_element?(
+             view,
+             "#flash-error",
+             "You don't have permission to set this account's balance."
+           )
+
+    refute has_element?(view, form_selector)
+    refute has_element?(open_register(ctx), "button[phx-click=open_set_balance_modal]")
+    assert [] == Ledger.list_journal_entries!(tenant: ctx.tenant.id)
+    assert [account] = Ledger.list_canonical_accounts!(tenant: ctx.tenant.id)
+    assert account.id == ctx.cash.id
+  end
+
   test "Set Balance rechecks an impersonation grant at submission", ctx do
     {admin, _tenant, _membership} = AccountsFixtures.user_with_tenant_fixture()
     admin = admin |> Ecto.Changeset.change(is_system_admin: true) |> Repo.update!()

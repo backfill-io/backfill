@@ -5,8 +5,7 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
 
   alias Backfill.Actor
   alias Backfill.Banking.CurrencyReconciliation
-  alias Backfill.Domains.Banking
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Banking, Finance}
 
   import Backfill.TenantsFixtures
 
@@ -93,50 +92,54 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
     assert kwd.difference == Decimal.new("0.001")
   end
 
-  test "Begin requires both source reads and rejects the first mismatched posted currency", %{
+  test "Begin rejects the earliest mismatched posted currency included in the book balance", %{
     tenant: tenant
   } do
     account = account!(tenant)
+    ingest!(account, :reconciled, ~U[2026-02-28 23:59:59.999999Z], "GBP")
+    first = ingest!(account, :posted, ~U[2026-01-31 23:59:59.999999Z], "EUR")
+    ingest!(account, :pending, ~U[2026-01-01 00:00:00Z], "GBP")
 
-    bad =
-      Banking.ingest_bank_transaction!(
-        %{
-          tenant_id: tenant.id,
-          bank_account_id: account.id,
-          canonical: %{
-            "source_system" => "test",
-            "source_id" => Ash.UUID.generate(),
-            "posted_at" => ~U[2026-01-01 00:00:00Z],
-            "currency" => "EUR",
-            "amount" => "25",
-            "status" => "posted"
-          }
-        },
-        tenant: tenant.id
-      )
-
-    start = fn scopes ->
-      actor = Actor.for_api_client(tenant, scopes: scopes)
-
-      CurrencyReconciliation.start_statement(
-        account.id,
-        tenant,
-        ~D[2026-02-01],
-        ~D[2026-02-28],
-        Decimal.new(0),
-        actor
-      )
-    end
-
-    for missing_read <- ["finance:read", "banking:read"] do
-      assert {:error, %Ash.Error.Forbidden{}} = start.([missing_read, "finance:write"])
-    end
+    actor =
+      Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "banking:read"])
 
     assert {:error, {:currency_mismatch, %{transaction_id: id, expected: "USD", got: "EUR"}}} =
-             start.(["banking:read", "finance:read", "finance:write"])
+             start_february(account, tenant, actor)
 
-    assert id == bad.id
-    assert [] = Banking.list_bank_reconciliations!(tenant: tenant.id)
+    assert id == first.id
+    assert [] = Banking.list_bank_reconciliations!(tenant: tenant.id, actor: actor)
+  end
+
+  test "beginning and completing an empty statement each require account and transaction reads",
+       %{tenant: tenant} do
+    account = account!(tenant)
+    # Neither transaction contributes to the native book balance or currency check.
+    ingest!(account, :pending, ~U[2026-02-01 00:00:00Z], "EUR")
+    ingest!(account, :posted, ~U[2026-03-01 00:00:00Z], "GBP")
+
+    restricted =
+      for read_scope <- ["finance:read", "banking:read"] do
+        Actor.for_api_client(tenant, scopes: [read_scope, "finance:write"])
+      end
+
+    for actor <- restricted do
+      assert {:error, %Ash.Error.Forbidden{}} = start_february(account, tenant, actor)
+    end
+
+    actor =
+      Actor.for_api_client(tenant, scopes: ["finance:read", "finance:write", "banking:read"])
+
+    assert {:ok, statement} = start_february(account, tenant, actor)
+    assert Decimal.equal?(statement.beginning_balance, 0)
+    assert Decimal.equal?(statement.ending_book_balance, 0)
+
+    for caller <- restricted do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               CurrencyReconciliation.complete_statement(statement, account.id, caller)
+    end
+
+    assert {:ok, {:completed, %{status: "completed"}}} =
+             CurrencyReconciliation.complete_statement(statement, account.id, actor)
   end
 
   test "feed Ash actions reject excess precision on creation, edits and legacy draft completion",
@@ -231,6 +234,35 @@ defmodule Backfill.Banking.CurrencyReconciliationTest do
         currency: "USD"
       },
       tenant: tenant.id
+    )
+  end
+
+  defp start_february(account, tenant, actor) do
+    CurrencyReconciliation.start_statement(
+      account.id,
+      tenant,
+      ~D[2026-02-01],
+      ~D[2026-02-28],
+      Decimal.new(0),
+      actor
+    )
+  end
+
+  defp ingest!(account, status, posted_at, currency) do
+    Banking.ingest_bank_transaction!(
+      %{
+        tenant_id: account.tenant_id,
+        bank_account_id: account.id,
+        canonical: %{
+          "source_system" => "test",
+          "source_id" => Ash.UUID.generate(),
+          "status" => status,
+          "amount" => "25",
+          "currency" => currency,
+          "posted_at" => posted_at
+        }
+      },
+      tenant: account.tenant_id
     )
   end
 

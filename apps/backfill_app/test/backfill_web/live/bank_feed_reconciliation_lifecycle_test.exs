@@ -7,20 +7,41 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Banking.{CurrencyReconciliation, ReconciliationReport}
-  alias Backfill.Domains.Banking
+  alias Backfill.Domains.{Banking, Finance}
   alias BackfillWeb.Api.BankTransactions.Controller
 
   setup context, do: register_and_log_in_user(context, native_session: true)
 
-  setup %{tenant: tenant, conn: conn} do
+  setup %{tenant: tenant, conn: conn} = ctx do
     Backfill.Repo.put_tenant(tenant.id)
-    %{account: bank_account!(tenant), opts: [tenant: tenant.id, actor: conn.assigns.actor]}
+    account = bank_account!(tenant, %{currency: Map.get(ctx, :account_currency, "USD")})
+    %{account: account, opts: [tenant: tenant.id, actor: conn.assigns.actor]}
   end
 
-  test "cancel, resume and reconnect retain the original draft and its selection", ctx do
+  @tag account_currency: "EUR"
+  test "resuming and completing a foreign-currency draft retain its valuation and selection",
+       ctx do
+    Finance.create_exchange_rate!(
+      %{
+        tenant_id: ctx.tenant.id,
+        rate_date: ~D[2026-01-31],
+        from_currency: "EUR",
+        to_currency: "USD",
+        rate: Decimal.new("1.10"),
+        source: "provider",
+        observed_at: ~U[2026-01-31 12:00:00Z]
+      },
+      ctx.opts
+    )
+
     tx = post!(ctx)
     {:ok, view, _} = live(ctx.conn, ~p"/banking/#{ctx.account.id}")
     begin_statement(view)
+    assert [draft] = Banking.list_bank_reconciliations!(ctx.opts)
+    assert draft.status == "in_progress"
+    assert {draft.statement_currency, draft.functional_currency} == {"EUR", "USD"}
+    assert Decimal.equal?(draft.functional_ending_book_balance, 110)
+
     checkbox = "#transactions-table-row-#{tx.id} input[type=checkbox]"
     view |> element(checkbox) |> render_click()
     assert has_element?(view, checkbox <> "[checked]")
@@ -39,10 +60,14 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
     assert Exception.message(error) =~ "already has a reconciliation"
     resumed |> element("button[phx-click=complete_reconciliation]") |> render_click()
 
-    assert [%{status: "completed", reconciled_transaction_ids: [id]}] =
+    assert [%{status: "completed", reconciled_transaction_ids: [id]} = completed] =
              Banking.list_bank_reconciliations!(ctx.opts)
 
     assert id == tx.id
+    assert completed.id == draft.id
+    assert Decimal.equal?(completed.ending_book_balance, 100)
+    assert Decimal.equal?(completed.functional_ending_book_balance, 110)
+    assert Decimal.equal?(completed.functional_statement_ending_balance, 110)
     assert {:error, _} = start(ctx, "100")
   end
 
@@ -160,7 +185,7 @@ defmodule BackfillWeb.BankFeedReconciliationLifecycleTest do
           "source_system" => "test",
           "source_id" => Ash.UUID.generate(),
           "posted_at" => ~U[2026-01-05 12:00:00Z],
-          "currency" => "USD",
+          "currency" => ctx.account.currency,
           "amount" => "100",
           "status" => "posted"
         }

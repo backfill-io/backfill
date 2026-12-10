@@ -141,13 +141,13 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformer do
   defp map_account_status("disconnected"), do: "inactive"
   defp map_account_status(_), do: "active"
 
-  defp map_account_type("checking"), do: "checking"
-  defp map_account_type("savings"), do: "savings"
-  defp map_account_type("credit_card"), do: "credit_card"
-  defp map_account_type("line_of_credit"), do: "line_of_credit"
-  defp map_account_type("mortgage"), do: "loan"
-  defp map_account_type("other"), do: "other"
-  defp map_account_type(_), do: "other"
+  def map_account_type("checking"), do: "checking"
+  def map_account_type("savings"), do: "savings"
+  def map_account_type("credit_card"), do: "credit_card"
+  def map_account_type("line_of_credit"), do: "line_of_credit"
+  def map_account_type("mortgage"), do: "loan"
+  def map_account_type("other"), do: "other"
+  def map_account_type(_), do: "other"
 
   defp detect_transaction_type(amount, description, account_type) do
     desc_lower = String.downcase(description || "")

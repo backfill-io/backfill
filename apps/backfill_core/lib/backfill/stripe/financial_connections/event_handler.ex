@@ -9,11 +9,10 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
   """
 
   alias Backfill.Domains.Banking
-  alias Backfill.Finance.BankAccountService
   alias Backfill.Money.Currency
   alias Backfill.Resources.Finance.BankAccount
+  alias Backfill.Stripe.FinancialConnections.AccountLink
   alias Backfill.Stripe.FinancialConnections.Client
-  alias Backfill.Stripe.FinancialConnections.TransactionTransformer
   alias Backfill.Workers.FcAccountLinkWorker
   alias Backfill.Workers.FcSyncWorker
 
@@ -26,9 +25,7 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
     tenant = Keyword.fetch!(opts, :tenant)
 
     with {:ok, fc_account} <- fc_account_from_event(event),
-         {:ok, _currency} <- TransactionTransformer.account_currency(fc_account),
-         {:ok, %{bank_account: bank_account}} <-
-           create_bank_account_with_gl(fc_account, tenant) do
+         {:ok, %BankAccount{} = bank_account} <- AccountLink.sync_account(fc_account, tenant.id) do
       best_effort_subscribe(fc_account["id"], bank_account.id)
 
       case enqueue_initial_sync(bank_account, tenant) do
@@ -43,11 +40,23 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
           error
       end
     else
+      {:ok, reason} when reason in [:awaiting_relink, :retired_provider_id] ->
+        {:ok, %{status: :ignored, reason: reason}}
+
       {:error, :currency_unavailable} ->
         FcAccountLinkWorker.enqueue(get_in(event, ["data", "object", "id"]), tenant.id)
 
       {:error, :multiple_account_currencies} ->
         {:error, :permanent, :multiple_account_currencies}
+
+      {:error, reason} ->
+        Logger.error("Failed to link FC bank account from account.created webhook",
+          fc_account_id: get_in(event, ["data", "object", "id"]),
+          tenant_id: tenant.id,
+          reason: inspect(reason)
+        )
+
+        {:error, :transient, reason}
 
       error ->
         error
@@ -135,31 +144,6 @@ defmodule Backfill.Stripe.FinancialConnections.EventHandler do
       {:error, reason} ->
         Logger.error("Failed to update FC bank account status",
           fc_account_id: fc_account_id,
-          tenant_id: tenant.id,
-          reason: inspect(reason)
-        )
-
-        {:error, :transient, reason}
-    end
-  end
-
-  defp create_bank_account_with_gl(fc_account, tenant) do
-    fc_account
-    |> TransactionTransformer.to_bank_account(tenant_id: tenant.id)
-    |> BankAccountService.create_with_gl_account(tenant.id)
-    |> case do
-      {:ok, %{bank_account: bank_account} = result} ->
-        Logger.info("Created FC bank account from account.created webhook",
-          fc_account_id: fc_account["id"],
-          bank_account_id: bank_account.id,
-          tenant_id: tenant.id
-        )
-
-        {:ok, result}
-
-      {:error, reason} ->
-        Logger.error("Failed to create FC bank account from account.created webhook",
-          fc_account_id: fc_account["id"],
           tenant_id: tenant.id,
           reason: inspect(reason)
         )

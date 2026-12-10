@@ -19,6 +19,17 @@ defmodule Backfill.Resources.Finance.BankAccount do
     notifiers: [Backfill.Notifiers.AuditNotifier]
 
   use Backfill.ResourceRls
+
+  # A banking writer may identify the account being linked without general feed read access.
+  policies do
+    bypass [
+      action(:financial_connections_link_candidates),
+      {Backfill.Checks.HasPermission, permission: "banking:write"}
+    ] do
+      authorize_if({Backfill.Checks.TenantMatch, []})
+    end
+  end
+
   use Backfill.ResourcePolicy, read: "banking:read", write: "banking:write"
 
   alias Ash.Changeset
@@ -41,6 +52,12 @@ defmodule Backfill.Resources.Finance.BankAccount do
     # Provider identification
     attribute(:source_system, :string, allow_nil?: false)
     attribute(:source_id, :string, allow_nil?: false)
+
+    attribute(:previous_financial_connections_ids, {:array, :string},
+      allow_nil?: false,
+      default: []
+    )
+
     attribute(:institution_name, :string, allow_nil?: false)
     attribute(:institution_id, :string)
 
@@ -307,6 +324,43 @@ defmodule Backfill.Resources.Finance.BankAccount do
       end)
     end
 
+    read :financial_connections_link_candidates do
+      argument(:provider_id, :string, allow_nil?: false)
+      argument(:institution, :string)
+      argument(:mask, :string)
+      argument(:type, :string, allow_nil?: false)
+
+      filter(
+        expr(
+          (source_system == "stripe_financial_connections" and
+             (source_id == ^arg(:provider_id) or
+                ^arg(:provider_id) in previous_financial_connections_ids)) or
+            ((source_system != "stripe_financial_connections" or
+                (status == :inactive and source_id == "unlinked-" <> type(id, :string))) and
+               not is_nil(^arg(:institution)) and
+               not is_nil(^arg(:mask)) and institution_name == ^arg(:institution) and
+               mask == ^arg(:mask) and account_type == ^arg(:type))
+        )
+      )
+
+      prepare(fn query, _context ->
+        require Ash.Sort
+        provider_id = Ash.Query.get_argument(query, :provider_id)
+
+        query
+        |> Ash.Query.sort([
+          {Ash.Sort.expr_sort(
+             source_system == "stripe_financial_connections" and source_id == ^provider_id,
+             :boolean
+           ), :desc},
+          {Ash.Sort.expr_sort(^provider_id in previous_financial_connections_ids, :boolean),
+           :desc},
+          {:id, :asc}
+        ])
+        |> Ash.Query.limit(2)
+      end)
+    end
+
     read :active do
       filter(expr(status == :active))
     end
@@ -325,11 +379,43 @@ defmodule Backfill.Resources.Finance.BankAccount do
       change(set_attribute(:metadata, %{}))
 
       change(fn changeset, _ctx ->
-        id = Changeset.get_data(changeset, :id)
-        Changeset.force_change_attribute(changeset, :source_id, "unlinked-#{id}")
+        bank = changeset.data
+        marker = "unlinked-#{bank.id}"
+
+        changeset
+        |> Changeset.before_action(fn changeset ->
+          lock_financial_connections_links(bank.tenant_id)
+          changeset
+        end)
+        |> Changeset.filter(source_system: bank.source_system, source_id: bank.source_id)
+        |> remember_provider_id(bank, marker)
+        |> Changeset.force_change_attribute(:source_id, marker)
       end)
     end
   end
+
+  @doc false
+  def lock_financial_connections_links(tenant_id),
+    do: Backfill.Repo.advisory_xact_lock("financial_connections_link", tenant_id)
+
+  defp remember_provider_id(
+         changeset,
+         %{source_system: "stripe_financial_connections", source_id: id} = bank,
+         marker
+       )
+       when id != marker do
+    previous = bank.previous_financial_connections_ids
+
+    # A stale unlink must not overwrite history if this provider ID has since been reclaimed.
+    changeset
+    |> Changeset.filter(previous_financial_connections_ids: [eq: previous])
+    |> Changeset.force_change_attribute(
+      :previous_financial_connections_ids,
+      Enum.uniq([id | previous])
+    )
+  end
+
+  defp remember_provider_id(changeset, _bank, _marker), do: changeset
 
   defp map_canonical_status("active"), do: :active
   defp map_canonical_status("inactive"), do: :inactive

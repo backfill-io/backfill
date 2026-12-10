@@ -20,6 +20,7 @@ defmodule Backfill.Finance.BankAccountService do
 
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Ledger
+  alias Backfill.Permissions
   alias Backfill.Resources.Finance.Account
 
   require Ash.Query
@@ -64,15 +65,21 @@ defmodule Backfill.Finance.BankAccountService do
     gl_name = compose_gl_account_name(institution_name, account_name, account_type, mask)
     {gl_type, gl_sub_type} = gl_account_mapping(account_type)
 
-    with {:ok, gl_account} <-
-           find_or_create_gl_account(gl_name, gl_type, gl_sub_type, tenant_id, opts),
+    with {:ok, bank_opts} <- bank_write_options(tenant_id, opts),
+         {:ok, gl_account} <-
+           do_find_or_create_gl_account(
+             gl_name,
+             gl_type,
+             gl_sub_type,
+             tenant_id,
+             Keyword.put(bank_opts, :authorize?, false)
+           ),
          # Add the GL account ID to the canonical data
          canonical_with_gl = Map.put(canonical, "gl_account_id", gl_account.id),
          {:ok, bank_account} <-
            Banking.ingest_bank_account(
              %{tenant_id: tenant_id, canonical: canonical_with_gl},
-             tenant: tenant_id,
-             authorize?: false
+             bank_opts
            ) do
       Logger.info("Created bank account with linked GL account",
         bank_account_id: bank_account.id,
@@ -120,9 +127,28 @@ defmodule Backfill.Finance.BankAccountService do
     - `{:ok, account}` - The found or created GL account
     - `{:error, reason}` - On failure
   """
-  def find_or_create_gl_account(name, type, sub_type, tenant_id, _opts \\ []) do
-    # Search for existing GL account with same name and type
-    case find_gl_account_by_name_and_type(name, type, tenant_id) do
+  def find_or_create_gl_account(name, type, sub_type, tenant_id, opts \\ []) do
+    # The GL is a side effect of linking a bank account, including for banking-only writers.
+    with {:ok, bank_opts} <- bank_write_options(tenant_id, opts) do
+      gl_opts = Keyword.put(bank_opts, :authorize?, false)
+      do_find_or_create_gl_account(name, type, sub_type, tenant_id, gl_opts)
+    end
+  end
+
+  defp bank_write_options(tenant_id, opts) do
+    case Keyword.fetch(opts, :actor) do
+      {:ok, actor} ->
+        if Permissions.permitted_in_tenant?(actor, tenant_id, "banking:write"),
+          do: {:ok, [tenant: tenant_id, actor: actor, authorize?: true]},
+          else: {:error, :forbidden}
+
+      :error ->
+        {:ok, [tenant: tenant_id, authorize?: false]}
+    end
+  end
+
+  defp do_find_or_create_gl_account(name, type, sub_type, tenant_id, opts) do
+    case find_gl_account_by_name_and_type(name, type, opts) do
       {:ok, existing} ->
         Logger.debug("Found existing GL account",
           gl_account_id: existing.id,
@@ -132,7 +158,10 @@ defmodule Backfill.Finance.BankAccountService do
         {:ok, existing}
 
       :not_found ->
-        create_gl_account(name, type, sub_type, tenant_id)
+        create_gl_account(name, type, sub_type, tenant_id, opts)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -184,20 +213,19 @@ defmodule Backfill.Finance.BankAccountService do
 
   # Private functions
 
-  defp find_gl_account_by_name_and_type(name, type, tenant_id) do
+  defp find_gl_account_by_name_and_type(name, type, opts) do
     query =
       Account
       |> Ash.Query.filter(name == ^name and type == ^type and active == true)
-      |> Ash.Query.set_tenant(tenant_id)
 
-    case Ash.read_one(query, authorize?: false) do
+    case Ash.read_one(query, opts) do
       {:ok, nil} -> :not_found
       {:ok, account} -> {:ok, account}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp create_gl_account(name, type, sub_type, tenant_id) do
+  defp create_gl_account(name, type, sub_type, tenant_id, opts) do
     attrs = %{
       tenant_id: tenant_id,
       source_system: "bank_feed",
@@ -209,7 +237,7 @@ defmodule Backfill.Finance.BankAccountService do
       description: "Auto-created from linked bank account"
     }
 
-    case Ledger.create_canonical_account(attrs, tenant: tenant_id, authorize?: false) do
+    case Ledger.create_canonical_account(attrs, opts) do
       {:ok, account} ->
         Logger.info("Created new GL account for bank feed",
           gl_account_id: account.id,

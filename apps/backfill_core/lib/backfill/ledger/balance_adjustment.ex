@@ -205,6 +205,38 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   def cast_target_balance(value, currency),
     do: StatementAmount.cast(value, currency, :target_balance)
 
+  @doc "Reads the exact book balance used to preview or apply a register target."
+  def target_book_balance(tenant, actor, account_id, date) do
+    exact_amount(fn ->
+      %{balance: balance} =
+        Explorer.balance(tenant.id, actor, account_id, date, currency: tenant.functional_currency)
+
+      balance
+    end)
+  rescue
+    error in Forbidden -> {:error, error}
+    UnresolvedCurrencyError -> {:error, :unresolved_currency}
+  end
+
+  @doc "Calculates the adjustment from an exact book balance to a validated target."
+  def target_delta(target, current), do: exact_amount(fn -> Decimal.sub(target, current) end)
+
+  defp exact_amount(calculate) do
+    Decimal.Context.with(%{Decimal.Context.get() | flags: []}, fn ->
+      amount = calculate.()
+
+      if :inexact in Decimal.Context.get().flags do
+        {:error,
+         InvalidAttribute.exception(
+           field: :target_balance,
+           message: "The adjustment cannot be represented exactly."
+         )}
+      else
+        {:ok, amount}
+      end
+    end)
+  end
+
   @doc "Sets the posted balance as of the given date, returning the journal or :unchanged."
   def set_balance(tenant, account, value, %Date{} = as_of_date, opts) do
     actor = opts[:actor]
@@ -220,7 +252,6 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     end
   rescue
     error in Forbidden -> {:error, error}
-    UnresolvedCurrencyError -> {:error, :unresolved_currency}
   end
 
   defp apply_locked_target(tenant, account_id, target, as_of_date, read_opts, opts) do
@@ -235,31 +266,14 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   end
 
   defp apply_target(tenant, account, target, date, read_opts, opts) do
-    # Exponent notation can denote a valid target whose delta exceeds Decimal precision.
-    # Never post a rounded delta or acknowledge a match against a rounded book balance.
-    Decimal.Context.with(%{Decimal.Context.get() | flags: []}, fn ->
-      %{balance: current} =
-        Explorer.balance(tenant.id, read_opts[:actor], account.id, date,
-          currency: tenant.functional_currency
-        )
-
-      delta = Decimal.sub(target, current)
-
-      cond do
-        :inexact in Decimal.Context.get().flags ->
-          {:error,
-           InvalidAttribute.exception(
-             field: :target_balance,
-             message: "The adjustment cannot be represented exactly."
-           )}
-
-        Decimal.equal?(delta, 0) ->
-          :unchanged
-
-        true ->
-          post_with_offset(tenant, account, delta, date, read_opts, opts)
+    with {:ok, current} <- target_book_balance(tenant, read_opts[:actor], account.id, date),
+         {:ok, delta} <- target_delta(target, current) do
+      if Decimal.equal?(delta, 0) do
+        :unchanged
+      else
+        post_with_offset(tenant, account, delta, date, read_opts, opts)
       end
-    end)
+    end
   end
 
   defp check_target_currency(tenant, opts) do

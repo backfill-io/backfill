@@ -80,12 +80,16 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
     Backfill.Repo.put_tenant(ctx.tenant.id)
     account = gl_account!(ctx.tenant)
     {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts/#{account.id}")
+    set_balance(view, ~D[2026-01-31], "12.50")
+    opts = [tenant: ctx.tenant.id, actor: ctx.conn.assigns.actor]
+    assert [original_entry] = Ledger.list_journal_entries!(opts)
     view |> element("button[phx-click='open_set_balance_modal']") |> render_click()
 
     for {amount, error} <- [
           {"12.50junk", "Enter a valid target balance"},
           {"1e-", "Enter a valid target balance"},
-          {"0.001", "USD amounts can have at most 2 decimal places"}
+          {"0.001", "USD amounts can have at most 2 decimal places"},
+          {"1e40", "The adjustment cannot be represented exactly"}
         ] do
       params = %{"as_of_date" => "2026-01-31", "balance" => amount}
       view |> element("input[name=balance]") |> render_change(params)
@@ -95,8 +99,7 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
       assert has_element?(view, "form[phx-submit=save_set_balance]")
     end
 
-    assert [] ==
-             Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.conn.assigns.actor)
+    assert [^original_entry] = Ledger.list_journal_entries!(opts)
   end
 
   test "a closed period rolls back the offset and accepts an authorized password on retry", ctx do

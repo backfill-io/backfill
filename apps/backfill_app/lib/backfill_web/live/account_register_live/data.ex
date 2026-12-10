@@ -324,15 +324,13 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   # ============================================================================
 
   def balance_as_of_date(socket, date_str) do
-    case Date.from_iso8601(date_str) do
-      {:ok, date} ->
-        tenant_id = socket.assigns.tenant.id
-        account = socket.assigns.account
-        result = Explorer.balance(tenant_id, socket.assigns[:actor], account.id, date)
-        result.balance
+    %{tenant: tenant, actor: actor, account: account} = socket.assigns
 
-      _ ->
-        Decimal.new(0)
+    with {:ok, date} <- Date.from_iso8601(date_str),
+         {:ok, balance} <- BalanceAdjustment.target_book_balance(tenant, actor, account.id, date) do
+      balance
+    else
+      {:error, _} -> nil
     end
   end
 

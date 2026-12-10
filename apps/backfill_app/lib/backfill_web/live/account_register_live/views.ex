@@ -930,15 +930,15 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
     end
   end
 
-  defp format_adjustment_amount(current, value, currency) do
-    case BalanceAdjustment.cast_target_balance(value, currency) do
-      {:ok, target} ->
-        diff = Decimal.sub(target, current)
-        amount = Formatting.format_currency(diff, currency, show_sign: true)
-        if Decimal.equal?(diff, 0), do: amount <> " (no change)", else: amount
+  defp format_adjustment_amount(nil, _value, _currency), do: "—"
 
-      {:error, _reason} ->
-        "—"
+  defp format_adjustment_amount(current, value, currency) do
+    with {:ok, target} <- BalanceAdjustment.cast_target_balance(value, currency),
+         {:ok, diff} <- BalanceAdjustment.target_delta(target, current) do
+      amount = Formatting.format_currency(diff, currency, show_sign: true)
+      if Decimal.equal?(diff, 0), do: amount <> " (no change)", else: amount
+    else
+      {:error, _reason} -> "—"
     end
   end
 end

@@ -213,6 +213,27 @@ defmodule Backfill.Resources.Finance.BankTransactionRuleTest do
       assert matched.match_count == 1
       assert DateTime.compare(matched.last_matched_at, previous_match) == :gt
     end
+
+    test "an out-of-order match increments the count and preserves the later stored timestamp", %{
+      tenant: tenant,
+      rule: rule
+    } do
+      later_match = DateTime.add(DateTime.utc_now(), 1, :hour)
+
+      Repo.with_tenant(tenant.id, fn ->
+        rule
+        |> Ecto.Changeset.change(match_count: 1, last_matched_at: later_match)
+        |> Repo.update!()
+      end)
+
+      assert {:ok, matched} = Banking.record_bank_transaction_rule_match(rule, tenant: tenant.id)
+      assert matched.match_count == 2
+      assert matched.last_matched_at == later_match
+
+      stored = Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id)
+      assert stored.match_count == 2
+      assert stored.last_matched_at == later_match
+    end
   end
 
   describe "read queries" do

@@ -186,7 +186,10 @@ defmodule Backfill.Resources.Finance.BankTransactionRule do
       accept([])
 
       change(atomic_update(:match_count, expr((match_count || 0) + 1)))
-      change(atomic_update(:last_matched_at, expr(now())))
+
+      change(
+        atomic_update(:last_matched_at, expr(fragment("GREATEST(?, ?)", last_matched_at, now())))
+      )
     end
 
     read :enabled_rules do

@@ -220,9 +220,7 @@ defmodule BackfillWeb.Api.BankFeedsController do
           fn ->
             # Serialize callbacks for this tenant, including the case where neither a feed nor
             # its GL exists yet. Provider requests stay outside the transaction.
-            Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-              "fc-link:" <> tenant_id
-            ])
+            Repo.advisory_xact_lock("financial_connections_link", tenant_id)
 
             Enum.reduce_while(accounts, [], fn account, records ->
               case upsert_platform_bank_account(account, tenant_id, actor) do

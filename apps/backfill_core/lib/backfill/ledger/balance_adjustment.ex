@@ -20,6 +20,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Permissions
+  alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankReconciliation, JournalEntry}
   alias Backfill.Resources.Tenant
 
@@ -365,6 +366,29 @@ defmodule Backfill.Ledger.BalanceAdjustment do
   end
 
   defp opening_balance_equity(locked, opts) do
+    # Existing offsets only need their row lock. If missing, recheck both the slot and
+    # legacy candidates after waiting for any other initializer in this tenant to commit.
+    with {:ok, nil} <- find_opening_balance_equity(locked, opts),
+         :ok <- Repo.advisory_xact_lock("opening_balance_equity", opts[:tenant]),
+         {:ok, nil} <- find_opening_balance_equity(locked, opts) do
+      Ledger.create_canonical_account(
+        %{
+          tenant_id: opts[:tenant],
+          source_system: "manual",
+          source_id: Ash.UUID.generate(),
+          name: "Opening Balance Equity",
+          code: "3900",
+          type: "equity",
+          sub_type: "opening_balance",
+          slot: "opening_balance_equity",
+          active: true
+        },
+        opts
+      )
+    end
+  end
+
+  defp find_opening_balance_equity(locked, opts) do
     # The slot is unique among active accounts. An archived assignment can coexist with it.
     configured =
       locked
@@ -389,20 +413,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
 
     case Ash.read(candidates, opts) do
       {:ok, []} ->
-        Ledger.create_canonical_account(
-          %{
-            tenant_id: opts[:tenant],
-            source_system: "manual",
-            source_id: Ash.UUID.generate(),
-            name: "Opening Balance Equity",
-            code: "3900",
-            type: "equity",
-            sub_type: "opening_balance",
-            slot: "opening_balance_equity",
-            active: true
-          },
-          opts
-        )
+        {:ok, nil}
 
       {:ok, [account]} ->
         {:ok, account}

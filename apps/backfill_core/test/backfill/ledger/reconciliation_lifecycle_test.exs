@@ -65,6 +65,54 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
   end
 
   @tag :independent_connections
+  test "concurrent first adjustments on different accounts create one shared equity offset",
+       ctx do
+    other = account!(ctx.tenant, "Other cash", ctx.opts)
+    date = ~D[2026-01-31]
+
+    set_target = fn account, amount ->
+      BalanceAdjustment.set_balance(ctx.tenant, account, amount, date, actor: ctx.actor)
+    end
+
+    # Keep the new offset uncommitted while the second connection tries to initialize it.
+    {:ok, {first, contender}} =
+      Repo.transaction(fn ->
+        {:ok, first} = set_target.(ctx.account, 100)
+        {first, blocked_task(fn -> set_target.(other, 25) end)}
+      end)
+
+    assert {:ok, second} = Task.await(contender, 10_000)
+    assert {:ok, :unchanged} = set_target.(ctx.account, 100)
+    assert {:ok, :unchanged} = set_target.(other, 25)
+
+    accounts = Ledger.list_canonical_accounts!(ctx.opts)
+    assert [offset] = Enum.reject(accounts, &(&1.id in [ctx.account.id, other.id]))
+    assert %{type: "equity", active: true, slot: "opening_balance_equity"} = offset
+
+    entries = Ledger.list_journal_entries!(Keyword.put(ctx.opts, :load, [:lines]))
+    assert length(entries) == 2
+
+    for {journal, account, amount} <- [{first, ctx.account, 100}, {second, other, 25}] do
+      assert %{status: :posted, lines: lines} = Enum.find(entries, &(&1.id == journal.id))
+      assert [debit, credit] = Enum.sort_by(lines, & &1.line_number)
+      assert debit.account_id == account.id
+      assert Decimal.equal?(debit.functional_debit_amount, amount)
+      assert credit.account_id == offset.id
+      assert Decimal.equal?(credit.functional_credit_amount, amount)
+
+      assert Decimal.equal?(
+               Explorer.balance(ctx.tenant.id, ctx.actor, account.id, date).balance,
+               amount
+             )
+    end
+
+    assert Decimal.equal?(
+             Explorer.balance(ctx.tenant.id, ctx.actor, offset.id, date).balance,
+             125
+           )
+  end
+
+  @tag :independent_connections
   test "concurrent January starts on independent connections produce a single draft", ctx do
     attrs = statement_attrs(ctx, ~D[2026-01-01], ~D[2026-01-31])
     # Keep the first successful start uncommitted while the other connection tries to start.

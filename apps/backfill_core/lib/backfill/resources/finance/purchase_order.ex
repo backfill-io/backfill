@@ -15,6 +15,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
   use Backfill.ResourceAttachment, record_type: "purchase_order"
 
   alias Ash.Changeset
+  alias Backfill.Resources.Finance.DocumentRejection
 
   import Backfill.Resources.Finance.Lookups, only: [resolve_vendor_id: 2]
 
@@ -260,23 +261,11 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
     update :reject do
       description("Reject a pending purchase order")
       require_atomic?(false)
-
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :pending_approval do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message:
-             "can only reject pending purchase orders, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :rejected)
-      end)
+      change(get_and_lock_for_update())
+      validate({DocumentRejection, documents: "purchase orders"}, before_action?: true)
+      change(before_action(&DocumentRejection.mark_rejected/2))
     end
 
     create :ingest do

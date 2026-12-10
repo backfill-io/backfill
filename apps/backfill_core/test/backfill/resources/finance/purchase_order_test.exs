@@ -5,6 +5,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrderTest do
   Unit tests for PurchaseOrder resource CRUD and status transition actions.
   """
   use Backfill.DataCase, async: true
+  use Oban.Testing, repo: Backfill.Repo
 
   alias Backfill.Domains.Procurement
   alias Backfill.TenantsFixtures
@@ -320,11 +321,49 @@ defmodule Backfill.Resources.Finance.PurchaseOrderTest do
       assert rejected.approval_status == :rejected
     end
 
+    test "uses the stored status when a stale purchase order is rejected", %{tenant: tenant} do
+      draft = create_test_po!(tenant)
+      opts = [tenant: tenant.id, authorize?: false]
+      pending = Procurement.submit_purchase_order!(draft, opts)
+
+      assert {:ok, rejected} = Procurement.reject_purchase_order(draft, opts)
+      assert rejected.approval_status == :rejected
+
+      assert_enqueued(
+        worker: Backfill.Workers.AuditLogWorker,
+        args: %{
+          action: "purchase_order.reject",
+          resource_id: draft.id,
+          metadata: %{changes: %{approval_status: %{from: "pending_approval", to: "rejected"}}}
+        }
+      )
+
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Procurement.reject_purchase_order(pending, opts)
+
+      assert [
+               %Ash.Error.Changes.InvalidAttribute{
+                 field: :approval_status,
+                 message: "can only reject pending purchase orders, got: rejected"
+               }
+             ] = errors
+
+      assert Ash.get!(Backfill.Resources.Finance.PurchaseOrder, draft.id, opts).approval_status ==
+               :rejected
+    end
+
     test "rejects non-pending POs", %{tenant: tenant} do
       po = create_test_po!(tenant)
 
-      assert {:error, _} =
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
                Procurement.reject_purchase_order(po, tenant: tenant.id, authorize?: false)
+
+      assert [
+               %Ash.Error.Changes.InvalidAttribute{
+                 field: :approval_status,
+                 message: "can only reject pending purchase orders, got: draft"
+               }
+             ] = errors
     end
   end
 

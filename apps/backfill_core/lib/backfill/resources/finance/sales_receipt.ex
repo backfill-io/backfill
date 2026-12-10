@@ -24,6 +24,7 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
 
   alias Ash.Changeset
   alias Backfill.Resources.Finance.CustomerResolver
+  alias Backfill.Resources.Finance.DocumentRejection
 
   @statuses [:draft, :pending_approval, :approved, :rejected, :void]
 
@@ -421,23 +422,11 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
     update :reject do
       description("Reject a pending sales receipt")
       require_atomic?(false)
-
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :pending_approval do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message:
-             "can only reject pending sales receipts, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :rejected)
-      end)
+      change(get_and_lock_for_update())
+      validate({DocumentRejection, documents: "sales receipts"}, before_action?: true)
+      change(before_action(&DocumentRejection.mark_rejected/2))
     end
 
     update :void do

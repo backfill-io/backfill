@@ -200,6 +200,25 @@ defmodule Backfill.Ledger.PeriodLockTest do
                Ledger.read_one_journal_entry!(draft.id, opts)
     end
 
+    test "a stale draft cannot move a posted journal out of a closed period", ctx do
+      opts = [tenant: ctx.tenant.id, actor: ctx.actor]
+      attrs = journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-01-15])
+      draft = Ledger.create_journal_entry!(attrs, opts)
+      assert {:ok, %{status: :posted}} = Ledger.post_journal_entry(draft, opts)
+
+      assert {:ok, _tenant} =
+               Tenants.set_closing_date(ctx.tenant, %{
+                 books_closed_through: ~D[2026-01-31],
+                 closing_date_enforcement: :hard_block
+               })
+
+      assert {:error, _} =
+               Ledger.update_draft_journal_entry(draft, %{entry_date: ~D[2026-02-01]}, opts)
+
+      assert %{entry_date: ~D[2026-01-15], status: :posted} =
+               Ledger.read_one_journal_entry!(draft.id, opts)
+    end
+
     test "blocks locked-date creates without an override", %{
       tenant: tenant,
       cash: cash,

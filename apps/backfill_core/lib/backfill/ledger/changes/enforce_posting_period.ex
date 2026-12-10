@@ -18,7 +18,7 @@ defmodule Backfill.Ledger.Changes.EnforcePostingPeriod do
       case Changeset.get_attribute(changeset, :entry_date) do
         %Date{} = date ->
           changeset
-          |> match_posting_date(date)
+          |> guard_draft_update(date)
           |> check_period(date, context)
 
         _missing_date ->
@@ -30,15 +30,16 @@ defmodule Backfill.Ledger.Changes.EnforcePostingPeriod do
     end)
   end
 
-  # An update that leaves the date untouched must still match the date we checked.
-  # This stops a stale draft from posting after another session backdates it.
-  defp match_posting_date(%{action_type: :update} = changeset, date) do
+  # Another writer may post the draft or change its date after we read it.
+  defp guard_draft_update(%{action_type: :update} = changeset, date) do
+    changeset = Changeset.filter(changeset, status: :draft)
+
     if Changeset.changing_attribute?(changeset, :entry_date),
       do: changeset,
       else: Changeset.filter(changeset, entry_date: date)
   end
 
-  defp match_posting_date(changeset, _date), do: changeset
+  defp guard_draft_update(changeset, _date), do: changeset
 
   defp check_period(changeset, date, context) do
     tenant_id = Changeset.get_attribute(changeset, :tenant_id)

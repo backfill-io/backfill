@@ -65,6 +65,20 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     end
   end
 
+  @doc "Fetches a transaction in the selected bank account with the register caller's permissions."
+  def get_account_transaction(_socket, nil), do: {:error, :not_found}
+
+  def get_account_transaction(%{assigns: %{selected_account: %{id: account_id}}} = socket, id) do
+    Banking.get_bank_transaction(id,
+      tenant: socket.assigns.tenant.id,
+      actor: socket.assigns.actor,
+      authorize?: true,
+      query: [filter: [bank_account_id: account_id]]
+    )
+  end
+
+  def get_account_transaction(_socket, _id), do: {:error, :not_found}
+
   @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
 
   @doc "Loads filtered transactions and the status tab counts for the selected account."

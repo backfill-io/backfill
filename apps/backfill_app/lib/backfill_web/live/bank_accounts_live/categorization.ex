@@ -121,7 +121,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
 
   def handle_load_invoice_matches(socket) do
-    transaction = socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction]
+    transaction = categorizing_transaction(socket)
     tenant = socket.assigns.tenant
 
     if is_nil(transaction) do
@@ -182,7 +182,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
 
   def handle_load_bill_matches(socket) do
-    transaction = socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction]
+    transaction = categorizing_transaction(socket)
     tenant = socket.assigns.tenant
 
     if is_nil(transaction) do
@@ -249,10 +249,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
       end
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Data.get_account_transaction(socket, transaction_id) do
       party_update = %{customer_id: customer_id, vendor_id: vendor_id}
 
       result =
@@ -297,10 +294,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
     tenant = socket.assigns.tenant
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Data.get_account_transaction(socket, transaction_id) do
       bank_account = socket.assigns[:selected_account]
 
       txn_type =
@@ -384,10 +378,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
   defp handle_post_transaction_validated(transaction_id, form, tenant, socket) do
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Data.get_account_transaction(socket, transaction_id) do
       categorize_params = %{
         transaction_type: form["transaction_type"],
         category: form["category"],
@@ -466,14 +457,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   end
 
   def handle_open_categorize(%{"id" => transaction_id}, socket) do
-    tenant = socket.assigns.tenant
     current_account = socket.assigns.selected_account
 
     with {:ok, transaction} <-
-           Banking.get_bank_transaction(transaction_id,
-             tenant: tenant.id,
-             actor: socket.assigns[:actor]
-           ) do
+           Data.get_account_transaction(socket, transaction_id) do
       socket = Data.load_categorization_accounts(socket)
 
       form = %{
@@ -529,7 +516,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   def handle_save_categorization(_params, socket) do
     tenant = socket.assigns.tenant
 
-    transaction = socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction]
+    transaction = categorizing_transaction(socket)
 
     form = socket.assigns.categorize_form
 
@@ -600,22 +587,11 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
     txn = socket.assigns[:selected_transaction]
     txn_id = if txn, do: txn.id, else: socket.assigns[:party_creator_txn_id]
 
+    tenant = socket.assigns.tenant
+
     socket =
-      if txn_id do
-        tenant = socket.assigns.tenant
-
-        # Re-fetch if click-away cleared the transaction
-        transaction =
-          txn ||
-            case Banking.get_bank_transaction(txn_id,
-                   tenant: tenant.id,
-                   actor: socket.assigns[:actor]
-                 ) do
-              {:ok, t} -> t
-              _ -> nil
-            end
-
-        if transaction do
+      case Data.get_account_transaction(socket, txn_id) do
+        {:ok, transaction} ->
           {update_field, form_field} =
             if party_type == "customer",
               do: {:customer_id, "customer_id"},
@@ -656,11 +632,9 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
             {:error, _} ->
               assign(socket, :party_creator_txn_id, nil)
           end
-        else
+
+        {:error, _reason} ->
           assign(socket, :party_creator_txn_id, nil)
-        end
-      else
-        socket
       end
 
     {:noreply, socket}
@@ -710,6 +684,16 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
   # Private helpers
   # ============================================================================
+
+  defp categorizing_transaction(socket) do
+    with %{id: id} <-
+           socket.assigns.categorizing_transaction || socket.assigns[:selected_transaction],
+         {:ok, transaction} <- Data.get_account_transaction(socket, id) do
+      transaction
+    else
+      _ -> nil
+    end
+  end
 
   defp categorize_and_post_transaction(socket, transaction, categorize_params, form, tenant) do
     case categorize_params[:transaction_type] do

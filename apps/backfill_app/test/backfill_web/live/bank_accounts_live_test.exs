@@ -1045,6 +1045,64 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       refute has_element?(view, "#detail-account-select-input")
     end
 
+    test "single actions only use transactions from the selected account", context do
+      %{conn: conn, transaction: transaction, tenant: tenant} = context
+      {:ok, bank_account: other_account} = create_bank_account(context)
+      {:ok, view, _html} = live_account(conn, other_account)
+
+      for {event, message} <- [
+            {"quick_post", "Failed to post"},
+            {"exclude_transaction", "Failed to exclude"},
+            {"restore_transaction", "Failed to restore"},
+            {"unpost_transaction", "Failed to unpost"},
+            {"create_rule_from", "Transaction not found"},
+            {"view_journal_entry", "Transaction not found"},
+            {"open_categorize", "Transaction not found"}
+          ] do
+        assert render_hook(view, event, %{"id" => transaction.id}) =~ message
+      end
+
+      render_hook(view, "update_categorize_form", %{
+        "transaction_type" => "expense",
+        "expense_account_id" => context.expense_gl_account.id
+      })
+
+      assert render_hook(view, "post_transaction", %{"id" => transaction.id}) =~
+               "Transaction not found"
+
+      vendor = create_vendor!(tenant, "register-party", "Register Vendor")
+
+      render_hook(view, "inline_update_party", %{
+        "transaction_id" => transaction.id,
+        "party_id" => "vendor:#{vendor.id}"
+      })
+
+      render_hook(view, "inline_update_account", %{
+        "transaction_id" => transaction.id,
+        "transaction_type" => "deposit",
+        "account_id" => context.revenue_gl_account.id
+      })
+
+      stored = Banking.get_bank_transaction!(transaction.id, tenant: tenant.id)
+      assert stored.status == :pending
+      assert stored.transaction_type == "expense"
+      assert is_nil(stored.vendor_id)
+      assert is_nil(stored.revenue_account_id)
+    end
+
+    test "a categorization opened before switching accounts cannot post the old transaction",
+         context do
+      %{conn: conn, bank_account: account, transaction: transaction, tenant: tenant} = context
+      {:ok, bank_account: other_account} = create_bank_account(context)
+      {:ok, view, _html} = live_account(conn, account)
+
+      render_hook(view, "open_categorize", %{"id" => transaction.id})
+      render_patch(view, ~p"/banking/#{other_account.id}")
+
+      assert render_hook(view, "save_categorization", %{}) =~ "No transaction selected"
+      assert Banking.get_bank_transaction!(transaction.id, tenant: tenant.id).status == :pending
+    end
+
     test "excludes transaction", %{
       conn: conn,
       bank_account: bank_account,

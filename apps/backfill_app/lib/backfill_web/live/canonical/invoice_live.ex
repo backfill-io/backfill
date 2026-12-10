@@ -301,7 +301,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
       case Backfill.PDF.InvoicePDF.generate(invoice, customer, line_items) do
         {:ok, pdf_binary} ->
-          filename = "invoice_#{invoice.document_number || String.slice(invoice.id, 0, 8)}.pdf"
+          filename = Backfill.PDF.Filename.invoice(invoice, socket.assigns.tenant.name)
 
           {:noreply,
            socket

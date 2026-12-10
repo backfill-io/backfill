@@ -10,6 +10,7 @@ defmodule Backfill.Ledger.Reports.Export do
 
   alias Backfill.PDF.BalanceSheetPDF
   alias Backfill.PDF.CashFlowStatementPDF
+  alias Backfill.PDF.Filename
   alias Backfill.PDF.Form1099PDF
   alias Backfill.PDF.IncomeStatementPDF
   alias Backfill.PDF.ReconciliationReportPDF
@@ -192,70 +193,92 @@ defmodule Backfill.Ledger.Reports.Export do
   @doc """
   Exports a balance sheet report to PDF.
 
-  Returns `{:ok, export_id, file_name}` on success.
+  Returns `{:ok, export_id, file_name, download_name}` on success.
 
   ## Options
     * `:company_name` - Company name to display on the report header
   """
   def export_balance_sheet_pdf(tenant, report, opts \\ []) do
     with {:ok, pdf} <- BalanceSheetPDF.generate(report, opts) do
-      write_report(tenant, "balance_sheet", "pdf", pdf)
+      download_name =
+        Filename.build(report.as_of_date, company_name(tenant, opts), "Balance Sheet")
+
+      write_pdf(tenant, "balance_sheet", pdf, download_name)
     end
   end
 
   @doc """
   Exports an income statement report to PDF.
 
-  Returns `{:ok, export_id, file_name}` on success.
+  Returns `{:ok, export_id, file_name, download_name}` on success.
 
   ## Options
     * `:company_name` - Company name to display on the report header
   """
   def export_income_statement_pdf(tenant, report, opts \\ []) do
     with {:ok, pdf} <- IncomeStatementPDF.generate(report, opts) do
-      write_report(tenant, "income_statement", "pdf", pdf)
+      download_name = Filename.build(report.end_date, company_name(tenant, opts), "Profit & Loss")
+      write_pdf(tenant, "income_statement", pdf, download_name)
     end
   end
 
   @doc """
   Exports a cash-flow statement report to PDF.
 
-  Returns `{:ok, export_id, file_name}` on success.
+  Returns `{:ok, export_id, file_name, download_name}` on success.
 
   ## Options
     * `:company_name` - Company name to display on the report header
   """
   def export_cash_flow_statement_pdf(tenant, report, opts \\ []) do
     with {:ok, pdf} <- CashFlowStatementPDF.generate(report, opts) do
-      write_report(tenant, "cash_flow_statement", "pdf", pdf)
+      download_name =
+        Filename.build(report.end_date, company_name(tenant, opts), "Statement of Cash Flows")
+
+      write_pdf(tenant, "cash_flow_statement", pdf, download_name)
     end
   end
 
   @doc """
   Exports a reconciliation report to PDF.
 
-  Returns `{:ok, export_id, file_name}` on success.
+  Returns `{:ok, export_id, file_name, download_name}` on success.
 
   ## Options
     * `:company_name` - Company name to display on the report header
   """
   def export_reconciliation_pdf(tenant, report_data, opts \\ []) do
     with {:ok, pdf} <- ReconciliationReportPDF.generate(report_data, opts) do
-      write_report(tenant, "reconciliation", "pdf", pdf)
+      download_name =
+        Filename.build(
+          report_data.statement_end_date,
+          company_name(tenant, opts),
+          "Reconciliation",
+          report_data.account_name
+        )
+
+      write_pdf(tenant, "reconciliation", pdf, download_name)
     end
   end
 
   @doc """
   Exports a Form 1099 report summary to PDF.
 
-  Returns `{:ok, export_id, file_name}` on success.
+  Returns `{:ok, export_id, file_name, download_name}` on success.
 
   ## Options
     * `:company_name` - Company name to display on the report header
   """
   def export_form_1099_pdf(tenant, report, opts \\ []) do
     with {:ok, pdf} <- Form1099PDF.generate(report, opts) do
-      write_report(tenant, "form_1099", "pdf", pdf)
+      download_name =
+        Filename.build(
+          Date.new!(report.year, 12, 31),
+          company_name(tenant, opts),
+          "Form 1099 Summary"
+        )
+
+      write_pdf(tenant, "form_1099", pdf, download_name)
     end
   end
 
@@ -1182,6 +1205,14 @@ defmodule Backfill.Ledger.Reports.Export do
 
   defp get_base_dir do
     Application.get_env(:backfill_core, :csv_export_base_dir) || @default_base_dir
+  end
+
+  defp company_name(%{name: name}, opts), do: Keyword.get(opts, :company_name, name)
+  defp company_name(_tenant_id, opts), do: Keyword.get(opts, :company_name)
+
+  defp write_pdf(tenant, report_name, pdf, download_name) do
+    {:ok, export_id, file_name} = write_report(tenant, report_name, "pdf", pdf)
+    {:ok, export_id, file_name, download_name}
   end
 
   defp write_report(tenant, report_name, extension, content) do

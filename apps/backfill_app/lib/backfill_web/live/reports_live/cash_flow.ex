@@ -137,8 +137,9 @@ defmodule BackfillWeb.ReportsLive.CashFlow do
       case ReportExport.export_cash_flow_statement_pdf(tenant, report,
              company_name: tenant.name || ""
            ) do
-        {:ok, export_id, file_name} ->
-          download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+        {:ok, export_id, file_name, download_name} ->
+          download_url =
+            ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
           {:noreply,
            socket

@@ -206,8 +206,8 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
     download = conn |> recycle() |> get(url)
     assert response_content_type(download, :pdf) =~ "application/pdf"
     assert [disposition] = get_resp_header(download, "content-disposition")
-    assert disposition =~ "attachment"
-    assert disposition =~ "reconciliation_"
+    filename = "2026-01-31 - #{tenant.name} - #{cash.name} - Reconciliation.pdf"
+    assert disposition == BackfillWeb.DownloadHeaders.content_disposition("attachment", filename)
     pdf = response(download, 200)
     assert String.starts_with?(pdf, "%PDF-")
     assert length(Regex.scan(~r{/Type\s*/Page\b}, pdf)) > 1

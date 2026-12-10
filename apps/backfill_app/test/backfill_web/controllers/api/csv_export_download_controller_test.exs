@@ -100,6 +100,24 @@ defmodule BackfillWeb.Api.CsvExportDownloadControllerTest do
     assert get_resp_header(conn, "content-disposition") != []
   end
 
+  test "already issued PDF links use the original stored filename", ctx do
+    export_id = Ecto.UUID.generate()
+    file_name = "reconciliation_#{export_id}.pdf"
+    File.write!(Path.join([ctx.base_dir, ctx.tenant.id, file_name]), "%PDF-original")
+
+    token =
+      Phoenix.Token.sign(BackfillWeb.Endpoint, Backfill.TokenSalts.salt!(:pdf_export_download), %{
+        tenant_id: ctx.tenant.id,
+        export_id: export_id,
+        file_name: file_name
+      })
+
+    download = get(ctx.conn, ~p"/downloads/pdf_exports/#{export_id}?token=#{token}")
+    assert response(download, 200) == "%PDF-original"
+    assert [header] = get_resp_header(download, "content-disposition")
+    assert header =~ ~s(filename="#{file_name}")
+  end
+
   test "API keys require finance read permission for an existing journal export", %{
     conn: conn,
     tenant: tenant,

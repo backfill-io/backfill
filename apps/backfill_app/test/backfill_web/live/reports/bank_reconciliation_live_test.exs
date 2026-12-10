@@ -23,7 +23,7 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
       |> delete_session(:current_user_id)
       |> put_session(:user_token, Authentication.generate_session_token(user))
 
-    %{conn: conn, bank: bank_account!(tenant)}
+    %{conn: conn, bank: bank_account!(tenant, %{name: "Café / Checking"})}
   end
 
   test "a feed statement without a GL account shows saved balances, selected rows and a downloadable PDF",
@@ -73,7 +73,15 @@ defmodule BackfillWeb.ReportsLive.BankReconciliationLiveTest do
     export_id = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
     path = Export.pdf_file_path_for_export(tenant.id, export_id)
     on_exit(fn -> File.rm(path) end)
-    assert "%PDF-" <> _ = conn |> get(url) |> response(200)
+    download = get(conn, url)
+    assert "%PDF-" <> _ = response(download, 200)
+    assert [header] = get_resp_header(download, "content-disposition")
+
+    assert header =~
+             ~s(attachment; filename="2026-01-31 - #{tenant.name} - Caf_ Checking - Reconciliation.pdf")
+
+    assert header =~ "filename*=UTF-8''"
+    assert header =~ "%20-%20Caf%C3%A9%20Checking%20-%20Reconciliation.pdf"
   end
 
   test "functional difference and FX residual explain an unbalanced feed statement", ctx do

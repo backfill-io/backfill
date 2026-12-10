@@ -147,8 +147,9 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
       tenant = socket.assigns.tenant
 
       case ReportExport.export_form_1099_pdf(tenant, report, company_name: tenant.name || "") do
-        {:ok, export_id, file_name} ->
-          download_url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+        {:ok, export_id, file_name, download_name} ->
+          download_url =
+            ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
           {:noreply,
            socket

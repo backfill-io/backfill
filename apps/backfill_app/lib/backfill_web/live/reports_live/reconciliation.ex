@@ -78,8 +78,8 @@ defmodule BackfillWeb.ReportsLive.Reconciliation do
 
   defp export_pdf(socket, tenant, report) do
     case ReportExport.export_reconciliation_pdf(tenant, report, company_name: tenant.name || "") do
-      {:ok, export_id, file_name} ->
-        url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name)
+      {:ok, export_id, file_name, download_name} ->
+        url = ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
         {:noreply,
          socket

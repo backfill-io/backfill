@@ -298,6 +298,24 @@ class Installation:
         atomic_write(self.root / ".env", "".join(f"{key}={value}\n" for key, value in values.items()))
         print("Created private .env. Keep an encrypted copy with your backups.")
 
+    def version(self):
+        if self.state or (self.root / ".env").is_file():
+            active = self.active()
+            if active["version"] != "unknown":
+                return active["version"]
+            result = self.compose(active, "exec", "-T", "app", "cat", "/app/VERSION",
+                                  capture=True, check=False)
+            if result.returncode:
+                raise MaintenanceError("No recorded version. Start the app to read its release version.")
+            version = result.stdout.strip()
+        else:
+            path = self.root / "VERSION"
+            if not path.exists() and self.root.name == "ops" and (self.root.parent / "mix.exs").is_file():
+                path = self.root.parent / "VERSION"
+            version = path.read_text().strip()
+        version_key(version)
+        return version
+
     def status(self, as_json=False):
         active = self.active()
         checkpoint = None
@@ -875,6 +893,7 @@ def main():
         "rollback": "Restore the checkpoint from the last upgrade",
     }.items():
         sub.add_parser(name, help=description)
+    sub.add_parser("version", help="Print the active release version or the unconfigured bundle version")
     status = sub.add_parser("status", help="Show version, readiness and rollback checkpoint")
     status.add_argument("--json", action="store_true")
     demo = sub.add_parser("demo", help="Load Wavelength Labs into the running installation")
@@ -899,7 +918,9 @@ def main():
             return
         root = os.environ.get("BACKFILL_HOME", Path(__file__).resolve().parent)
         installation = Installation(root)
-        if args.action == "status":
+        if args.action == "version":
+            print(installation.version())
+        elif args.action == "status":
             installation.status(args.json)
         elif args.action == "upgrade" and args.dry_run:
             installation.upgrade(args.version, dry_run=True, cutoff=args.cutoff)

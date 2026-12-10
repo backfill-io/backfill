@@ -5,7 +5,7 @@ root=$(cd -- "$(dirname -- "$0")" && pwd)
 runtime=$root
 # Recovery remains available from the original launcher installation.
 case "${1:-help}" in
-  rollback|status|start|stop|owner) ;;
+  rollback|status|version|start|stop|owner) ;;
   *)
     if [[ -f "$root/.backfill/runtime" ]]; then
       IFS= read -r runtime < "$root/.backfill/runtime"

@@ -245,6 +245,39 @@ class ArchiveAndStateTests(unittest.TestCase):
                 extract.assert_not_called()
 
 
+class VersionCommandTests(unittest.TestCase):
+    def test_launcher_reports_the_active_release_after_upgrade_or_rollback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("backfill", "backfill.py", "release_contract.py"):
+                (root / name).write_bytes(Path(backfill.__file__).with_name(name).read_bytes())
+            (root / "VERSION").write_text("0.2.0\n")
+
+            def version():
+                return subprocess.check_output(["bash", root / "backfill", "version"], text=True).strip()
+
+            self.assertEqual(version(), "0.2.0")
+            install = backfill.Installation(root)
+            for active in ("0.3.0-rc.1", "0.2.0"):
+                install.state = {"format_version": 1, "active": {"version": active, "engine": "docker"}}
+                install.save()
+                self.assertEqual(version(), active)
+
+    def test_custom_image_reads_the_running_app_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            install = backfill.Installation(temporary)
+            active = {"version": "unknown"}
+            install.state = {"active": active}
+            with patch.object(install, "compose") as compose:
+                compose.return_value = subprocess.CompletedProcess([], 0, "0.4.0\n", "")
+                self.assertEqual(install.version(), "0.4.0")
+                compose.assert_called_once_with(active, "exec", "-T", "app", "cat", "/app/VERSION",
+                                                capture=True, check=False)
+                compose.return_value = subprocess.CompletedProcess([], 1, "", "")
+                with self.assertRaisesRegex(backfill.MaintenanceError, "No recorded version"):
+                    install.version()
+
+
 class DemoCommandTests(unittest.TestCase):
     def test_runs_in_saved_app_and_encodes_owner_as_data(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -27,6 +27,19 @@ defmodule BackfillWeb.Components.NavTest do
       assert html =~ ~s(data-nav-scroll-key="user:user-123:company:tenant-456")
     end
 
+    test "links the version below the scrolling menu for a regular user" do
+      version = to_string(Application.spec(:backfill_app, :vsn))
+      url = "https://github.com/backfill-io/backfill/releases/tag/v#{version}"
+
+      link =
+        render_component(&Nav.nav/1, current_user: %{id: "user-123", email: "member@example.com"})
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#main-nav > #nav-scroll + div a[href='#{url}']")
+
+      assert link |> LazyHTML.text() |> String.trim() == "Backfill v#{version}"
+      assert LazyHTML.attribute(link, "target") == ["_blank"]
+    end
+
     test "falls back to anonymous and no-company when ids are unavailable" do
       html =
         render_component(&Nav.nav/1,

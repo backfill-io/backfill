@@ -191,6 +191,93 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert Decimal.equal?(report.difference, 0)
   end
 
+  test "pairs posted reversals from the start of the statement period", ctx do
+    december =
+      entry!(ctx, ~D[2024-12-31], [
+        %{account_id: ctx.cash.id, debit_amount: 100},
+        %{account_id: ctx.offset_account.id, credit_amount: 100}
+      ])
+
+    january = reconciliation!(ctx.tenant, ctx.cash, 100, 0)
+    first = reverse!(ctx, december, ~D[2025-01-02])
+    second = reverse!(ctx, first, ~D[2025-01-03])
+    assert {:ok, %{outstanding: []}} = Reconciliation.generate(ctx.tenant.id, ctx.actor, january)
+
+    third = reverse!(ctx, second, ~D[2025-01-04])
+
+    assert {:ok, ids} =
+             Reconciliation.eligible_ids_on_page(
+               january,
+               [first.id, second.id, third.id],
+               ctx.actor
+             )
+
+    assert ids == MapSet.new([third.id])
+    opts = writer_opts(ctx)
+
+    completed =
+      january
+      |> Banking.add_reconciled_transaction!(third.id, opts)
+      |> Banking.complete_bank_reconciliation!(opts)
+
+    assert {:ok, report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, completed)
+    assert [%{entry_id: id, amount: amount}] = report.cleared
+    assert id == third.id
+    assert Decimal.equal?(amount, -100)
+    assert Decimal.equal?(report.difference, 0)
+
+    # A backdated fourth reversal belongs to the next open statement.
+    fourth = reverse!(ctx, third, ~D[2025-01-05])
+    assert {:ok, ^report} = Reconciliation.generate(ctx.tenant.id, ctx.actor, completed)
+
+    assert {:ok, february} =
+             ReconciliationOpening.start_statement(
+               ctx.tenant,
+               ctx.cash,
+               opts[:actor],
+               ~D[2025-02-01],
+               ~D[2025-02-28],
+               100
+             )
+
+    assert february.carried_forward_entry_ids == [fourth.id]
+  end
+
+  test "carries only the unmatched posting from a reversal chain between statements", ctx do
+    opts = writer_opts(ctx)
+
+    ctx.tenant
+    |> reconciliation!(ctx.cash, 0, 0)
+    |> Banking.complete_bank_reconciliation!(opts)
+
+    deposit =
+      entry!(ctx, ~D[2025-02-03], [
+        %{account_id: ctx.cash.id, debit_amount: 100},
+        %{account_id: ctx.offset_account.id, credit_amount: 100}
+      ])
+
+    last =
+      Enum.reduce(1..4, deposit, fn day, entry ->
+        reverse!(ctx, entry, Date.add(deposit.entry_date, day))
+      end)
+
+    assert {:ok, march} =
+             ReconciliationOpening.start_statement(
+               ctx.tenant,
+               ctx.cash,
+               opts[:actor],
+               ~D[2025-03-01],
+               ~D[2025-03-31],
+               100
+             )
+
+    assert march.carried_forward_entry_ids == [last.id]
+    assert {:ok, page} = Reconciliation.carried_entries(march, ctx.cash, ctx.actor, 1, 10)
+    assert [%{entry_id: id, amount: amount}] = page.entries
+    assert id == last.id
+    assert Decimal.equal?(amount, 100)
+  end
+
   test "a later draft reversal preserves a January outstanding entry when February opens", ctx do
     opts = writer_opts(ctx)
 

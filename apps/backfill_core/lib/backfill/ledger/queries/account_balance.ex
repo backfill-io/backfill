@@ -411,7 +411,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
           change = calculate_balance(account[:type], row.running_debits, row.running_credits)
 
           row
-          |> Map.drop([:running_debits, :running_credits, :inserted_at, :line_number, :line_id])
+          |> Map.drop([:running_debits, :running_credits, :inserted_at, :line_id])
           |> Map.merge(%{
             running_balance: Decimal.add(opening.balance, change),
             debit_amount: positive_amount(row.debit_amount),

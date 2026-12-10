@@ -9,7 +9,8 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
   alias Backfill.Accounts.Authentication
   alias Backfill.Actor
   alias Backfill.Domains.{Banking, Ledger, Platform}
-  alias Backfill.Ledger.BalanceAdjustment
+  alias Backfill.Inbound.Finance.JournalEntryWorkflow
+  alias Backfill.Ledger.{BalanceAdjustment, Explorer}
   alias BackfillWeb.ReportsLive.Reconciliation
   alias Phoenix.LiveView.{Socket, Utils}
 
@@ -74,6 +75,73 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
     {:ok, completed, _} = live(ctx.conn, ~p"/reports/reconciliation/#{statement.id}")
     refute has_element?(completed, "h2", "Draft")
     assert has_element?(completed, ".text-success", "$0.01")
+  end
+
+  @tag :tmp_dir
+  test "a twice-reversed deposit clears for $100 in the register, ledger and exported report",
+       ctx do
+    %{tenant: tenant, cash: cash, conn: conn} = ctx
+    opts = [tenant: tenant.id, actor: conn.assigns.actor]
+    restored = twice_reversed_deposit!(tenant, cash, opts)
+
+    {:ok, register, _} =
+      live(conn, ~p"/ledger/accounts/#{cash.id}?start_date=2026-01-01&end_date=2026-01-31")
+
+    register |> element("button[phx-click=start_reconciliation]") |> render_click()
+
+    register
+    |> form("#reconcile-form", %{
+      statement_start_date: "2026-01-01",
+      statement_end_date: "2026-01-31",
+      statement_ending_balance: "100.00"
+    })
+    |> render_submit()
+
+    assert has_element?(register, "span", "0 of 1 journal entry cleared")
+
+    register
+    |> element(~s|input[phx-click=toggle_cleared][phx-value-id="#{restored.id}"]:not([disabled])|)
+    |> render_click()
+
+    assert has_element?(register, "span", "1 of 1 journal entry cleared")
+    assert has_element?(register, "div", ~r/Cleared Balance:\s*\$100\.00/)
+    assert has_element?(register, ".text-success", "$0.00")
+    refute has_element?(register, "button[phx-click=show_adjustment]")
+    register |> element("button[phx-click=complete_reconciliation]") |> render_click()
+
+    [statement] = Banking.list_gl_reconciliations_for_account!(cash.id, opts)
+    assert statement.status == "completed"
+    assert statement.reconciled_transaction_ids == [restored.id]
+    assert has_element?(register, ~s(tr[phx-value-entry-id="#{restored.id}"] [title=Reconciled]))
+    assert is_nil(statement.adjustment_je_id)
+    assert length(Ledger.list_journal_entries!(opts)) == 3
+
+    assert Decimal.equal?(
+             Explorer.balance(tenant.id, opts[:actor], cash.id, ~D[2026-01-31]).balance,
+             100
+           )
+
+    {:ok, report, _} = live(conn, ~p"/reports/reconciliation/#{statement.id}")
+    assert has_element?(report, "h3", "Cleared Journal Lines (1)")
+    assert has_element?(report, "h3", "Outstanding Journal Lines (0)")
+    assert has_element?(report, "tfoot tr", "$100.00")
+    assert has_element?(report, ".text-success", "$0.00")
+
+    report |> element("button[phx-click=export_pdf]") |> render_click()
+    assert_push_event(report, "download_url", %{url: url})
+    assert "%PDF-" <> _ = pdf = conn |> recycle() |> get(url) |> response(200)
+
+    if pdftotext = System.find_executable("pdftotext") do
+      path = Path.join(ctx.tmp_dir, "downloaded.pdf")
+      File.write!(path, pdf)
+      assert {text, 0} = System.cmd(pdftotext, ["-layout", path, "-"])
+      assert text =~ "Balanced"
+      assert text =~ "Cleared Journal Lines (1)"
+      assert text =~ "Outstanding Journal Lines (0)"
+      assert text =~ ~r/Cleared Balance\s+\$100\.00 USD/
+      assert text =~ ~r/Difference\s+\$0\.00 USD/
+      refute text =~ "Adjustment Entry"
+    end
   end
 
   @tag :tmp_dir
@@ -279,6 +347,41 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
     flash = assert_redirect(view, ~p"/reports/reconciliation")
     assert flash["error"] =~ "currency is unresolved"
     refute_push_event(view, "download_url", _)
+  end
+
+  defp twice_reversed_deposit!(tenant, cash, opts) do
+    revenue = gl_account!(tenant, %{type: "revenue", sub_type: nil})
+
+    payload = %{
+      "entry_date" => "2026-01-15",
+      "memo" => "Deposit",
+      "lines" => [
+        %{"account_id" => cash.id, "debit_amount" => "100.00"},
+        %{"account_id" => revenue.id, "credit_amount" => "100.00"}
+      ]
+    }
+
+    {:ok, draft} = JournalEntryWorkflow.create(tenant, payload, command_opts(opts, :create, nil))
+    {:ok, deposit} = JournalEntryWorkflow.post(draft, command_opts(opts, :post, draft.id))
+
+    Enum.reduce([~D[2026-01-16], ~D[2026-01-17]], deposit, fn date, entry ->
+      reverse_opts = Keyword.put(command_opts(opts, :reverse, entry.id), :entry_date, date)
+      {:ok, reversed} = JournalEntryWorkflow.reverse(entry, reverse_opts)
+
+      Ledger.read_one_journal_entry!(
+        reversed.metadata["manual_reversal"]["reversal_entry_id"],
+        opts
+      )
+    end)
+  end
+
+  defp command_opts(opts, action, id) do
+    Keyword.put(opts, :actor_provenance,
+      surface: :ui,
+      action: action,
+      target_document_id: id,
+      idempotency_key: Ash.UUID.generate()
+    )
   end
 
   defp entry!(tenant, date, lines) do

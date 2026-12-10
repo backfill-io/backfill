@@ -6,6 +6,7 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.JournalEntryReversal
   alias BackfillWeb.ReconciliationFixtures
 
   setup context, do: register_and_log_in_user(context, native_session: true)
@@ -108,6 +109,53 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
     test "displays transactions", %{conn: conn, account: account} do
       {:ok, _view, html} = live(conn, ~p"/ledger/accounts/#{account.id}")
       assert html =~ "Test entry" or html =~ "100" or html =~ "Cash Account"
+    end
+
+    test "a reversal pair expands into three distinct lines when the reversal is reversed", ctx do
+      original = ctx.journal_entry
+      reversal = reverse_entry!(ctx.tenant, original, original.entry_date)
+      path = ~p"/ledger/accounts/#{ctx.account.id}"
+      {:ok, view, _} = live(ctx.conn, path)
+
+      assert has_element?(
+               view,
+               "#rev-detail-#{original.id} button[phx-value-entry-id='#{reversal.id}']"
+             )
+
+      reinstatement = reverse_entry!(ctx.tenant, reversal, reversal.entry_date)
+      render_patch(view, path)
+
+      refute has_element?(view, "tr[id^='rev-detail-']")
+
+      for entry <- [original, reversal, reinstatement] do
+        assert view |> element("tr[phx-value-entry-id='#{entry.id}']") |> render() =~ "$100.00"
+      end
+    end
+
+    test "multi-line reversals keep each register line when the page cuts through both entries",
+         ctx do
+      %{tenant: tenant, account: cash, expense_account: offset} = ctx
+      original = card_entry!(tenant, cash, offset, ~D[2025-01-01], [15, 35])
+      reversal = reverse_entry!(tenant, original, ~D[2025-01-03])
+      path = ~p"/ledger/accounts/#{cash.id}?start_date=2025-01-01&end_date=2025-01-04"
+      {:ok, view, _} = live(ctx.conn, path)
+
+      for entry <- [original, reversal], amount <- ["$15.00", "$35.00"] do
+        assert has_element?(view, "tr[phx-value-entry-id='#{entry.id}']", amount)
+      end
+
+      # In date-descending order, page 2 contains reversal line 1 and original line 2.
+      card_entry!(tenant, cash, offset, ~D[2025-01-02], List.duplicate(1, 48))
+      card_entry!(tenant, cash, offset, ~D[2025-01-04], List.duplicate(1, 49))
+      render_patch(view, path)
+      assert has_element?(view, "tr[phx-value-entry-id='#{reversal.id}']", "$35.00")
+
+      view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+      assert has_element?(view, "tr[phx-value-entry-id='#{reversal.id}']", "$15.00")
+      assert has_element?(view, "tr[phx-value-entry-id='#{original.id}']", "$35.00")
+
+      view |> element("#list-page-pagination button[phx-click='next_page']") |> render_click()
+      assert has_element?(view, "tr[phx-value-entry-id='#{original.id}']", "$15.00")
     end
 
     test "toggle_date_sort reverses sort", %{conn: conn, account: account} do
@@ -280,6 +328,19 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
     line = Enum.find(adjustment.lines, &(&1.account_id == card.id))
     assert Decimal.equal?(line.credit_amount, 10)
     assert is_nil(line.debit_amount)
+  end
+
+  defp reverse_entry!(tenant, original, date) do
+    opts = [tenant: tenant.id]
+
+    reversal =
+      original
+      |> Ash.load!(:lines, opts)
+      |> JournalEntryReversal.build_reversal_attrs(tenant.id, entry_date: date)
+      |> Ledger.create_journal_entry!(opts)
+
+    Ledger.mark_reversed_journal_entry!(original, opts)
+    reversal
   end
 
   defp card_entry!(tenant, card, offset, date, amounts) do

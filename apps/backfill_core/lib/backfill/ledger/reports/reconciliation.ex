@@ -92,13 +92,11 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   defp validate_balance_currency(_statement), do: {:error, :unresolved_currency}
 
   defp eligible_entry(reconciliation) do
-    visible = visible_at_completion(reconciliation)
-
     period =
       period_entry(
         reconciliation.statement_start_date,
         reconciliation.statement_end_date,
-        visible
+        completion_snapshot(reconciliation)
       )
 
     carried = carried_entry(reconciliation)
@@ -107,7 +105,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
 
   defp carried_entry(statement) do
     late = recorded_after(statement.inserted_at)
-    visible = visible_at_completion(statement)
+    visible = visible_at_completion(completion_snapshot(statement))
 
     expr(
       (id in ^statement.carried_forward_entry_ids or ^late) and
@@ -155,36 +153,69 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     end
   end
 
-  defp visible_at_completion(%{status: "completed", completed_at: %DateTime{} = time} = statement) do
+  defp completion_snapshot(%{status: "completed", completed_at: %DateTime{} = time} = statement),
+    do: {time, cleared_entry_ids(statement)}
+
+  defp completion_snapshot(_statement), do: {nil, []}
+
+  defp visible_at_completion({nil, _cleared_ids}), do: true
+
+  defp visible_at_completion({time, cleared_ids}) do
     late = recorded_after(time)
     # The completion action can post its own journal immediately after stamping completed_at.
-    expr(not (^late) or id in ^cleared_entry_ids(statement))
+    expr(not (^late) or id in ^cleared_ids)
   end
 
-  defp visible_at_completion(_statement), do: true
-
-  defp period_entry(start_date, end_date, visible) do
+  defp period_entry(start_date, end_date, snapshot) do
+    visible = visible_at_completion(snapshot)
+    in_period = expr(entry_date >= ^start_date and entry_date <= ^end_date and ^visible)
     posted_reversal = expr(status in [:posted, :pending_reversal, :reversed])
-    posted = posted_at_period_end(end_date, posted_reversal, visible)
+    posted = posted_entry(posted_reversal)
+    unmatched = unmatched_reversal(start_date, end_date, snapshot)
 
-    # If both sides fall within this statement, their amounts already cancel.
     expr(
-      ^visible and ^posted and entry_date >= ^start_date and entry_date <= ^end_date and
-        (is_nil(reverses_entry_id) or exists(reverses_entry, entry_date < ^start_date)) and
-        not exists(reversal_entries, ^posted_reversal and ^visible and entry_date <= ^end_date)
+      ^in_period and ^posted and not exists(reversal_entries, ^posted_reversal and ^in_period) and
+        (is_nil(reverses_entry_id) or ^unmatched)
     )
   end
 
-  defp posted_at_period_end(end_date, posted_reversal, visible) do
-    # A later-dated reversal must not erase the original from an earlier statement.
+  defp posted_entry(posted_reversal) do
     expr(
       status == :posted or
-        (status in [:reversed, :pending_reversal] and
-           exists(
-             reversal_entries,
-             ^posted_reversal and (entry_date > ^end_date or not (^visible))
-           )) or
+        (status in [:reversed, :pending_reversal] and exists(reversal_entries, ^posted_reversal)) or
         (status == :pending_reversal and exists(reversal_entries, status == :draft))
+    )
+  end
+
+  # Each reversal offsets its parent. Pair legs from the start of this period's
+  # visible chain: only its final journal can survive, and only at an odd length.
+  # Walk parent IDs in the query so page filters and aggregates see the same journal.
+  defp unmatched_reversal(start_date, end_date, {completed_at, cleared_ids}) do
+    expr(
+      fragment(
+        """
+        WITH RECURSIVE chain(id, parent_id) AS (
+          SELECT ?, ?
+          UNION
+          SELECT parent.id, parent.reverses_entry_id
+          FROM chain
+          JOIN finance_journal_entries AS parent ON parent.id = chain.parent_id
+          WHERE parent.tenant_id = ?
+            AND parent.entry_date BETWEEN ? AND ?
+            AND parent.status IN ('posted', 'pending_reversal', 'reversed')
+            AND (GREATEST(parent.inserted_at, parent.posted_at) <= COALESCE(?, 'infinity'::timestamp)
+                 OR parent.id = ANY(?))
+        )
+        SELECT count(*) % 2 = 1 FROM chain
+        """,
+        id,
+        reverses_entry_id,
+        tenant_id,
+        type(^start_date, :date),
+        type(^end_date, :date),
+        type(^completed_at, :utc_datetime_usec),
+        type(^cleared_ids, {:array, :uuid})
+      )
     )
   end
 
@@ -199,7 +230,9 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
           status in [:posted, :pending_reversal, :reversed]
       )
 
-    gap = period_entry(Date.add(previous.statement_end_date, 1), Date.add(next_start, -1), true)
+    gap =
+      period_entry(Date.add(previous.statement_end_date, 1), Date.add(next_start, -1), {nil, []})
+
     cleared_ids = cleared_entry_ids(previous)
     account_id = previous.gl_account_id
 

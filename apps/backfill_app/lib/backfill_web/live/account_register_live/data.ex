@@ -154,19 +154,22 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end
   end
 
-  # Group transactions: pair reversed entries with their reversals into
-  # collapsed groups, leave active entries as standalone.
   defp group_reversed_transactions(transactions, selectable_ids) do
-    reversed_original_ids =
-      for txn <- transactions,
-          txn.entry_status in [:reversed, :pending_reversal],
-          into: MapSet.new(),
-          do: txn.entry_id
+    by_entry = Enum.group_by(transactions, & &1.entry_id)
+    by_original = Enum.group_by(transactions, & &1.reverses_entry_id)
 
+    # A collapsed row shows one original line and its matching reversal line.
+    # Keep longer chains, unmatched lines and selectable entries individually visible.
     reversals =
-      transactions
-      |> Enum.filter(&(&1.reverses_entry_id in reversed_original_ids))
-      |> Map.new(&{&1.reverses_entry_id, &1})
+      for {id, [original]} <- by_entry,
+          is_nil(original.reverses_entry_id) and
+            original.entry_status in [:reversed, :pending_reversal],
+          [reversal] <- [by_original[id]],
+          reversal.entry_status in [:posted, :draft] and
+            reversal.line_number == original.line_number,
+          id not in selectable_ids and reversal.entry_id not in selectable_ids,
+          into: %{},
+          do: {id, reversal}
 
     grouped_reversal_ids = MapSet.new(reversals, fn {_id, txn} -> txn.entry_id end)
 
@@ -174,18 +177,11 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       reversal = reversals[txn.entry_id]
 
       cond do
-        selectable_pair_member?(txn, reversal, selectable_ids) -> [{:active, txn}]
-        txn.entry_id in grouped_reversal_ids -> []
         reversal -> [{:reversed_group, txn, reversal}]
-        txn.entry_status == :reversed -> [{:reversed_group, txn, nil}]
+        txn.entry_id in grouped_reversal_ids -> []
         true -> [{:active, txn}]
       end
     end)
-  end
-
-  defp selectable_pair_member?(txn, reversal, ids) do
-    txn.entry_id in ids or txn.reverses_entry_id in ids or
-      (reversal != nil and reversal.entry_id in ids)
   end
 
   # ============================================================================

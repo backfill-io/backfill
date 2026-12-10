@@ -12,21 +12,27 @@ defmodule Backfill.Ledger.PeriodLock do
 
   @type status :: :open | {:locked, Date.t()}
 
-  @spec status(Tenant.t() | binary(), Date.t()) :: status()
+  @spec status(Tenant.t() | binary(), Date.t()) :: status() | {:error, term()}
   def status(tenant_or_id, %Date{} = date) do
-    with {:ok, tenant} <- tenant_for(tenant_or_id),
-         %Date{} = closed_through <- tenant.books_closed_through,
-         true <- Date.compare(date, closed_through) != :gt do
-      {:locked, closed_through}
-    else
-      _ -> :open
+    case tenant_for(tenant_or_id) do
+      {:ok, %{books_closed_through: nil}} ->
+        :open
+
+      {:ok, %{books_closed_through: %Date{} = cutoff}} ->
+        if Date.compare(date, cutoff) == :gt, do: :open, else: {:locked, cutoff}
+
+      {:ok, _tenant} ->
+        {:error, :closing_date_unavailable}
+
+      {:error, _} = error ->
+        error
     end
   end
 
   def status(_tenant_or_id, _date), do: :open
 
   @spec locked?(Tenant.t() | binary(), Date.t()) :: boolean()
-  def locked?(tenant_or_id, %Date{} = date), do: match?({:locked, _}, status(tenant_or_id, date))
+  def locked?(tenant_or_id, %Date{} = date), do: status(tenant_or_id, date) != :open
   def locked?(_tenant_or_id, _date), do: false
 
   @spec closed_through(Tenant.t() | binary()) :: Date.t() | nil
@@ -109,11 +115,8 @@ defmodule Backfill.Ledger.PeriodLock do
   @spec period_closed?(term()) :: boolean()
   def period_closed?(%PeriodClosedError{}), do: true
 
-  def period_closed?(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
-    Enum.any?(errors, &period_closed?/1)
-  end
-
-  def period_closed?(%Ash.Error.Unknown{errors: errors}) when is_list(errors) do
+  def period_closed?(%{__struct__: struct, errors: errors})
+      when struct in [Ash.Changeset, Ash.Error.Invalid, Ash.Error.Unknown] and is_list(errors) do
     Enum.any?(errors, &period_closed?/1)
   end
 
@@ -128,11 +131,8 @@ defmodule Backfill.Ledger.PeriodLock do
   @spec period_closed_reason(term()) :: String.t() | nil
   def period_closed_reason(%PeriodClosedError{reason: reason}), do: reason
 
-  def period_closed_reason(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
-    Enum.find_value(errors, &period_closed_reason/1)
-  end
-
-  def period_closed_reason(%Ash.Error.Unknown{errors: errors}) when is_list(errors) do
+  def period_closed_reason(%{__struct__: struct, errors: errors})
+      when struct in [Ash.Changeset, Ash.Error.Invalid, Ash.Error.Unknown] and is_list(errors) do
     Enum.find_value(errors, &period_closed_reason/1)
   end
 

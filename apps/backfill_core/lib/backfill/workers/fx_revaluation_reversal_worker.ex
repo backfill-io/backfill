@@ -470,6 +470,9 @@ defmodule Backfill.Workers.FxRevaluationReversalWorker do
       :open ->
         :ok
 
+      {:error, _reason} = error ->
+        error
+
       {:locked, closed_through} ->
         {:error,
          %{type: :period_closed, reversal_date: date, books_closed_through: closed_through}}

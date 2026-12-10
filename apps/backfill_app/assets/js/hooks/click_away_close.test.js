@@ -3,7 +3,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 import ClickAwayClose from "./click_away_close"
 
-describe("detail pane click-away with chat", () => {
+describe("detail pane click-away", () => {
   let hook
 
   beforeEach(() => {
@@ -44,6 +44,25 @@ describe("detail pane click-away with chat", () => {
 
   it("still closes on an unrelated outside click", () => {
     document.getElementById("outside").dispatchEvent(new MouseEvent("pointerdown", {bubbles: true}))
+    expect(hook.liveSocket.execJS).toHaveBeenCalledWith(hook.el, "close-detail")
+  })
+
+  it("keeps the pane open when selecting a journal line account from its portal", () => {
+    const source = document.createElement("template")
+    source.id = "line-account-0-dropdown-portal"
+    hook.el.appendChild(source)
+    document.body.insertAdjacentHTML("beforeend", `
+      <div data-phx-teleported-src="${source.id}">
+        <div role="listbox"><div role="option"><span>Office supplies</span></div></div>
+      </div>`)
+    const option = document.querySelector('[role="option"] span')
+
+    option.dispatchEvent(new MouseEvent("pointerdown", {bubbles: true}))
+    expect(hook.liveSocket.execJS).not.toHaveBeenCalled()
+
+    // A dropdown owned by another part of the page is a genuine outside click.
+    document.getElementById("outside").appendChild(source)
+    option.dispatchEvent(new MouseEvent("pointerdown", {bubbles: true}))
     expect(hook.liveSocket.execJS).toHaveBeenCalledWith(hook.el, "close-detail")
   })
 

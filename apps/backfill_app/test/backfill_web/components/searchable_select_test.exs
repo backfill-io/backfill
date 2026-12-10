@@ -97,6 +97,42 @@ defmodule BackfillWeb.Components.SearchableSelectTest do
     end
   end
 
+  test "keyboard selection traverses groups and ignores an empty result" do
+    alias BackfillWeb.Components.SearchableSelect
+
+    cash = %{id: "cash", name: "Operating Cash"}
+    sales = %{id: "sales", name: "Sales Income"}
+    groups = [{"Assets", [cash]}, {"Income", [sales]}]
+
+    {:ok, socket} = SearchableSelect.mount(%Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}})
+
+    {:ok, socket} =
+      SearchableSelect.update(
+        %{id: "account", on_select: "selected", value: nil, grouped: true, groups: groups},
+        socket
+      )
+
+    key = fn socket, key ->
+      {:noreply, updated} = SearchableSelect.handle_event("keydown", %{"key" => key}, socket)
+      updated
+    end
+
+    socket = key.(socket, "ArrowUp")
+    assert socket.assigns.is_open
+    assert socket.assigns.highlighted_index == 1
+    socket |> key.("ArrowUp") |> key.("Enter")
+    assert_received {"selected", ^cash}
+
+    {:noreply, single} = SearchableSelect.handle_event("search", %{"value" => "Income"}, socket)
+    key.(single, "Enter")
+    assert_received {"selected", ^sales}
+
+    {:noreply, empty} = SearchableSelect.handle_event("search", %{"value" => "Missing"}, socket)
+    empty = empty |> key.("ArrowUp") |> key.("ArrowDown") |> key.("Enter")
+    assert empty.assigns.highlighted_index == -1
+    refute_received {"selected", _}
+  end
+
   # We replicate the private helper functions here for unit testing
   # The actual component uses identical logic
 

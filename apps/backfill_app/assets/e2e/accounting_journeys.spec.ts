@@ -51,6 +51,114 @@ test("scenario company reconciles through invoice, ledger, and reports UI", asyn
   await app.assertClean(testInfo);
 });
 
+test("Profit & Loss filters and selects report periods outside a form", async ({ page }, testInfo) => {
+  const app = new AppPage(page, manifest);
+  await app.authenticate("/reports/profit-and-loss");
+
+  const period = page.locator("#report-period-select").getByRole("combobox");
+  const list = page.locator("#report-period-select-dropdown");
+  await period.click();
+  await period.fill("Month");
+  await expect(list.getByRole("option")).toHaveText(["This Month", "Last Month"]);
+
+  await period.press("ArrowDown");
+  await period.press("ArrowDown");
+  await period.press("Enter");
+  await expect(page).toHaveURL(url => url.searchParams.get("preset") === "last_month");
+  await expect(period).toHaveValue("Last Month");
+  await expect(list).toHaveCount(0);
+  await app.assertClean(testInfo);
+});
+
+test("journal line account searches stay visible and selectable by name and code", async ({ page }) => {
+  const app = new AppPage(page, manifest);
+  await app.authenticate("/ledger?action=new");
+
+  for (const [index, search, account] of [
+    [0, "operating ca", "1000 Operating Cash"],
+    [1, "1200", "1200 Accounts Receivable"],
+  ] as const) {
+    const picker = page.locator(`#line-account-${index}`);
+    const input = picker.getByRole("combobox");
+    await input.click();
+    await input.fill(search);
+
+    const options = page.locator(`#line-account-${index}-dropdown`).getByRole("option");
+    await expect(options).toHaveCount(1);
+    await expect(options).toHaveText(account);
+    await expect(options).toBeInViewport();
+    await options.click();
+    await expect(picker.locator('input[type="hidden"]')).toHaveValue(/.+/);
+  }
+  await expect(page.locator("#entry-form")).toBeVisible();
+});
+
+test("Enter chooses the active journal account without submitting the entry", async ({ page }) => {
+  const app = new AppPage(page, manifest);
+  await app.authenticate("/ledger?action=new");
+  const form = page.locator("#entry-form");
+  const memo = form.getByPlaceholder("Description of this entry");
+  await memo.fill("Unsaved keyboard selection");
+  await page.evaluate(() => {
+    document.body.dataset.journalSubmits = "0";
+    document.addEventListener("submit", (event) => {
+      if (event.target instanceof HTMLFormElement && event.target.id === "entry-form") {
+        document.body.dataset.journalSubmits = String(Number(document.body.dataset.journalSubmits) + 1);
+      }
+    }, true);
+  });
+
+  const first = page.locator("#line-account-0-input");
+  const list = page.locator("#line-account-0-dropdown");
+  const options = list.getByRole("option");
+  await first.click();
+  // Navigate past the first screen of accounts so the list must follow the active row.
+  const eighth = options.nth(7);
+  await expect(eighth).toBeAttached();
+  const accountId = await eighth.getAttribute("phx-value-id");
+  const optionId = await eighth.getAttribute("id");
+  expect(accountId).toBeTruthy();
+  expect(optionId).toBeTruthy();
+  for (let i = 0; i < 8; i++) await first.press("ArrowDown");
+  await expect(first).toHaveAttribute("aria-activedescendant", optionId!);
+  await expect(first).toBeFocused();
+  await expect(eighth).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => eighth.evaluate((el) => {
+    const other = el.previousElementSibling!;
+    return getComputedStyle(el).backgroundColor !== getComputedStyle(other).backgroundColor;
+  })).toBe(true);
+  await first.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-activedescendant", (await options.nth(6).getAttribute("id"))!);
+  await first.press("ArrowDown");
+  await expect(first).toHaveAttribute("aria-activedescendant", optionId!);
+  await first.press("Enter");
+  const chosen = form.locator('input[name="lines[0][account_id]"]');
+  await expect(chosen).toHaveValue(accountId!);
+  await expect(list).toHaveCount(0);
+
+  const second = page.locator("#line-account-1-input");
+  const secondList = page.locator("#line-account-1-dropdown");
+  await second.click();
+  await second.fill("no-such-account");
+  await expect(secondList).toHaveText("No results found");
+  await second.press("Enter");
+  await expect(second).toBeFocused();
+  await expect(form.locator('input[name="lines[1][account_id]"]')).toHaveValue("");
+  await second.fill("1200");
+  const only = secondList.getByRole("option");
+  await expect(only).toHaveCount(1);
+  await expect(only).toHaveText("1200 Accounts Receivable");
+  const receivablesId = await only.getAttribute("phx-value-id");
+  await second.press("Enter");
+  await expect(form.locator('input[name="lines[1][account_id]"]')).toHaveValue(receivablesId!);
+  await expect(secondList).toHaveCount(0);
+  await expect(second).toHaveValue(/1200.*Accounts Receivable/);
+  await expect(chosen).toHaveValue(accountId!);
+  await expect(memo).toHaveValue("Unsaved keyboard selection");
+  await expect(page.locator("body")).toHaveAttribute("data-journal-submits", "0");
+});
+
 test("connector, import, quarantine, and audit review surfaces remain operable", async ({ page }, testInfo) => {
   const app = new AppPage(page, manifest);
   await app.authenticate("/connectors");

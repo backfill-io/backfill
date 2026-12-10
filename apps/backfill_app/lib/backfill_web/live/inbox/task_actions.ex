@@ -179,7 +179,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     user_id = socket.assigns.current_user.id
     actor = socket.assigns[:actor]
 
-    case Inbox.get_task(id, tenant: tenant_id) do
+    case get_task(id, tenant_id, actor) do
       {:ok, task} ->
         case TaskResolution.resolve(task, %{resolved_by_id: user_id},
                tenant: tenant_id,
@@ -210,7 +210,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     user_id = socket.assigns.current_user.id
     actor = socket.assigns[:actor]
 
-    case Inbox.get_task(id, tenant: tenant_id) do
+    case get_task(id, tenant_id, actor) do
       {:ok, task} ->
         case TaskResolution.dismiss(task, %{resolved_by_id: user_id},
                tenant: tenant_id,
@@ -240,7 +240,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     tenant_id = socket.assigns.tenant.id
     actor = socket.assigns[:actor]
 
-    case Inbox.get_task(id, tenant: tenant_id) do
+    case get_task(id, tenant_id, actor) do
       {:ok, task} ->
         case Inbox.reopen_task(task, tenant: tenant_id, actor: actor) do
           {:ok, reopened} ->
@@ -270,7 +270,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       socket.assigns.selected_ids
       |> MapSet.to_list()
       |> Enum.map(fn id ->
-        with {:ok, task} <- Inbox.get_task(id, tenant: tenant_id),
+        with {:ok, task} <- get_task(id, tenant_id, actor),
              {:ok, _} <-
                TaskResolution.dismiss(task, %{resolved_by_id: user_id},
                  tenant: tenant_id,
@@ -301,7 +301,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       socket.assigns.selected_ids
       |> MapSet.to_list()
       |> Enum.map(fn id ->
-        with {:ok, task} <- Inbox.get_task(id, tenant: tenant_id),
+        with {:ok, task} <- get_task(id, tenant_id, actor),
              {:ok, _} <-
                TaskResolution.resolve(
                  task,
@@ -674,58 +674,86 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     old_id = socket.assigns.selected_id
 
     display_item = Enum.find(socket.assigns.tasks, &(&1.id == id))
-    source = if display_item, do: display_item.source, else: :inbox_task
 
-    case source do
-      :bank_transaction ->
-        case Banking.get_bank_transaction(id, tenant: tenant_id, actor: actor) do
-          {:ok, transaction} ->
-            socket
-            |> unsubscribe_from_task(old_id)
-            |> assign(:selected_id, id)
-            |> assign(:detail, transaction)
-            |> assign(:detail_source, :bank_transaction)
-            |> clear_quarantine_detail()
-            |> assign(
-              :page_title,
-              "Inbox Transaction • #{Views.detail_title(transaction, :bank_transaction)}"
-            )
-            |> maybe_load_categorization_data_for_transaction(transaction)
+    source =
+      case display_item do
+        %{source: source} -> source
+        nil when id == old_id -> socket.assigns[:detail_source] || :inbox_task
+        nil -> :inbox_task
+      end
 
-          {:error, _} ->
-            socket
-            |> unsubscribe_from_task(old_id)
-            |> clear_quarantine_detail()
-            |> assign(:selected_id, nil)
-            |> assign(:detail, nil)
-            |> assign(:detail_source, nil)
-            |> assign(:page_title, "Finance Inbox")
-            |> clear_categorization_data()
-        end
+    case read_detail(source, id, tenant_id, actor) do
+      {:ok, transaction} when source == :bank_transaction ->
+        socket
+        |> unsubscribe_from_task(old_id)
+        |> assign(:selected_id, id)
+        |> assign(:detail, transaction)
+        |> assign(:detail_source, :bank_transaction)
+        |> clear_quarantine_detail()
+        |> assign(
+          :page_title,
+          "Inbox Transaction • #{Views.detail_title(transaction, :bank_transaction)}"
+        )
+        |> maybe_load_categorization_data_for_transaction(transaction)
 
-      _ ->
-        case Inbox.get_task(id, tenant: tenant_id) do
-          {:ok, task} ->
-            socket
-            |> unsubscribe_from_task(old_id)
-            |> subscribe_to_task(id)
-            |> assign(:selected_id, id)
-            |> assign(:detail, task)
-            |> assign(:detail_source, :inbox_task)
-            |> assign(:page_title, "Inbox Task • #{Views.detail_title(task, :inbox_task)}")
-            |> maybe_load_categorization_data(task)
-            |> maybe_load_detail_quarantine(task, tenant_id, actor)
-            |> reset_resubmit_state()
-            |> then(fn s ->
-              if task.task_type == :document_review,
-                do: assign(s, :detail_expanded, true),
-                else: s
-            end)
+      {:ok, task} ->
+        socket
+        |> unsubscribe_from_task(old_id)
+        |> subscribe_to_task(id)
+        |> assign(:selected_id, id)
+        |> assign(:detail, task)
+        |> assign(:detail_source, :inbox_task)
+        |> assign(:page_title, "Inbox Task • #{Views.detail_title(task, :inbox_task)}")
+        |> maybe_load_categorization_data(task)
+        |> maybe_load_detail_quarantine(task, tenant_id, actor)
+        |> reset_resubmit_state()
 
-          {:error, _} ->
-            socket
-        end
+      {:error, _} ->
+        clear_unavailable_detail(socket)
     end
+  end
+
+  # A status change can move the selection off the list while it is still readable.
+  def retain_readable_detail(
+        %{assigns: %{selected_id: id, detail_source: source}} = socket,
+        inbox_tasks,
+        transactions
+      )
+      when is_binary(id) and source in [:inbox_task, :bank_transaction] do
+    records = if source == :bank_transaction, do: transactions, else: inbox_tasks
+
+    if Enum.any?(records, &(&1.id == id)) or
+         match?(
+           {:ok, _},
+           read_detail(source, id, socket.assigns.tenant.id, socket.assigns[:actor])
+         ) do
+      socket
+    else
+      clear_unavailable_detail(socket)
+    end
+  end
+
+  def retain_readable_detail(socket, _inbox_tasks, _transactions), do: socket
+
+  defp read_detail(:bank_transaction, id, tenant_id, actor) do
+    Banking.get_bank_transaction(id, tenant: tenant_id, actor: actor, authorize?: true)
+  end
+
+  defp read_detail(:inbox_task, id, tenant_id, actor), do: get_task(id, tenant_id, actor)
+
+  defp get_task(id, tenant_id, actor) do
+    Inbox.get_task(id, tenant: tenant_id, actor: actor, authorize?: true)
+  end
+
+  defp clear_unavailable_detail(socket) do
+    socket
+    |> unsubscribe_from_task(socket.assigns.selected_id)
+    |> assign(:selected_id, nil)
+    |> assign(:detail, nil)
+    |> assign(:detail_source, nil)
+    |> assign(:page_title, "Finance Inbox")
+    |> clear_categorization_data()
+    |> clear_quarantine_detail()
   end
 
   def build_path(socket, params) do
@@ -804,7 +832,9 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   # ============================================================================
 
   defp maybe_load_categorization_data(socket, %{task_type: :document_review} = task) do
-    DocumentReviewHandlers.init_document_state(socket, task)
+    socket
+    |> DocumentReviewHandlers.init_document_state(task)
+    |> assign(:detail_expanded, true)
   end
 
   defp maybe_load_categorization_data(socket, _task), do: clear_categorization_data(socket)
@@ -1005,7 +1035,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   defp authenticate_bulk_retry_item(id, tenant_id, actor) do
-    with {:ok, task} <- Inbox.get_task(id, tenant: tenant_id),
+    with {:ok, task} <- get_task(id, tenant_id, actor),
          {:ok, quarantine_record} <- get_source_quarantine(task, tenant_id, actor) do
       if Quarantine.gl_replay_retired?(quarantine_record),
         do: {:error, :gl_mutation_replay_retired},
@@ -1039,7 +1069,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   defp retry_selected_task(id, tenant, user_id, actor) do
-    with {:ok, task} <- Inbox.get_task(id, tenant: tenant.id),
+    with {:ok, task} <- get_task(id, tenant.id, actor),
          {:ok, quarantine_record} <- get_source_quarantine(task, tenant.id, actor) do
       resolve_retried_task(
         retry_quarantine_record(quarantine_record, tenant, actor),

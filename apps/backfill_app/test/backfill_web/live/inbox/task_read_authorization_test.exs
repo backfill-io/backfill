@@ -1,0 +1,141 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
+  use BackfillWeb.ConnCase, async: true
+
+  alias Backfill.Actor
+  alias Backfill.Domains.{Banking, Inbox}
+  alias BackfillWeb.InboxLive.{TaskActions, TaskFiltering}
+
+  setup :register_and_log_in_user
+
+  setup %{tenant: tenant} do
+    task =
+      Inbox.create_task!(%{tenant_id: tenant.id, task_type: :csv_review, title: "Review import"},
+        tenant: tenant.id
+      )
+
+    account =
+      Banking.create_bank_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "test",
+          source_id: "test-feed",
+          name: "Checking",
+          institution_name: "Test bank",
+          account_type: "checking",
+          currency: "USD"
+        },
+        tenant: tenant.id
+      )
+
+    transaction =
+      Banking.create_bank_transaction!(
+        %{
+          tenant_id: tenant.id,
+          bank_account_id: account.id,
+          source_system: "test",
+          source_id: "inbox-txn",
+          amount: Decimal.new("50"),
+          currency: "USD",
+          posted_at: DateTime.utc_now(),
+          description: "Inbox deposit",
+          transaction_type: "other"
+        },
+        tenant: tenant.id
+      )
+
+    socket =
+      %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}}
+      |> Phoenix.Component.assign(%{
+        tenant: tenant,
+        actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
+        selected_id: nil,
+        detail_source: nil,
+        type_filter: "all",
+        status_filter: "open",
+        per_page: 50,
+        page: 1
+      })
+      |> TaskFiltering.load_tasks()
+
+    %{task: task, transaction: transaction, inbox_socket: socket}
+  end
+
+  test "denied reads clear inbox data, counts and an open detail on refresh or selection", %{
+    tenant: tenant,
+    task: task,
+    transaction: transaction,
+    inbox_socket: socket
+  } do
+    assert socket.assigns.status_counts.open == 2
+    assert socket.assigns.counts_by_type.transactions == 1
+
+    for record <- [task, transaction],
+        actor <- [nil, Actor.for_api_client(tenant, scopes: ["banking:read"])] do
+      selected = TaskActions.select_task(socket, record.id)
+      assert selected.assigns.detail.id == record.id
+
+      denied =
+        Phoenix.Component.assign(selected, %{
+          actor: actor,
+          vendors: [:old],
+          doc_review_bank_accounts: [:old],
+          selected_bank_account_id: "old",
+          document_preview_url: "old"
+        })
+
+      refreshed = TaskFiltering.load_tasks(denied)
+      assert refreshed.assigns.tasks == []
+      assert refreshed.assigns.status_counts == %{open: 0, resolved: 0, dismissed: 0, all: 0}
+      assert refreshed.assigns.counts_by_type.all == 0
+
+      for cleared <- [refreshed, TaskActions.select_task(denied, record.id)] do
+        assert cleared.assigns.selected_id == nil
+        assert cleared.assigns.detail == nil
+        assert cleared.assigns.detail_source == nil
+        assert cleared.assigns.selected_bank_account_id == nil
+        assert cleared.assigns.document_preview_url == nil
+        assert cleared.assigns.vendors == []
+        assert cleared.assigns.doc_review_bank_accounts == []
+      end
+    end
+  end
+
+  test "an action by id requires permission to read the task", %{
+    tenant: tenant,
+    task: task,
+    inbox_socket: socket
+  } do
+    Inbox.resolve_task!(task, %{resolution_notes: "Completed"}, tenant: tenant.id)
+    actor = Actor.for_api_client(tenant, scopes: ["finance:write"])
+    socket = Phoenix.Component.assign(socket, :actor, actor)
+
+    assert {:noreply, updated} = TaskActions.handle_reopen(%{"id" => task.id}, socket)
+    assert updated.assigns.flash["error"] == "Task not found"
+    assert Inbox.get_task!(task.id, tenant: tenant.id).status == :resolved
+  end
+
+  test "filtering a readable transaction out of the list preserves the open detail", %{
+    transaction: transaction,
+    inbox_socket: socket
+  } do
+    selected = TaskActions.select_task(socket, transaction.id)
+
+    filtered =
+      selected
+      |> Phoenix.Component.assign(%{
+        status_filter: "resolved",
+        categorize_form: %{"category" => "edited"}
+      })
+      |> TaskFiltering.load_tasks()
+
+    assert filtered.assigns.tasks == []
+    assert filtered.assigns.detail.id == transaction.id
+    assert filtered.assigns.categorize_form == %{"category" => "edited"}
+
+    missing = TaskActions.select_task(filtered, Ecto.UUID.generate())
+    assert missing.assigns.detail == nil
+    assert missing.assigns.categorize_form == %{}
+  end
+end

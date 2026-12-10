@@ -11,6 +11,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
   alias Backfill.Banking.Validations.StatementAmount
   alias Backfill.Domains.Banking
   alias Backfill.Ledger.{Explorer, UnresolvedCurrencyError}
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Money.Currency
   alias Backfill.Permissions
@@ -39,9 +40,10 @@ defmodule Backfill.Ledger.ReconciliationOpening do
          :ok <- BankReconciliation.validate_statement_period(start_date, end_date),
          {:ok, statement_balance} <- StatementAmount.cast(statement_balance, currency),
          {:ok, previous} <- previous_statement(tenant_id, account_id, actor, start_date),
+         %{balance: closing, account_type: type} =
+           Explorer.balance(tenant_id, actor, account_id, end_date, currency: currency),
          {:ok, opening, carried_ids} <-
-           opening(previous, tenant, account_id, actor, start_date),
-         %{balance: closing} = Explorer.balance(tenant_id, actor, account_id, end_date),
+           opening(previous, tenant, account_id, type, actor, start_date),
          {:ok, snapshot} <-
            CurrencyReconciliation.snapshot(
              tenant_id,
@@ -58,6 +60,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
           tenant_id: tenant_id,
           gl_account_id: account_id,
           previous_statement_id: previous && previous.id,
+          opening_account_type: type || "unclassified",
           opening_read_at: opening_read_at,
           statement_start_date: start_date,
           statement_end_date: end_date,
@@ -85,6 +88,7 @@ defmodule Backfill.Ledger.ReconciliationOpening do
         :id,
         :tenant_id,
         :gl_account_id,
+        :gl_account_type,
         :bank_account_id,
         :statement_start_date,
         :statement_end_date,
@@ -108,30 +112,47 @@ defmodule Backfill.Ledger.ReconciliationOpening do
     )
   end
 
-  defp opening(nil, %{id: tenant_id}, account_id, actor, start_date) do
-    %{balance: opening} = Explorer.balance(tenant_id, actor, account_id, Date.add(start_date, -1))
-    {:ok, opening, []}
+  defp opening(nil, tenant, account_id, type, actor, start_date) do
+    case Explorer.balance(tenant.id, actor, account_id, Date.add(start_date, -1),
+           currency: tenant.functional_currency
+         ) do
+      %{account_type: ^type, balance: opening} -> {:ok, opening, []}
+      _ -> {:error, :account_type_changed}
+    end
   end
 
-  defp opening(previous, tenant, _account_id, actor, start_date) do
-    with {:ok, balance} <- previous_ending_balance(previous, tenant.functional_currency),
+  defp opening(previous, tenant, _account_id, type, actor, start_date) do
+    with {:ok, balance} <- previous_ending_balance(previous, tenant.functional_currency, type),
          {:ok, ids} <- Reconciliation.outstanding_entry_ids_for_next(previous, start_date, actor) do
       {:ok, balance, ids}
     end
   end
 
   @doc "Returns the previous statement's ending balance in the opening currency."
-  def previous_ending_balance(previous, currency) do
-    cond do
-      not is_nil(previous.functional_statement_ending_balance) and
-          Currency.normalize_code(previous.functional_currency) == {:ok, currency} ->
-        {:ok, previous.functional_statement_ending_balance}
+  def previous_ending_balance(previous, currency, type) do
+    balance =
+      cond do
+        Currency.normalize_code(previous.statement_currency) == {:ok, currency} ->
+          previous.statement_ending_balance
 
-      Currency.normalize_code(previous.statement_currency) == {:ok, currency} ->
-        {:ok, previous.statement_ending_balance}
+        Currency.normalize_code(previous.functional_currency) == {:ok, currency} ->
+          previous.functional_statement_ending_balance
+
+        true ->
+          nil
+      end
+
+    cond do
+      is_nil(balance) ->
+        {:error, :unresolved_currency}
+
+      previous.gl_account_type &&
+          AccountBalance.debit_normal?(previous.gl_account_type) !=
+            AccountBalance.debit_normal?(type) ->
+        {:ok, Decimal.negate(balance)}
 
       true ->
-        {:error, :unresolved_currency}
+        {:ok, balance}
     end
   end
 end

@@ -554,6 +554,26 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert Decimal.equal?(progress.cleared_balance, 22)
   end
 
+  for {journal, line} <- [{"GBP", "GBP"}, {"GBP", "USD"}, {"USD", "GBP"}] do
+    test "the first USD statement rejects an opening from a #{journal} journal and #{line} line",
+         ctx do
+      converted_deposit!(ctx, ~D[2024-12-31], unquote(journal), unquote(line))
+      opts = writer_opts(ctx)
+
+      assert {:error, :unresolved_currency} =
+               ReconciliationOpening.start_statement(
+                 ctx.tenant,
+                 ctx.cash,
+                 opts[:actor],
+                 ~D[2025-01-01],
+                 ~D[2025-01-31],
+                 12
+               )
+
+      assert [] == Banking.list_gl_reconciliations_for_account!(ctx.cash.id, opts)
+    end
+  end
+
   for {header_currency, line_currency} <- [{"EUR", "USD"}, {"USD", "EUR"}] do
     test "a USD statement refuses totals for a #{header_currency} journal with a #{line_currency} account line",
          ctx do

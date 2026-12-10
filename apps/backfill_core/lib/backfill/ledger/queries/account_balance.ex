@@ -256,7 +256,13 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   def balance_as_of_by_id(tenant_id, account_id, %Date{} = as_of_date, opts \\ [])
       when is_binary(tenant_id) and is_binary(account_id) do
     TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_account_resolved!(tenant_id, account_id, nil, as_of_date)
+      CurrencyResolution.ensure_account_resolved!(
+        tenant_id,
+        account_id,
+        nil,
+        as_of_date,
+        opts[:currency]
+      )
 
       statuses = balance_statuses(opts)
 

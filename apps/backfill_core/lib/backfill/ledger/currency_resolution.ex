@@ -3,7 +3,7 @@
 defmodule Backfill.Ledger.CurrencyResolution do
   @moduledoc "Fail-closed guard for functional-currency ledger readers."
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, dynamic: 2]
 
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Repo
@@ -14,13 +14,13 @@ defmodule Backfill.Ledger.CurrencyResolution do
   @spec ensure_resolved!(Ecto.UUID.t(), Date.t() | nil, Date.t()) :: :ok
   def ensure_resolved!(tenant_id, start_date \\ nil, end_date) do
     Repo.with_tenant(tenant_id, fn ->
-      ensure_resolved_in_context!(tenant_id, start_date, end_date, nil)
+      ensure_resolved_in_context!(tenant_id, start_date, end_date, nil, nil)
     end)
   end
 
-  def ensure_account_resolved!(tenant_id, account_id, start_date, end_date) do
+  def ensure_account_resolved!(tenant_id, account_id, start_date, end_date, currency \\ nil) do
     Repo.with_tenant(tenant_id, fn ->
-      ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id)
+      ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id, currency)
     end)
   end
 
@@ -39,7 +39,27 @@ defmodule Backfill.Ledger.CurrencyResolution do
     raise UnresolvedCurrencyError, details
   end
 
-  defp ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id) do
+  defp ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id, currency) do
+    unresolved =
+      dynamic(
+        [e, l],
+        is_nil(e.currency_conversion_status) or
+          e.currency_conversion_status not in [:complete, :not_required] or
+          is_nil(e.functional_currency) or is_nil(l.functional_currency) or
+          (not is_nil(l.debit_amount) and is_nil(l.functional_debit_amount)) or
+          (not is_nil(l.credit_amount) and is_nil(l.functional_credit_amount))
+      )
+
+    unresolved =
+      if currency do
+        dynamic(
+          [e, l],
+          ^unresolved or e.functional_currency != ^currency or l.functional_currency != ^currency
+        )
+      else
+        unresolved
+      end
+
     query =
       from(e in JournalEntry,
         join: l in JournalEntryLine,
@@ -47,23 +67,7 @@ defmodule Backfill.Ledger.CurrencyResolution do
         where: e.tenant_id == ^tenant_id,
         where: e.status in ^@gl_statuses,
         where: e.entry_date <= ^end_date,
-        where:
-          fragment(
-            """
-            ? IS NULL OR ? NOT IN ('complete', 'not_required') OR
-            ? IS NULL OR ? IS NULL OR
-            (? IS NOT NULL AND ? IS NULL) OR
-            (? IS NOT NULL AND ? IS NULL)
-            """,
-            e.currency_conversion_status,
-            e.currency_conversion_status,
-            e.functional_currency,
-            l.functional_currency,
-            l.debit_amount,
-            l.functional_debit_amount,
-            l.credit_amount,
-            l.functional_credit_amount
-          ),
+        where: ^unresolved,
         select: e.id
       )
 

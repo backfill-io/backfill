@@ -53,6 +53,10 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
     attribute(:bank_account_id, :uuid, allow_nil?: true)
     attribute(:gl_account_id, :uuid, allow_nil?: true)
 
+    attribute(:gl_account_type, :string,
+      description: "Account type used to sign GL statement balances"
+    )
+
     # Statement period
     attribute(:statement_start_date, :date, allow_nil?: false)
     attribute(:statement_end_date, :date, allow_nil?: false)
@@ -143,9 +147,36 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       where: [action_is([:create_for_gl_account, :complete]), absent(:bank_account_id)],
       message: @invalid_period_message
     )
+
+    validate(compare(:functional_statement_ending_balance, is_equal: :statement_ending_balance),
+      where: [
+        action_is([:create_for_gl_account, :update, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id),
+        compare(:statement_currency, is_equal: :functional_currency)
+      ],
+      only_when_valid?: true,
+      message: "The functional ending must equal the statement ending in the same currency."
+    )
   end
 
   changes do
+    change(
+      fn changeset, _context ->
+        Changeset.change_new_attribute(
+          changeset,
+          :functional_statement_ending_balance,
+          Changeset.get_attribute(changeset, :statement_ending_balance)
+        )
+      end,
+      where: [
+        action_is([:create_for_gl_account, :update, :complete]),
+        present(:gl_account_id),
+        absent(:bank_account_id),
+        compare(:statement_currency, is_equal: :functional_currency)
+      ]
+    )
+
     change(Backfill.Ledger.Changes.CheckGLStatementCurrency,
       where: [
         action_is([:create_for_gl_account, :complete]),
@@ -364,6 +395,7 @@ defmodule Backfill.Resources.Finance.BankReconciliation do
       )
 
       argument(:opening_read_at, :utc_datetime_usec)
+      argument(:opening_account_type, :string)
 
       change(EnsureGLStatementOrder)
 

@@ -268,6 +268,74 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
              )
   end
 
+  test "a completed report keeps its original debit direction after reclassification", ctx do
+    actor =
+      Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
+
+    ctx = %{ctx | actor: actor}
+    opts = [actor: actor, tenant: ctx.tenant.id]
+    journal = post!(ctx, ~D[2025-01-15], 100)
+
+    january =
+      start_month!(ctx, ~D[2025-01-01], 100)
+      |> Banking.add_reconciled_transaction!(journal.id, opts)
+
+    completed = finish!(ctx, january)
+    assert completed.gl_account_type == "asset"
+    assert {:ok, before_edit} = ReconciliationReport.read(ctx.tenant.id, actor, completed.id)
+    account = Ledger.update_canonical_account!(ctx.account, %{type: "liability"}, opts)
+
+    assert {:ok, ^before_edit} = ReconciliationReport.read(ctx.tenant.id, actor, completed.id)
+    assert before_edit.balanced?
+    assert Decimal.equal?(before_edit.cleared_total, 100)
+    february = start_month!(%{ctx | account: account}, ~D[2025-02-01], -100)
+    assert Decimal.equal?(february.beginning_balance, -100)
+    assert Decimal.equal?(february.ending_book_balance, -100)
+    assert finish!(%{ctx | account: account}, february).gl_account_type == "liability"
+  end
+
+  test "a reclassification during an open statement requires a fresh opening", ctx do
+    actor =
+      Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
+
+    ctx = %{ctx | actor: actor}
+    opts = [actor: actor, tenant: ctx.tenant.id]
+    january = start_month!(ctx, ~D[2025-01-01], 0)
+    Ledger.update_canonical_account!(ctx.account, %{type: "liability"}, opts)
+    assert {:error, error} = Banking.complete_bank_reconciliation(january, %{}, opts)
+    assert Exception.message(error) =~ "normal balance changed"
+    assert Banking.get_bank_reconciliation!(january.id, opts).status == "in_progress"
+  end
+
+  test "an edited USD ending agrees with the completed report and the next opening", ctx do
+    actor =
+      Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write", "ledger:write"])
+
+    ctx = %{ctx | actor: actor}
+    opts = [actor: actor, tenant: ctx.tenant.id]
+    deposit = post!(ctx, ~D[2025-01-15], 15)
+    january = start_month!(ctx, ~D[2025-01-01], 25)
+    january = Banking.add_reconciled_transaction!(january, deposit.id, opts)
+
+    assert {:error, _mismatch} =
+             Banking.update_bank_reconciliation(
+               january,
+               %{functional_statement_ending_balance: 99},
+               opts
+             )
+
+    january = Banking.update_bank_reconciliation!(january, %{statement_ending_balance: 15}, opts)
+    assert Decimal.equal?(january.functional_statement_ending_balance, 15)
+    completed = finish!(ctx, january)
+    assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, actor, completed.id)
+    assert Decimal.equal?(report.statement_balance, 15)
+
+    # An older release could persist a different same-currency functional ending.
+    update_legacy_snapshot(completed, functional_statement_ending_balance: Decimal.new(25))
+    february = start_month!(ctx, ~D[2025-02-01], 15)
+    assert Decimal.equal?(february.beginning_balance, report.statement_balance)
+  end
+
   test "legacy rollovers use a recorded ending in the current functional currency", ctx do
     opts = [
       tenant: ctx.tenant.id,

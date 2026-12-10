@@ -7,13 +7,14 @@ defmodule Backfill.Ledger.Changes.EnsureGLStatementOrder do
   alias Ash.{Changeset, Query}
   alias Ash.Error.Changes.InvalidAttribute
   alias Backfill.Domains.{Banking, Ledger}
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.ReconciliationOpening
   alias Backfill.Resources.Finance.{Account, BankReconciliation}
 
   require Query
 
   def lock_account(account_id, opts) do
-    query = Account |> Query.select(:id) |> Query.lock(:for_update)
+    query = Account |> Query.select([:id, :type]) |> Query.lock(:for_update)
     Ledger.get_canonical_account(account_id, Keyword.put(opts, :query, query))
   end
 
@@ -23,15 +24,34 @@ defmodule Backfill.Ledger.Changes.EnsureGLStatementOrder do
       account_id = Changeset.get_attribute(changeset, :gl_account_id)
       opts = Ash.Scope.to_opts(context, tenant: changeset.tenant)
 
-      with {:ok, _} <- lock_account(account_id, opts),
+      with {:ok, account} <- lock_account(account_id, opts),
+           :ok <- check_account_type(changeset, account.type),
            {:ok, draft} <- Banking.open_gl_reconciliation(account_id, opts),
            :ok <- check_draft(changeset, draft),
-           :ok <- check_completed(changeset, account_id, opts) do
-        changeset
+           :ok <- check_completed(changeset, account, opts) do
+        # Even an unclassified account has a ledger sign. Reserve nil for unsnapshotted rows.
+        Changeset.force_change_attribute(
+          changeset,
+          :gl_account_type,
+          account.type || "unclassified"
+        )
       else
         {:error, error} -> Changeset.add_error(changeset, error)
       end
     end)
+  end
+
+  defp check_account_type(changeset, type) do
+    expected =
+      if changeset.action_type == :create,
+        do: Changeset.get_argument(changeset, :opening_account_type),
+        else: changeset.data.gl_account_type
+
+    if expected && AccountBalance.debit_normal?(expected) != AccountBalance.debit_normal?(type) do
+      invalid(:gl_account_id, "The account's normal balance changed. Start a new reconciliation.")
+    else
+      :ok
+    end
   end
 
   defp check_draft(%{action_type: :create}, nil), do: :ok
@@ -48,12 +68,13 @@ defmodule Backfill.Ledger.Changes.EnsureGLStatementOrder do
   defp check_draft(_changeset, _draft),
     do: invalid(:status, "Only the earliest open reconciliation can be completed.")
 
-  defp check_completed(changeset, account_id, opts) do
+  defp check_completed(changeset, account, opts) do
     start_date = Changeset.get_attribute(changeset, :statement_start_date)
 
     query =
       Query.select(BankReconciliation, [
         :id,
+        :gl_account_type,
         :statement_end_date,
         :completed_at,
         :statement_ending_balance,
@@ -63,19 +84,19 @@ defmodule Backfill.Ledger.Changes.EnsureGLStatementOrder do
       ])
 
     with {:ok, previous} <-
-           Banking.last_completed_gl_reconciliation(account_id, Keyword.put(opts, :query, query)) do
+           Banking.last_completed_gl_reconciliation(account.id, Keyword.put(opts, :query, query)) do
       if previous && Date.compare(previous.statement_end_date, start_date) != :lt do
         invalid(
           :statement_start_date,
           "The statement must start after the last completed reconciliation."
         )
       else
-        check_predecessor(changeset, previous)
+        check_predecessor(changeset, previous, account.type)
       end
     end
   end
 
-  defp check_predecessor(%{action_type: :create} = changeset, previous) do
+  defp check_predecessor(%{action_type: :create} = changeset, previous, _type) do
     if Changeset.get_argument(changeset, :previous_statement_id) == (previous && previous.id) do
       :ok
     else
@@ -87,14 +108,18 @@ defmodule Backfill.Ledger.Changes.EnsureGLStatementOrder do
   end
 
   # Older releases allowed February to be opened before January finished.
-  defp check_predecessor(_changeset, nil), do: :ok
+  defp check_predecessor(_changeset, nil, _type), do: :ok
 
-  defp check_predecessor(%{data: statement}, previous) do
+  defp check_predecessor(%{data: statement}, previous, type) do
     with true <-
            is_nil(previous.completed_at) or
              DateTime.compare(previous.completed_at, statement.inserted_at) == :lt,
          {:ok, ending} <-
-           ReconciliationOpening.previous_ending_balance(previous, statement.functional_currency),
+           ReconciliationOpening.previous_ending_balance(
+             previous,
+             statement.functional_currency,
+             type
+           ),
          true <- Decimal.equal?(statement.beginning_balance || 0, ending) do
       :ok
     else

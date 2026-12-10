@@ -22,7 +22,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
          :ok <- validate_balance_currency(reconciliation),
          {:ok, %{gl_account: %{type: type}}} <- Ash.load(reconciliation, :gl_account, opts),
          {:ok, entries} <- statement_entries(reconciliation, actor) do
-      {:ok, summarize(reconciliation, type, entries)}
+      {:ok, summarize(reconciliation, reconciliation.gl_account_type || type, entries)}
     else
       {:ok, _} -> {:error, :missing_gl_account}
       {:error, _} = error -> error
@@ -39,7 +39,14 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
          :ok <- validate_balance_currency(reconciliation),
          {:ok, totals} <- progress_totals(reconciliation, actor) do
       ensure_resolved!(reconciliation, totals.unresolved_count)
-      net = AccountBalance.calculate_balance(type, totals.debits, totals.credits)
+
+      net =
+        AccountBalance.calculate_balance(
+          reconciliation.gl_account_type || type,
+          totals.debits,
+          totals.credits
+        )
+
       {cleared_balance, difference} = balances(reconciliation, net)
 
       {:ok,
@@ -295,7 +302,12 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
          :ok <- validate_balance_currency(statement) do
       {entries, rest} = Enum.split(entries, per_page)
       ensure_resolved!(statement, Enum.count(entries, &unresolved_currency?/1))
-      {:ok, %{entries: Enum.map(entries, &carried_row(&1, type)), more?: rest != []}}
+
+      {:ok,
+       %{
+         entries: Enum.map(entries, &carried_row(&1, statement.gl_account_type || type)),
+         more?: rest != []
+       }}
     end
   rescue
     UnresolvedCurrencyError -> {:error, :unresolved_currency}

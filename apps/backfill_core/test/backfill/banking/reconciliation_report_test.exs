@@ -39,7 +39,7 @@ defmodule Backfill.Banking.ReconciliationReportTest do
         |> Repo.update!()
       end)
 
-    # A feed row can be unreconciled independently after the report is complete.
+    # Older statements can have a saved selection whose feed row has since returned to posted.
     Banking.update_bank_transaction!(deposit, %{status: :posted}, tenant: ctx.tenant.id)
 
     assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, completed.id)

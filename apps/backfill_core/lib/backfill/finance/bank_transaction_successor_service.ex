@@ -496,7 +496,7 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
        when action in [:reconcile, :unreconcile] do
     case Keyword.get(opts, :reconciliation) do
       nil when action == :unreconcile ->
-        open_selection_owner(transaction, tenant_id, opts[:actor])
+        undo_selection_owner(transaction, tenant_id, opts[:actor])
 
       nil ->
         {:ok, nil, nil}
@@ -524,14 +524,11 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
     end
   end
 
-  defp open_selection_owner(transaction, tenant_id, actor) do
-    # An API undo has no statement argument. Remove the selection from its open
-    # draft in the same transaction that returns this bank row to posted.
+  defp undo_selection_owner(transaction, tenant_id, actor) do
+    # A standalone undo can remove a selection only if a single draft owns it.
     query =
       BankReconciliation
-      |> AshQuery.filter(
-        status == "in_progress" and ^transaction.id in reconciled_transaction_ids
-      )
+      |> AshQuery.filter(^transaction.id in reconciled_transaction_ids)
       |> AshQuery.limit(2)
       |> AshQuery.lock(:for_update)
 
@@ -541,10 +538,17 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
            authorize?: true,
            query: query
          ) do
-      {:ok, []} -> {:ok, nil, nil}
-      {:ok, [statement]} -> {:ok, statement, reconciliation_head(statement)}
-      {:ok, _ambiguous} -> {:error, :bank_transaction_successor_reconciliation_invalid}
-      {:error, error} -> {:error, error}
+      {:ok, []} ->
+        {:ok, nil, nil}
+
+      {:ok, [%{status: "in_progress"} = statement]} ->
+        {:ok, statement, reconciliation_head(statement)}
+
+      {:ok, _owners} ->
+        {:error, :bank_transaction_successor_reconciliation_invalid}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

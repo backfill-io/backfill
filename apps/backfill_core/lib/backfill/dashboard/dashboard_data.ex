@@ -19,6 +19,9 @@ defmodule Backfill.Dashboard.DashboardData do
 
   import Ecto.Query
 
+  require Ash.Query
+
+  alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Ledger.UnresolvedCurrencyError
@@ -282,14 +285,15 @@ defmodule Backfill.Dashboard.DashboardData do
 
     linked_ids = feeds |> Enum.map(& &1.gl_account_id) |> Enum.reject(&is_nil/1)
 
-    gl_accounts =
-      Repo.all(
-        from(a in Account,
-          where: a.tenant_id == ^tenant_id,
-          where: a.id in ^linked_ids or (a.active and a.sub_type in ["bank", "credit_card"]),
-          select: map(a, [:id, :name, :type, :sub_type])
-        )
+    query =
+      Account
+      |> Ash.Query.filter(
+        id in ^linked_ids or
+          (active and (slot in ["bank", "credit_card"] or sub_type in ["bank", "credit_card"]))
       )
+      |> Ash.Query.select([:id, :name, :type, :slot, :sub_type])
+
+    gl_accounts = Ledger.list_canonical_accounts!(tenant: tenant_id, actor: actor, query: query)
 
     balances = batch_gl_balances(tenant_id, gl_accounts, today)
 
@@ -311,7 +315,10 @@ defmodule Backfill.Dashboard.DashboardData do
           name: account.name,
           mask: nil,
           account_type:
-            if(account.sub_type == "credit_card", do: "credit_card", else: "checking"),
+            if((account.sub_type || account.slot) == "credit_card",
+              do: "credit_card",
+              else: "checking"
+            ),
           current_balance: Map.get(balances, account.id),
           currency: functional_currency,
           last_import_at: nil,

@@ -701,6 +701,35 @@ defmodule Backfill.Dashboard.DashboardDataTest do
       %{tenant: tenant}
     end
 
+    test "includes active bank and credit-card slots as manual accounts", %{tenant: tenant} do
+      for {slot, type, active} <- [
+            {"bank", "asset", false},
+            {"bank", "asset", true},
+            {"credit_card", "liability", true},
+            {"cash", "asset", true}
+          ] do
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: "#{slot}-#{active}",
+            name: "#{slot}-#{active}",
+            type: type,
+            slot: slot,
+            active: active
+          },
+          tenant: tenant.id
+        )
+      end
+
+      accounts = banking_dashboard(tenant, &DashboardData.bank_accounts_with_balances/2)
+
+      assert Enum.map(accounts, &{&1.name, &1.account_type, &1.source}) == [
+               {"bank-true", "checking", "gl_account"},
+               {"credit_card-true", "credit_card", "gl_account"}
+             ]
+    end
+
     test "returns empty list when no bank accounts", %{tenant: tenant} do
       accounts =
         banking_dashboard(tenant, &DashboardData.bank_accounts_with_balances/2)

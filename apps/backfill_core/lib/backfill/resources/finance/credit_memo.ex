@@ -230,6 +230,7 @@ defmodule Backfill.Resources.Finance.CreditMemo do
           Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
 
         changeset
+        |> Changeset.filter(approval_status: changeset.data.approval_status)
         |> Changeset.force_change_attribute(:approval_status, :approved)
         |> Changeset.force_change_attribute(:approved_at, accepted_at)
         |> Changeset.force_change_attribute(:approved_by, approved_by)

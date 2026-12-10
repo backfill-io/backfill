@@ -25,7 +25,7 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
     @documents documents
 
     test "only pending #{documents} can be rejected" do
-      tenant = TenantsFixtures.tenant_fixture()
+      tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
       now = DateTime.utc_now()
       id = Ecto.UUID.generate()
 
@@ -43,10 +43,16 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
 
       TenantRecords.insert_all(tenant.id, @resource, [attrs])
 
+      reader = Actor.for_api_client(tenant, scopes: ["finance:read"])
       writer = Actor.for_api_client(tenant, scopes: ["finance:write"])
-      opts = [action: :reject, tenant: tenant.id, actor: writer, authorize?: true]
-      pending = Ash.get!(@resource, id, tenant: tenant.id)
-      assert {:ok, %{approval_status: :rejected}} = Ash.update(pending, %{}, opts)
+      opts = [tenant: tenant.id, actor: writer, authorize?: true]
+      pending = Ash.get!(@resource, id, tenant: tenant.id, actor: reader, authorize?: true)
+      reject_opts = Keyword.put(opts, :action, :reject)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Ash.update(pending, %{}, Keyword.put(reject_opts, :actor, reader))
+
+      assert {:ok, %{approval_status: :rejected}} = Ash.update(pending, %{}, reject_opts)
 
       message = "can only reject pending #{@documents}, got: rejected"
 
@@ -58,7 +64,16 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
                     message: ^message
                   }
                 ]
-              }} = Ash.update(pending, %{}, opts)
+              }} = Ash.update(pending, %{}, reject_opts)
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+               Ash.update(
+                 pending,
+                 %{approved_by: "reviewer"},
+                 Keyword.put(opts, :action, :approve)
+               )
+
+      assert TenantRecords.get!(tenant.id, @resource, id).approval_status == :rejected
     end
   end
 end

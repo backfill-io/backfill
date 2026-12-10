@@ -294,6 +294,7 @@ defmodule Backfill.Resources.Finance.Quote do
         approved_by = Changeset.get_argument(changeset, :approved_by)
 
         changeset
+        |> Changeset.filter(approval_status: changeset.data.approval_status)
         |> Changeset.force_change_attribute(:approval_status, :approved)
         |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
         |> Changeset.force_change_attribute(:approved_by, approved_by)

@@ -4,7 +4,7 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
   @moduledoc "Cleared and outstanding GL lines for a reconciliation's full statement period."
 
   alias Ash.Query
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.UnresolvedCurrencyError
@@ -73,6 +73,62 @@ defmodule Backfill.Ledger.Reports.Reconciliation do
     with {:ok, entries} <- read_entries(statement, actor, query) do
       {:ok, MapSet.new(entries, & &1.id)}
     end
+  end
+
+  @doc "Visible register journals that appear as cleared in a completed GL statement's report."
+  def previously_cleared_ids_on_page(_account, [], _actor), do: {:ok, MapSet.new()}
+
+  def previously_cleared_ids_on_page(account, entry_ids, actor) do
+    query =
+      BankReconciliation
+      |> Query.filter(
+        status == "completed" and is_nil(bank_account_id) and
+          (adjustment_je_id in ^entry_ids or intersects(reconciled_transaction_ids, ^entry_ids))
+      )
+      |> Query.select([
+        :gl_account_id,
+        :tenant_id,
+        :bank_account_id,
+        :status,
+        :statement_start_date,
+        :statement_end_date,
+        :inserted_at,
+        :completed_at,
+        :reconciled_transaction_ids,
+        :carried_forward_entry_ids,
+        :adjustment_je_id
+      ])
+
+    with {:ok, statements} <-
+           Banking.list_gl_reconciliations_for_account(account.id,
+             tenant: account.tenant_id,
+             actor: actor,
+             authorize?: true,
+             query: query
+           ),
+         {:ok, entries} <- previously_cleared_entries(statements, entry_ids, actor) do
+      {:ok, MapSet.new(entries, & &1.id)}
+    end
+  end
+
+  defp previously_cleared_entries([], _entry_ids, _actor), do: {:ok, []}
+
+  defp previously_cleared_entries([first | _] = statements, entry_ids, actor) do
+    # Legacy statements can retain IDs excluded from the report at completion.
+    cleared =
+      Enum.reduce(statements, false, fn statement, filter ->
+        eligible = eligible_entry(statement)
+        expr(^filter or (id in ^cleared_entry_ids(statement) and ^eligible))
+      end)
+
+    query =
+      JournalEntry
+      |> Query.filter(
+        id in ^entry_ids and ^cleared and exists(lines, account_id == ^first.gl_account_id)
+      )
+      |> Query.select(:id)
+
+    read_entries(first, actor, query)
   end
 
   defp validate_statement(tenant_id, actor, reconciliation) do

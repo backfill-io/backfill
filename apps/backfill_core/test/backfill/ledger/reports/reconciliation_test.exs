@@ -11,7 +11,11 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
   alias Backfill.Ledger.ReconciliationOpening
   alias Backfill.Ledger.Reports.Reconciliation
   alias Backfill.Ledger.UnresolvedCurrencyError
+  alias Backfill.Repo
+  alias Backfill.Resources.Finance.BankReconciliation
   alias Backfill.TenantsFixtures
+
+  import Ecto.Query, only: [from: 2]
 
   setup do
     tenant = TenantsFixtures.tenant_fixture()
@@ -443,6 +447,54 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert persisted.status == "in_progress"
     assert is_nil(persisted.adjustment_je_id)
     assert Enum.map(Ledger.list_journal_entries!(read_opts), & &1.id) == [entry.id]
+  end
+
+  test "register badges use historical eligibility for legacy saved IDs on the current page",
+       ctx do
+    opts = writer_opts(ctx)
+
+    lines = [
+      %{account_id: ctx.cash.id, debit_amount: 10},
+      %{account_id: ctx.offset_account.id, credit_amount: 10}
+    ]
+
+    reversed_before = entry!(ctx, ~D[2025-01-15], lines)
+    reversed_after = entry!(ctx, ~D[2025-01-16], lines)
+    outside_page = entry!(ctx, ~D[2025-01-17], lines)
+    reverse!(ctx, reversed_before, ~D[2025-01-18])
+
+    completed =
+      ctx.tenant
+      |> reconciliation!(ctx.cash, 0, 20)
+      |> Banking.add_reconciled_transaction!(reversed_after.id, opts)
+      |> Banking.add_reconciled_transaction!(outside_page.id, opts)
+      |> Banking.complete_bank_reconciliation!(opts)
+
+    # Older versions saved selected journals that had already been reversed.
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      Repo.update_all(from(s in BankReconciliation, where: s.id == ^completed.id),
+        set: [
+          reconciled_transaction_ids: [reversed_before.id | completed.reconciled_transaction_ids]
+        ]
+      )
+    end)
+
+    reverse!(ctx, reversed_after, ~D[2025-01-19])
+    assert {:ok, report} = ReconciliationReport.read(ctx.tenant.id, ctx.actor, completed.id)
+
+    assert Enum.map(report.cleared_transactions, & &1.entry_id) == [
+             reversed_after.id,
+             outside_page.id
+           ]
+
+    assert {:ok, ids} =
+             Reconciliation.previously_cleared_ids_on_page(
+               ctx.cash,
+               [reversed_before.id, reversed_after.id],
+               ctx.actor
+             )
+
+    assert ids == MapSet.new([reversed_after.id])
   end
 
   test "completion without an adjustment rechecks the cleared balance and posts no journal",

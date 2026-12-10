@@ -22,7 +22,6 @@ defmodule Backfill.Matching.RuleMatcher do
   alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.{BankTransaction, BankTransactionRule}
 
-  require Ash.Query
   require Logger
 
   import Backfill.MapUtils, only: [maybe_put: 3]
@@ -132,7 +131,6 @@ defmodule Backfill.Matching.RuleMatcher do
   def create_rule_from_transaction(%BankTransaction{} = txn, name, tenant, opts \\ []) do
     priority = Keyword.get(opts, :priority, 0)
     bank_account_id = Keyword.get(opts, :bank_account_id)
-    actor = Keyword.get(opts, :actor)
 
     description_pattern = normalize_pattern(txn.description)
 
@@ -146,42 +144,46 @@ defmodule Backfill.Matching.RuleMatcher do
         normalize_pattern(txn.merchant_name)
       end
 
-    cond do
-      is_nil(description_pattern) and is_nil(merchant_pattern) ->
-        {:error, :no_match_pattern}
+    if is_nil(description_pattern) and is_nil(merchant_pattern) do
+      {:error, :no_match_pattern}
+    else
+      params = %{
+        tenant_id: tenant.id,
+        name: name,
+        rule_type: "merchant",
+        priority: priority,
+        enabled: true,
+        merchant_pattern: merchant_pattern,
+        description_pattern: description_pattern,
+        bank_account_id: bank_account_id,
+        transaction_type: txn.transaction_type,
+        expense_account_id: txn.expense_account_id,
+        expense_account_code: txn.expense_account_code,
+        revenue_account_id: txn.revenue_account_id,
+        revenue_account_code: txn.revenue_account_code,
+        transfer_account_id: txn.transfer_account_id,
+        transfer_account_code: txn.transfer_account_code,
+        category: txn.category
+      }
 
-      rule_exists?(name, tenant) ->
-        {:error, :rule_exists}
+      create_opts = Keyword.take(opts, [:actor]) ++ [tenant: tenant.id]
 
-      true ->
-        params = %{
-          tenant_id: tenant.id,
-          name: name,
-          rule_type: "merchant",
-          priority: priority,
-          enabled: true,
-          merchant_pattern: merchant_pattern,
-          description_pattern: description_pattern,
-          bank_account_id: bank_account_id,
-          transaction_type: txn.transaction_type,
-          expense_account_id: txn.expense_account_id,
-          expense_account_code: txn.expense_account_code,
-          revenue_account_id: txn.revenue_account_id,
-          revenue_account_code: txn.revenue_account_code,
-          transfer_account_id: txn.transfer_account_id,
-          transfer_account_code: txn.transfer_account_code,
-          category: txn.category
-        }
+      case Banking.create_bank_transaction_rule(params, create_opts) do
+        {:error, %Ash.Error.Invalid{errors: errors}} = result ->
+          if Enum.any?(errors, &duplicate_rule_name?/1), do: {:error, :rule_exists}, else: result
 
-        create_opts =
-          case actor do
-            nil -> [tenant: tenant.id]
-            actor -> [tenant: tenant.id, actor: actor]
-          end
-
-        Banking.create_bank_transaction_rule(params, create_opts)
+        result ->
+          result
+      end
     end
   end
+
+  defp duplicate_rule_name?(%Ash.Error.Changes.InvalidAttribute{private_vars: vars}) do
+    index = AshPostgres.DataLayer.Info.identity_index_names(BankTransactionRule)[:unique_name]
+    vars[:constraint_type] == :unique and vars[:constraint] == index
+  end
+
+  defp duplicate_rule_name?(_error), do: false
 
   # Check if a rule matches a transaction
   defp matches?(%BankTransactionRule{rule_type: "merchant"} = rule, txn) do
@@ -194,17 +196,6 @@ defmodule Backfill.Matching.RuleMatcher do
   defp matches?(%BankTransactionRule{rule_type: _other}, _txn) do
     # Future rule types (transfer, payment) not yet implemented
     false
-  end
-
-  defp rule_exists?(name, tenant) do
-    BankTransactionRule
-    |> Ash.Query.filter(name == ^name)
-    |> Ash.read_one(tenant: tenant.id, authorize?: false)
-    |> case do
-      {:ok, nil} -> false
-      {:ok, _rule} -> true
-      {:error, _reason} -> false
-    end
   end
 
   defp matches_merchant?(%{merchant_pattern: nil}, _txn), do: true

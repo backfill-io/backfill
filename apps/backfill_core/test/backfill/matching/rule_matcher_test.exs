@@ -4,6 +4,7 @@ defmodule Backfill.Matching.RuleMatcherTest do
   use Backfill.DataCase, async: true
 
   alias Ash
+  alias Backfill.Actor
   alias Backfill.Domains.Banking
   alias Backfill.Matching.RuleMatcher
   alias Backfill.Resources.Finance.BankAccount
@@ -422,8 +423,22 @@ defmodule Backfill.Matching.RuleMatcherTest do
       assert {:ok, _rule} =
                RuleMatcher.create_rule_from_transaction(txn, "Starbucks Rule", tenant)
 
+      writer = Actor.for_api_client(tenant, scopes: ["finance:write"])
+
       assert {:error, :rule_exists} =
-               RuleMatcher.create_rule_from_transaction(txn, "Starbucks Rule", tenant)
+               RuleMatcher.create_rule_from_transaction(txn, "Starbucks Rule", tenant,
+                 actor: writer
+               )
+
+      reader = Actor.for_api_client(tenant, scopes: ["finance:read"])
+
+      for name <- ["Starbucks Rule", "Unused name"] do
+        assert {:error, %Ash.Error.Forbidden{}} =
+                 RuleMatcher.create_rule_from_transaction(txn, name, tenant, actor: reader)
+      end
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               RuleMatcher.create_rule_from_transaction(txn, nil, tenant, actor: writer)
     end
 
     test "falls back to merchant pattern when no description is available", %{

@@ -15,8 +15,8 @@ defmodule Backfill.Matching.RuleMatcher do
 
   ## Usage
 
-      RuleMatcher.find_matching_rule(transaction, tenant)
-      RuleMatcher.apply_rule(transaction, rule, tenant)
+      RuleMatcher.find_matching_rule(transaction, tenant, actor: actor)
+      RuleMatcher.apply_rule(transaction, rule, tenant, actor: actor)
   """
 
   alias Backfill.Domains.Banking
@@ -29,20 +29,15 @@ defmodule Backfill.Matching.RuleMatcher do
   @doc """
   Finds the first matching rule for a bank transaction.
 
-  Returns `{:ok, rule}` if a match is found, `{:ok, nil}` if no match.
+  Returns `{:ok, rule}` for a match, `{:ok, nil}` for no match, or the rule read error.
   """
-  def find_matching_rule(%BankTransaction{} = txn, tenant) do
-    # Get enabled rules for this account (or global rules)
-    case Banking.list_bank_transaction_rules_for_account(txn.bank_account_id,
-           tenant: tenant.id
-         ) do
-      {:ok, rules} ->
-        matching_rule = Enum.find(rules, &matches?(&1, txn))
-        {:ok, matching_rule}
-
-      {:error, reason} ->
-        Logger.error("Failed to load rules for matching: #{inspect(reason)}")
-        {:ok, nil}
+  def find_matching_rule(%BankTransaction{} = txn, tenant, opts \\ []) do
+    with {:ok, rules} <-
+           Banking.list_bank_transaction_rules_for_account(
+             txn.bank_account_id,
+             Keyword.put(opts, :tenant, tenant.id)
+           ) do
+      {:ok, Enum.find(rules, &matches?(&1, txn))}
     end
   end
 
@@ -52,25 +47,25 @@ defmodule Backfill.Matching.RuleMatcher do
   Already-categorized transactions are returned unchanged so imports and replay
   jobs never overwrite a user's account selection.
   """
-  def evaluate_transaction(%BankTransaction{} = txn, tenant) do
+  def evaluate_transaction(%BankTransaction{} = txn, tenant, opts \\ []) do
     if categorized?(txn) do
       {:ok, :already_categorized, txn}
     else
-      txn
-      |> find_matching_rule(tenant)
-      |> apply_evaluation(txn, tenant)
+      with {:ok, rule} <- find_matching_rule(txn, tenant, opts) do
+        apply_evaluation(rule, txn, tenant, opts)
+      end
     end
   end
 
-  defp apply_evaluation({:ok, nil}, txn, _tenant), do: {:ok, :no_match, txn}
+  defp apply_evaluation(nil, txn, _tenant, _opts), do: {:ok, :no_match, txn}
 
-  defp apply_evaluation({:ok, rule}, txn, tenant) do
+  defp apply_evaluation(rule, txn, tenant, opts) do
     Logger.debug("Applying matching rule to transaction",
       rule_name: rule.name,
       transaction_id: txn.id
     )
 
-    case apply_rule(txn, rule, tenant) do
+    case apply_rule(txn, rule, tenant, opts) do
       {:ok, updated_txn} -> {:ok, {:matched, rule}, updated_txn}
       {:error, reason} -> {:error, reason}
     end
@@ -81,7 +76,7 @@ defmodule Backfill.Matching.RuleMatcher do
 
   Returns `{:ok, updated_transaction}` or `{:error, reason}`.
   """
-  def apply_rule(%BankTransaction{} = txn, %BankTransactionRule{} = rule, tenant) do
+  def apply_rule(%BankTransaction{} = txn, %BankTransactionRule{} = rule, tenant, opts \\ []) do
     # Build params from rule - include both account_id and account_code
     # The ID provides FK integrity, the code is for display/audit
     params =
@@ -111,14 +106,22 @@ defmodule Backfill.Matching.RuleMatcher do
       updated_metadata = Map.put(existing_metadata, "matched_rule", rule_meta)
       params = Map.put(params, :metadata, updated_metadata)
 
-      case Banking.categorize_bank_transaction(txn, params, tenant: tenant.id, authorize?: false) do
-        {:ok, updated} ->
-          # Record the match for analytics
-          Banking.record_bank_transaction_rule_match(rule, tenant: tenant.id)
-          {:ok, updated}
+      scope = Keyword.put(opts, :tenant, tenant.id)
 
-        {:error, reason} ->
-          {:error, reason}
+      with {:ok, updated} <- Banking.categorize_bank_transaction(txn, params, scope) do
+        # Analytics are best effort once categorization succeeds.
+        case Banking.record_bank_transaction_rule_match(rule, scope) do
+          {:ok, _rule} ->
+            :ok
+
+          {:error, error} ->
+            Logger.warning("Failed to record bank rule match",
+              rule_id: rule.id,
+              reason: Exception.message(error)
+            )
+        end
+
+        {:ok, updated}
       end
     end
   end

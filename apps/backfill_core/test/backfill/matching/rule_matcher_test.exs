@@ -338,7 +338,10 @@ defmodule Backfill.Matching.RuleMatcherTest do
       assert updated.transaction_type == "expense"
     end
 
-    test "records match count", %{tenant: tenant, bank_account: bank_account} do
+    test "checks rule read and transaction write permissions before counting a match", %{
+      tenant: tenant,
+      bank_account: bank_account
+    } do
       rule =
         Banking.create_bank_transaction_rule!(
           %{
@@ -355,6 +358,19 @@ defmodule Backfill.Matching.RuleMatcherTest do
       txn = create_bank_transaction!(tenant, bank_account, merchant_name: "TEST")
 
       assert rule.match_count == 0
+
+      writer = Actor.for_api_client(tenant, scopes: ["finance:write"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               RuleMatcher.find_matching_rule(txn, tenant, actor: writer)
+
+      reader = Actor.for_api_client(tenant, scopes: ["finance:read"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               RuleMatcher.apply_rule(txn, rule, tenant, actor: reader)
+
+      refute Banking.get_bank_transaction!(txn.id, tenant: tenant.id).category
+      assert Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id).match_count == 0
 
       {:ok, _updated} = RuleMatcher.apply_rule(txn, rule, tenant)
 

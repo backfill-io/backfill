@@ -19,6 +19,7 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorker do
     ],
     tags: ["ledger", "bank_transaction_rules"]
 
+  alias Backfill.Actor
   alias Backfill.Matching.RuleMatcher
   alias Backfill.Resources.Finance.BankTransaction
   alias Backfill.Tenants
@@ -69,7 +70,7 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorker do
   defp evaluate_transactions(transactions, tenant) do
     stats =
       Enum.reduce(transactions, %{matched: 0, unmatched: 0, failed: 0}, fn transaction, stats ->
-        case RuleMatcher.evaluate_transaction(transaction, tenant) do
+        case RuleMatcher.evaluate_transaction(transaction, tenant, actor: Actor.system()) do
           {:ok, {:matched, _rule}, _updated} ->
             Map.update!(stats, :matched, &(&1 + 1))
 
@@ -104,7 +105,7 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorker do
         is_nil(revenue_account_id) and
         is_nil(transfer_account_id)
     )
-    |> Ash.read(tenant: tenant_id, authorize?: false)
+    |> Ash.read(tenant: tenant_id, actor: Actor.system())
   end
 
   defp list_tenant_ids do

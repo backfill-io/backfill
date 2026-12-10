@@ -67,7 +67,7 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorkerTest do
         authorize?: false
       )
 
-    {:ok, _rule} =
+    {:ok, rule} =
       Banking.create_bank_transaction_rule(
         %{
           tenant_id: tenant.id,
@@ -103,6 +103,16 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorkerTest do
     assert updated.transaction_type == "expense"
     assert updated.expense_account_id == expense_account.id
     assert updated.category == "Software subscription"
+    assert Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id).match_count == 1
+
+    assert_enqueued(
+      worker: Backfill.Workers.AuditLogWorker,
+      args: %{
+        action: "bank_transaction_rule.record_match",
+        resource_id: rule.id,
+        actor_type: "system"
+      }
+    )
   end
 
   test "queued rule edits coalesce by tenant and later edits get another evaluation" do

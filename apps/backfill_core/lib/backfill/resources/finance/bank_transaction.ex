@@ -569,13 +569,17 @@ defmodule Backfill.Resources.Finance.BankTransaction do
     end
   end
 
-  defp evaluate_rules_after_ingest(changeset, _context) do
+  defp evaluate_rules_after_ingest(changeset, context) do
     Changeset.after_action(changeset, fn _changeset, transaction ->
       tenant = %{id: transaction.tenant_id}
 
-      case RuleMatcher.evaluate_transaction(transaction, tenant) do
+      case RuleMatcher.evaluate_transaction(transaction, tenant, Ash.Scope.to_opts(context)) do
         {:ok, _outcome, evaluated_transaction} ->
           {:ok, evaluated_transaction}
+
+        {:error, %Ash.Error.Forbidden{}} ->
+          # A caller can import without permission to read categorization rules.
+          {:ok, transaction}
 
         {:error, reason} ->
           Logger.warning("Failed to evaluate bank transaction rules after ingest",

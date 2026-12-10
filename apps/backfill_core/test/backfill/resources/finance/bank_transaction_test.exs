@@ -2,13 +2,16 @@
 
 defmodule Backfill.Resources.Finance.BankTransactionTest do
   use Backfill.DataCase, async: true
+  use Oban.Testing, repo: Backfill.Repo
 
   alias Ash
+  alias Backfill.Actor
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Ledger
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Resources.Finance.BankTransaction
   alias Backfill.TenantsFixtures
+  alias Backfill.Workers.AuditLogWorker
 
   require Ash.Query
 
@@ -131,15 +134,7 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
           tenant: tenant.id
         )
 
-      %{tenant: tenant, bank_account: bank_account, expense_account: expense_account}
-    end
-
-    test "applies a matching rule immediately without posting", %{
-      tenant: tenant,
-      bank_account: bank_account,
-      expense_account: expense_account
-    } do
-      {:ok, _rule} =
+      {:ok, rule} =
         Banking.create_bank_transaction_rule(
           %{
             tenant_id: tenant.id,
@@ -167,6 +162,60 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
         }
       }
 
+      %{tenant: tenant, rule: rule, ingest_args: ingest_args, expense_account: expense_account}
+    end
+
+    test "manual ingest without rule read permission leaves the transaction uncategorized", %{
+      tenant: tenant,
+      rule: rule,
+      ingest_args: args
+    } do
+      actor = Actor.for_api_client(tenant, scopes: ["finance:write"])
+      args = put_in(args, ["canonical", "source_system"], "manual")
+
+      assert {:ok, transaction} =
+               Banking.ingest_bank_transaction(args, tenant: tenant.id, actor: actor)
+
+      refute transaction.category
+      refute transaction.metadata["matched_rule"]
+      assert Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id).match_count == 0
+    end
+
+    test "manual ingest attributes the applied match to its caller", %{
+      tenant: tenant,
+      rule: rule,
+      ingest_args: args
+    } do
+      actor =
+        Actor.for_api_client(tenant,
+          scopes: ["finance:read", "finance:write"],
+          api_client_id: Ecto.UUID.generate()
+        )
+
+      args = put_in(args, ["canonical", "source_system"], "manual")
+
+      assert {:ok, transaction} =
+               Banking.ingest_bank_transaction(args, tenant: tenant.id, actor: actor)
+
+      assert transaction.metadata["matched_rule"]["rule_id"] == rule.id
+      assert Banking.get_bank_transaction_rule!(rule.id, tenant: tenant.id).match_count == 1
+
+      assert_enqueued(
+        worker: AuditLogWorker,
+        args: %{
+          action: "bank_transaction_rule.record_match",
+          resource_id: rule.id,
+          actor_type: "api_client",
+          actor_id: actor.api_client_id
+        }
+      )
+    end
+
+    test "applies a matching rule immediately without posting", %{
+      tenant: tenant,
+      ingest_args: ingest_args,
+      expense_account: expense_account
+    } do
       assert {:ok, transaction} =
                Banking.ingest_bank_transaction(ingest_args,
                  tenant: tenant.id,

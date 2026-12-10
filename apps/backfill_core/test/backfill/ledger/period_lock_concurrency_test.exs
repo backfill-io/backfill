@@ -69,6 +69,36 @@ defmodule Backfill.Ledger.PeriodLockConcurrencyTest do
     assert %{status: :posted} = Ledger.read_one_journal_entry!(ctx.draft.id, ctx.opts)
   end
 
+  test "a line-only draft edit waits for a concurrent posting and preserves the posted lines",
+       ctx do
+    opts = Keyword.put(ctx.opts, :load, [:lines])
+    draft = Ledger.read_one_journal_entry!(ctx.draft.id, opts)
+
+    lines =
+      Enum.map(draft.lines, fn line ->
+        line
+        |> Map.take([:tenant_id, :line_number, :account_id, :debit_amount, :credit_amount])
+        |> Map.put(:memo, "Replacement")
+      end)
+
+    {:ok, editing} =
+      Repo.transaction(fn ->
+        assert {:ok, %{status: :posted}} = Ledger.post_journal_entry(draft, ctx.opts)
+
+        blocked_task(fn ->
+          Ledger.update_draft_journal_entry(draft, %{lines: lines}, ctx.opts)
+        end)
+      end)
+
+    assert {:error, error} = Task.await(editing, 10_000)
+    assert Enum.any?(error.errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+    assert %{status: :posted, lines: posted_lines} =
+             Ledger.read_one_journal_entry!(draft.id, opts)
+
+    assert Enum.sort_by(posted_lines, & &1.id) == Enum.sort_by(draft.lines, & &1.id)
+  end
+
   defp close_period(ctx) do
     Tenants.set_closing_date(
       ctx.tenant,

@@ -236,7 +236,11 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       validate(attribute_equals(:status, :draft))
       change(Backfill.Ledger.Changes.EnforcePostingPeriod)
 
-      # Replace all existing lines with the new ones
+      # A line-only edit must lock the draft row before replacing its lines.
+      change(atomic_update(:updated_at, expr(now())),
+        where: [argument_does_not_equal(:lines, nil)]
+      )
+
       change(manage_relationship(:lines, type: :direct_control))
     end
 

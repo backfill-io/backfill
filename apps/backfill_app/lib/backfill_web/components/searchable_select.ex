@@ -250,8 +250,8 @@ defmodule BackfillWeb.Components.SearchableSelect do
       data-anchor-id={@anchor_id}
       role="listbox"
       class={[
-        "z-[100] min-w-64 bg-base-100 border border-neutral rounded-lg shadow-lg max-h-60 overflow-auto",
-        !@float? && "absolute w-full mt-1"
+        "min-w-64 bg-base-100 border border-neutral rounded-lg shadow-lg max-h-60 overflow-auto",
+        if(@float?, do: "fixed z-[9999] m-0", else: "absolute z-[100] w-full mt-1")
       ]}
     >
       <%= if @add_new_label && @add_new_event do %>

@@ -51,6 +51,29 @@ test("scenario company reconciles through invoice, ledger, and reports UI", asyn
   await app.assertClean(testInfo);
 });
 
+test("journal line account searches stay visible and selectable by name and code", async ({ page }) => {
+  const app = new AppPage(page, manifest);
+  await app.authenticate("/ledger?action=new");
+
+  for (const [index, search, account] of [
+    [0, "operating ca", "1000 Operating Cash"],
+    [1, "1200", "1200 Accounts Receivable"],
+  ] as const) {
+    const picker = page.locator(`#line-account-${index}`);
+    const input = picker.getByRole("combobox");
+    await input.click();
+    await input.fill(search);
+
+    const options = page.locator(`#line-account-${index}-dropdown`).getByRole("option");
+    await expect(options).toHaveCount(1);
+    await expect(options).toHaveText(account);
+    await expect(options).toBeInViewport();
+    await options.click();
+    await expect(picker.locator('input[type="hidden"]')).toHaveValue(/.+/);
+  }
+  await expect(page.locator("#entry-form")).toBeVisible();
+});
+
 test("connector, import, quarantine, and audit review surfaces remain operable", async ({ page }, testInfo) => {
   const app = new AppPage(page, manifest);
   await app.authenticate("/connectors");

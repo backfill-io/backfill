@@ -6,6 +6,8 @@ defmodule BackfillWeb.ClassesLiveTest do
   import Phoenix.LiveViewTest
   import Backfill.FinanceFixtures
 
+  alias Backfill.Domains.Ledger
+
   require Ash.Query
 
   setup [:register_and_log_in_user]
@@ -56,6 +58,47 @@ defmodule BackfillWeb.ClassesLiveTest do
       )
 
     {:ok, parent_class: parent, child_class: child}
+  end
+
+  test "list, parent choices, detail and action lookups respect the caller", %{tenant: tenant} do
+    {:ok, record} =
+      create_manual_class(%{name: "Sensitive class"}, tenant: tenant.id, authorize?: false)
+
+    for actor <- [
+          Backfill.Actor.for_api_client(tenant, scopes: ["finance:write"]),
+          Backfill.Actor.for_api_client(%{id: Ash.UUID.generate()}, scopes: ["finance:read"]),
+          nil
+        ] do
+      view = BackfillWeb.ClassesLive
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{__changed__: %{}, selected_tenant: tenant, actor: actor, flash: %{}}
+      }
+
+      {:ok, socket} = view.mount(%{}, %{}, socket)
+
+      {:noreply, socket} =
+        view.handle_params(
+          %{"search" => "Sensitive", "action" => "edit", "id" => record.id},
+          "",
+          socket
+        )
+
+      assert socket.assigns.classes == []
+      assert socket.assigns.all_classes == []
+      assert socket.assigns.source_options == []
+      assert is_nil(socket.assigns.editing_class)
+      {:noreply, socket} = view.handle_event("request_delete", %{"id" => record.id}, socket)
+      assert is_nil(socket.assigns.confirm_delete_class)
+      assert {:noreply, _} = view.handle_event("confirm_delete", %{}, socket)
+
+      assert {:noreply, _} =
+               view.handle_event("update_class", %{"class" => %{"name" => "changed"}}, socket)
+
+      assert {:noreply, _} = view.handle_event("toggle_active", %{"id" => record.id}, socket)
+    end
+
+    assert Ledger.get_canonical_class!(record.id, tenant: tenant.id).active
   end
 
   describe "mount and render" do

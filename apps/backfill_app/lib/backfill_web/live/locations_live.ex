@@ -9,6 +9,9 @@ defmodule BackfillWeb.LocationsLive do
   """
   use BackfillWeb, :live_view
 
+  on_mount({BackfillWeb.Live.TenantPermission, "finance:read"})
+
+  alias Backfill.Domains.Ledger
   alias Backfill.Resources.Finance.Location
   alias BackfillWeb.Components.FilterPanel
   alias BackfillWeb.Components.ListPage.DetailPane
@@ -73,12 +76,7 @@ defmodule BackfillWeb.LocationsLive do
   end
 
   defp apply_action(socket, "edit", id) when is_binary(id) do
-    tenant_id = socket.assigns.tenant.id
-
-    case Location
-         |> Ash.Query.filter(id == ^id)
-         |> Ash.Query.set_tenant(tenant_id)
-         |> Ash.read_one() do
+    case Ledger.get_canonical_location(id, ledger_opts(socket)) do
       {:ok, loc} when not is_nil(loc) ->
         socket
         |> assign(:panel_mode, :edit)
@@ -165,17 +163,13 @@ defmodule BackfillWeb.LocationsLive do
 
   @impl true
   def handle_event("create_location", %{"location" => params}, socket) do
-    tenant_id = socket.assigns.tenant.id
-
     attrs = %{
       name: params["name"],
       parent_id: if(params["parent_id"] == "", do: nil, else: params["parent_id"]),
       active: true
     }
 
-    case Location
-         |> Ash.Changeset.for_create(:create, attrs, actor: socket.assigns[:actor])
-         |> Ash.create(tenant: tenant_id) do
+    case Ledger.create_location(attrs, ledger_opts(socket)) do
       {:ok, created} ->
         {:noreply,
          socket
@@ -197,8 +191,11 @@ defmodule BackfillWeb.LocationsLive do
   end
 
   @impl true
+  def handle_event("update_location", _params, %{assigns: %{editing_location: nil}} = socket) do
+    {:noreply, put_flash(socket, :error, "Location not found")}
+  end
+
   def handle_event("update_location", %{"location" => params}, socket) do
-    tenant_id = socket.assigns.tenant.id
     loc = socket.assigns.editing_location
 
     attrs = %{
@@ -206,9 +203,7 @@ defmodule BackfillWeb.LocationsLive do
       parent_id: if(params["parent_id"] == "", do: nil, else: params["parent_id"])
     }
 
-    case loc
-         |> Ash.Changeset.for_update(:update, attrs, actor: socket.assigns[:actor])
-         |> Ash.update(tenant: tenant_id) do
+    case Ledger.update_location(loc, attrs, ledger_opts(socket)) do
       {:ok, updated} ->
         {:noreply,
          socket
@@ -231,33 +226,24 @@ defmodule BackfillWeb.LocationsLive do
 
   @impl true
   def handle_event("toggle_active", %{"id" => id}, socket) do
-    tenant_id = socket.assigns.tenant.id
+    opts = ledger_opts(socket)
 
-    loc =
-      Location
-      |> Ash.Query.filter(id == ^id)
-      |> Ash.Query.set_tenant(tenant_id)
-      |> Ash.read_one!()
+    with {:ok, loc} <- Ledger.get_canonical_location(id, opts),
+         {:ok, updated} <- toggle_location(loc, opts) do
+      label = if updated.active, do: "activated", else: "deactivated"
 
-    {action, label} =
-      if loc.active, do: {:deactivate, "deactivated"}, else: {:activate, "activated"}
-
-    case loc
-         |> Ash.Changeset.for_update(action, %{}, actor: socket.assigns[:actor])
-         |> Ash.update(tenant: tenant_id) do
-      {:ok, updated} ->
-        {:noreply,
-         socket
-         |> assign(
-           :editing_location,
-           if(socket.assigns.editing_location && socket.assigns.editing_location.id == loc.id,
-             do: updated,
-             else: socket.assigns.editing_location
-           )
+      {:noreply,
+       socket
+       |> assign(
+         :editing_location,
+         if(socket.assigns.editing_location && socket.assigns.editing_location.id == loc.id,
+           do: updated,
+           else: socket.assigns.editing_location
          )
-         |> load_locations()
-         |> put_flash(:success, "Location \"#{loc.name}\" #{label}")}
-
+       )
+       |> load_locations()
+       |> put_flash(:success, "Location \"#{loc.name}\" #{label}")}
+    else
       {:error, error} ->
         {:noreply, put_flash(socket, :error, "Failed to update location: #{inspect(error)}")}
     end
@@ -265,25 +251,31 @@ defmodule BackfillWeb.LocationsLive do
 
   @impl true
   def handle_event("request_delete", %{"id" => id}, socket) do
-    tenant_id = socket.assigns.tenant.id
+    case Ledger.get_canonical_location(id, ledger_opts(socket)) do
+      {:ok, loc} ->
+        {:noreply, assign(socket, :confirm_delete_location, loc)}
 
-    loc =
-      Location
-      |> Ash.Query.filter(id == ^id)
-      |> Ash.Query.set_tenant(tenant_id)
-      |> Ash.read_one!()
-
-    {:noreply, assign(socket, :confirm_delete_location, loc)}
+      {:error, _} ->
+        {:noreply,
+         socket
+         |> assign(:confirm_delete_location, nil)
+         |> put_flash(:error, "Location not found")}
+    end
   end
 
   @impl true
+  def handle_event(
+        "confirm_delete",
+        _params,
+        %{assigns: %{confirm_delete_location: nil}} = socket
+      ) do
+    {:noreply, put_flash(socket, :error, "Location not found")}
+  end
+
   def handle_event("confirm_delete", _, socket) do
-    tenant_id = socket.assigns.tenant.id
     loc = socket.assigns.confirm_delete_location
 
-    case loc
-         |> Ash.Changeset.for_destroy(:destroy, %{}, actor: socket.assigns[:actor])
-         |> Ash.destroy(tenant: tenant_id) do
+    case Ledger.destroy_location(loc, ledger_opts(socket)) do
       :ok ->
         {:noreply,
          socket
@@ -308,32 +300,55 @@ defmodule BackfillWeb.LocationsLive do
   # ── Data Loading ───────────────────────────────────────────────────
 
   defp load_locations(socket) do
-    tenant_id = socket.assigns.tenant.id
+    opts = ledger_opts(socket)
+    query = apply_filters(Ash.Query.new(Location), socket.assigns)
 
-    query =
-      Location
-      |> Ash.Query.for_read(:read, %{}, tenant: tenant_id)
-      |> apply_filters(socket.assigns)
+    with {:ok, locations} <- Ledger.list_canonical_locations(Keyword.put(opts, :query, query)),
+         {:ok, all_locations} <- location_options(query, locations, opts) do
+      sources =
+        all_locations
+        |> Enum.map(& &1.source_system)
+        |> Enum.uniq()
+        |> Enum.sort()
 
-    all_query = Ash.Query.for_read(Location, :read, %{}, tenant: tenant_id)
+      sort_fn = build_sort_fn(socket.assigns.sort_by, socket.assigns.sort_order)
+      location_tree = TreeHelpers.build_tree(locations, sort_fn: sort_fn)
 
-    locations = Ash.read!(query)
-    all_locations = Ash.read!(all_query)
+      socket
+      |> assign(:locations, locations)
+      |> assign(:all_locations, all_locations)
+      |> assign(:location_tree, location_tree)
+      |> assign(:source_options, sources)
+    else
+      {:error, _reason} ->
+        socket
+        |> assign(
+          locations: [],
+          all_locations: [],
+          location_tree: [],
+          source_options: [],
+          editing_location: nil,
+          confirm_delete_location: nil,
+          panel_mode: nil
+        )
+        |> put_flash(:error, "Could not load locations")
+    end
+  end
 
-    sources =
-      all_locations
-      |> Enum.map(& &1.source_system)
-      |> Enum.uniq()
-      |> Enum.sort()
+  defp ledger_opts(socket),
+    do: [tenant: socket.assigns.tenant.id, actor: socket.assigns[:actor], authorize?: true]
 
-    sort_fn = build_sort_fn(socket.assigns.sort_by, socket.assigns.sort_order)
-    location_tree = TreeHelpers.build_tree(locations, sort_fn: sort_fn)
+  defp toggle_location(%{active: true} = loc, opts),
+    do: Ledger.deactivate_location(loc, %{}, opts)
 
-    socket
-    |> assign(:locations, locations)
-    |> assign(:all_locations, all_locations)
-    |> assign(:location_tree, location_tree)
-    |> assign(:source_options, sources)
+  defp toggle_location(loc, opts), do: Ledger.activate_location(loc, %{}, opts)
+
+  defp location_options(%Ash.Query{filter: nil}, rows, _opts), do: {:ok, rows}
+
+  defp location_options(_filtered_query, _rows, opts) do
+    Ledger.list_canonical_locations(
+      Keyword.put(opts, :query, select: [:id, :name, :parent_id, :source_system])
+    )
   end
 
   defp apply_filters(query, assigns) do

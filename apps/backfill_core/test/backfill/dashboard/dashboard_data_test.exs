@@ -3,11 +3,13 @@
 defmodule Backfill.Dashboard.DashboardDataTest do
   use Backfill.DataCase, async: false
 
+  alias Backfill.Actor
   alias Backfill.Dashboard.DashboardData
   alias Backfill.Domains.Import
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.Reports.ArAging
+  alias Backfill.NavCounts
   alias Backfill.Repo
   alias Backfill.TenantsFixtures
   alias Backfill.Test.TenantRecords
@@ -687,7 +689,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
   end
 
-  describe "bank_accounts_with_balances/1" do
+  describe "bank_accounts_with_balances/2" do
     setup do
       tenant =
         TenantsFixtures.tenant_fixture(%{
@@ -700,7 +702,9 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
 
     test "returns empty list when no bank accounts", %{tenant: tenant} do
-      accounts = dashboard(tenant, &DashboardData.bank_accounts_with_balances/1)
+      accounts =
+        banking_dashboard(tenant, &DashboardData.bank_accounts_with_balances/2)
+
       assert accounts == []
     end
   end
@@ -1247,7 +1251,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
   end
 
-  describe "pending_bank_transactions/2" do
+  describe "pending_bank_transactions/3" do
     setup do
       tenant = create_test_tenant!("Pending Txns")
 
@@ -1271,7 +1275,27 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
 
     test "returns empty list when nothing is pending", %{tenant: tenant} do
-      assert dashboard(tenant, &DashboardData.pending_bank_transactions/1) == []
+      assert banking_dashboard(tenant, &DashboardData.pending_bank_transactions/2) == []
+    end
+
+    test "banking widgets return no data for a missing actor or a different tenant", %{
+      tenant: tenant,
+      bank_account_id: bank_account_id
+    } do
+      insert_bank_transaction!(tenant.id, bank_account_id, description: "Pending")
+
+      other_actor =
+        Actor.for_api_client(create_test_tenant!("Other reader"),
+          scopes: ["banking:read", "finance:read"]
+        )
+
+      Repo.with_tenant(tenant.id, fn ->
+        for actor <- [nil, other_actor] do
+          assert NavCounts.pending_bank_transactions(tenant.id, actor) == 0
+          assert DashboardData.pending_bank_transactions(tenant.id, actor) == []
+          assert DashboardData.bank_accounts_with_balances(tenant.id, actor) == []
+        end
+      end)
     end
 
     test "returns pending transactions newest first with account names", %{
@@ -1294,7 +1318,8 @@ defmodule Backfill.Dashboard.DashboardDataTest do
         posted_at: hours_ago(0)
       )
 
-      rows = dashboard(tenant, &DashboardData.pending_bank_transactions/1)
+      rows =
+        banking_dashboard(tenant, &DashboardData.pending_bank_transactions/2)
 
       assert Enum.map(rows, & &1.description) == ["Newer", "Older"]
       assert hd(rows).bank_account_name == "Main Checking"
@@ -1316,7 +1341,9 @@ defmodule Backfill.Dashboard.DashboardDataTest do
         transaction_type: "expense"
       )
 
-      rows = dashboard(tenant, &DashboardData.pending_bank_transactions/1)
+      rows =
+        banking_dashboard(tenant, &DashboardData.pending_bank_transactions/2)
+
       suggested = Enum.find(rows, &(&1.description == "Suggested"))
       unsuggested = Enum.find(rows, &(&1.description == "Unsuggested"))
 
@@ -1329,7 +1356,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
       other_account_id = insert_bank_account!(other.id, "Other Checking")
       insert_bank_transaction!(other.id, other_account_id, description: "Other txn")
 
-      assert dashboard(tenant, &DashboardData.pending_bank_transactions/1) == []
+      assert banking_dashboard(tenant, &DashboardData.pending_bank_transactions/2) == []
     end
   end
 
@@ -1418,6 +1445,11 @@ defmodule Backfill.Dashboard.DashboardDataTest do
   # ============================================================================
   # Fixtures
   # ============================================================================
+
+  defp banking_dashboard(tenant, query) do
+    actor = Actor.for_api_client(tenant, scopes: ["finance:read", "banking:read"])
+    dashboard(tenant, &query.(&1, actor))
+  end
 
   defp dashboard(tenant, query), do: Repo.with_tenant(tenant.id, fn -> query.(tenant.id) end)
 

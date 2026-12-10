@@ -18,6 +18,7 @@ defmodule BackfillWeb.DashboardLive do
   alias Backfill.Finance.BankTransactionPostingService
   alias Backfill.Ledger.{CurrencyResolution, UnresolvedCurrencyError}
   alias Backfill.NavCounts
+  alias Backfill.Permissions
   alias Backfill.Repo
   alias Backfill.Resources.AuditLog
   alias BackfillWeb.Components.Card
@@ -37,6 +38,14 @@ defmodule BackfillWeb.DashboardLive do
     config = (tenant && tenant.dashboard_config) || %{}
 
     tenant_user = socket.assigns[:current_tenant_user]
+
+    can_post_transactions =
+      Permissions.permitted_in_tenant?(
+        socket.assigns[:actor],
+        tenant && tenant.id,
+        "finance:write"
+      )
+
     is_admin = tenant_user && tenant_user.role == :admin
     show_audit_log = is_admin && DashboardConfig.visible?(config, "audit_log")
 
@@ -65,6 +74,7 @@ defmodule BackfillWeb.DashboardLive do
       )
       |> assign(:checklist_dismissed, false)
       |> assign(:currency_unavailable, nil)
+      |> assign(:can_post_transactions, can_post_transactions)
       |> assign(:is_admin, is_admin)
       |> assign(:show_audit_log, show_audit_log)
       |> assign(:kpis, AsyncResult.loading())
@@ -165,6 +175,14 @@ defmodule BackfillWeb.DashboardLive do
     {:noreply, assign(socket, :checklist_dismissed, true)}
   end
 
+  def handle_event(
+        "post_transaction",
+        _params,
+        %{assigns: %{can_post_transactions: false}} = socket
+      ) do
+    {:noreply, put_flash(socket, :error, "You do not have permission to post transactions")}
+  end
+
   def handle_event("post_transaction", %{"id" => transaction_id}, socket) do
     tenant = socket.assigns.selected_tenant
     actor = socket.assigns[:actor]
@@ -248,6 +266,7 @@ defmodule BackfillWeb.DashboardLive do
   defp schedule_action_refresh(socket), do: socket
 
   defp load_kpis(socket) do
+    actor = socket.assigns[:actor]
     tenant_id = socket.assigns.selected_tenant.id
     currency_unavailable = socket.assigns.currency_unavailable
 
@@ -259,7 +278,7 @@ defmodule BackfillWeb.DashboardLive do
              Map.merge(financial_metrics(tenant_id, currency_unavailable), %{
                invoice_summary: DashboardData.invoice_summary(tenant_id),
                bill_summary: DashboardData.bill_summary(tenant_id),
-               pending_transaction_count: NavCounts.pending_bank_transactions(tenant_id),
+               pending_transaction_count: NavCounts.pending_bank_transactions(tenant_id, actor),
                inbox_summary: DashboardData.inbox_summary(tenant_id)
              })
          }}
@@ -286,6 +305,7 @@ defmodule BackfillWeb.DashboardLive do
   end
 
   defp load_action_queue(socket) do
+    actor = socket.assigns[:actor]
     tenant = socket.assigns.selected_tenant
 
     assign_async(socket, :action_queue, fn ->
@@ -293,7 +313,7 @@ defmodule BackfillWeb.DashboardLive do
         {:ok,
          %{
            action_queue: %{
-             pending_transactions: DashboardData.pending_bank_transactions(tenant.id, 5),
+             pending_transactions: DashboardData.pending_bank_transactions(tenant.id, actor),
              alert_connectors: DashboardData.unhealthy_connectors(tenant.id),
              setup_checklist: SetupChecklist.compute(tenant)
            }
@@ -303,6 +323,7 @@ defmodule BackfillWeb.DashboardLive do
   end
 
   defp load_activity(socket) do
+    actor = socket.assigns[:actor]
     tenant_id = socket.assigns.selected_tenant.id
     config = socket.assigns.dashboard_config
     days = vendor_window_days(socket.assigns.vendor_window)
@@ -312,7 +333,6 @@ defmodule BackfillWeb.DashboardLive do
     banks? = DashboardConfig.visible?(config, "bank_accounts")
     ar? = DashboardConfig.visible?(config, "ar_card")
     ap? = DashboardConfig.visible?(config, "ap_card")
-    currency_unavailable = socket.assigns.currency_unavailable
 
     assign_async(socket, :activity, fn ->
       Repo.with_tenant(tenant_id, fn ->
@@ -327,8 +347,8 @@ defmodule BackfillWeb.DashboardLive do
                if(activity?, do: DashboardData.recent_payments(tenant_id, 8), else: []),
              recent_bills: if(activity?, do: DashboardData.recent_bills(tenant_id, 8), else: []),
              bank_accounts:
-               if(banks? and is_nil(currency_unavailable),
-                 do: DashboardData.bank_accounts_with_balances(tenant_id),
+               if(banks?,
+                 do: DashboardData.bank_accounts_with_balances(tenant_id, actor),
                  else: []
                ),
              overdue_invoices:
@@ -674,7 +694,7 @@ defmodule BackfillWeb.DashboardLive do
               <:failed>
                 <p class="text-sm text-error">Couldn't load transactions to approve.</p>
               </:failed>
-              <Card.card inner_block_class={
+              <Card.card id="dashboard-to-approve" inner_block_class={
                 if(queue.pending_transactions == [], do: "p-6", else: "p-6 py-0")
               }>
                 <:header>
@@ -721,7 +741,7 @@ defmodule BackfillWeb.DashboardLive do
                         ]}>
                           {format_native_amount(txn.amount, txn.currency, show_sign: true)}
                         </span>
-                        <%= if BankTransactionPostingService.suggestion_complete?(txn) do %>
+                        <%= if @can_post_transactions and BankTransactionPostingService.suggestion_complete?(txn) do %>
                           <button
                             type="button"
                             phx-click="post_transaction"
@@ -1024,16 +1044,13 @@ defmodule BackfillWeb.DashboardLive do
             <%!-- Bank Accounts --%>
             <.async_result
               :let={activity}
-              :if={
-                is_nil(@currency_unavailable) and
-                  DashboardConfig.visible?(@dashboard_config, "bank_accounts")
-              }
+              :if={DashboardConfig.visible?(@dashboard_config, "bank_accounts")}
               assign={@activity}
             >
               <:loading>
                 <div class="h-40 rounded-xl bg-base-200 animate-pulse"></div>
               </:loading>
-              <Card.card inner_block_class="p-6 py-0">
+              <Card.card id="dashboard-bank-accounts" inner_block_class="p-6 py-0">
                 <:header>
                   <div class="flex items-center justify-between w-full">
                     <div>

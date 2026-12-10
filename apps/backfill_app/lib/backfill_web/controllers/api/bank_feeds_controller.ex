@@ -1,10 +1,6 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.Api.BankFeedsController do
-  # harness:ignore BF001 BF002 — FC account linking uses authorize?: false because
-  # account adoption/creation runs as a trusted platform path (already gated by
-  # UserAuth + UploadAuth admin session and a banking:write check). The actor IS
-  # available on the conn, so we still pass it through for audit attribution.
   @moduledoc """
   API controller for bank feeds operations.
 
@@ -18,10 +14,13 @@ defmodule BackfillWeb.Api.BankFeedsController do
   alias Backfill.Domains.Banking
   alias Backfill.Finance.BankAccountService
   alias Backfill.Permissions
+  alias Backfill.Repo
+  alias Backfill.Resources.Finance.{Account, BankAccount}
   alias Backfill.Stripe.Config, as: StripeConfig
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
   alias Backfill.Stripe.FinancialConnections.Ownership
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
+  alias Backfill.TenantContext
   alias Backfill.Workers.FcAccountLinkWorker
 
   require Logger
@@ -38,7 +37,7 @@ defmodule BackfillWeb.Api.BankFeedsController do
   """
   def create_fc_session(conn, params) do
     with {:ok, tenant, tenant_id} <- authenticated_tenant(conn, params),
-         :ok <- require_banking_write(conn),
+         :ok <- require_banking_write(conn, tenant_id),
          {:ok, api_key, publishable_key} <- bank_link_config(),
          {:ok, fc_session} <- create_platform_session(api_key, tenant_id, tenant) do
       Logger.info("Platform FC session created",
@@ -83,7 +82,7 @@ defmodule BackfillWeb.Api.BankFeedsController do
   """
   def fc_accounts_linked(conn, %{"accounts" => account_ids} = params) when is_list(account_ids) do
     with {:ok, _tenant, tenant_id} <- authenticated_tenant(conn, params),
-         :ok <- require_banking_write(conn),
+         :ok <- require_banking_write(conn, tenant_id),
          api_key <- StripeConfig.api_key(),
          false <- blank?(api_key),
          {:ok, accounts} <- Ownership.fetch_accounts(account_ids, tenant_id, api_key),
@@ -165,8 +164,8 @@ defmodule BackfillWeb.Api.BankFeedsController do
     end
   end
 
-  defp require_banking_write(conn) do
-    if Permissions.has_permission?(conn.assigns[:actor], "banking:write") do
+  defp require_banking_write(conn, tenant_id) do
+    if Permissions.permitted_in_tenant?(conn.assigns[:actor], tenant_id, "banking:write") do
       :ok
     else
       {:error, :forbidden, "This endpoint requires banking write access"}
@@ -214,32 +213,48 @@ defmodule BackfillWeb.Api.BankFeedsController do
 
   defp create_platform_bank_accounts(api_key, accounts, tenant_id, actor)
        when is_list(accounts) do
-    results =
-      Enum.map(accounts, &link_platform_bank_account(api_key, &1, tenant_id, actor))
+    stored =
+      TenantContext.with(tenant_id, fn ->
+        Ash.transact(
+          [BankAccount, Account],
+          fn ->
+            # Serialize callbacks for this tenant, including the case where neither a feed nor
+            # its GL exists yet. Provider requests stay outside the transaction.
+            Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+              "fc-link:" <> tenant_id
+            ])
 
-    successful = for {:ok, acc} <- results, do: acc
-    pending = for {:pending, id} <- results, do: id
-    {:ok, successful, pending}
-  end
+            Enum.reduce_while(accounts, [], fn account, records ->
+              case upsert_platform_bank_account(account, tenant_id, actor) do
+                {:ok, record} -> {:cont, [record | records]}
+                {:error, _} = error -> {:halt, error}
+              end
+            end)
+          end,
+          tenant: tenant_id
+        )
+      end)
 
-  defp link_platform_bank_account(api_key, fc_account, tenant_id, actor) do
-    account_id = fc_account["id"]
+    case stored do
+      {:ok, records} ->
+        {pending, linked} =
+          records
+          |> Enum.reverse()
+          |> Enum.split_with(&match?(%{status: :pending, fc_account_id: _}, &1))
 
-    case upsert_platform_bank_account(fc_account, tenant_id, actor) do
-      {:ok, %{status: :pending, fc_account_id: id}} ->
-        {:pending, id}
+        Enum.each(linked, &subscribe_platform_bank_account(api_key, &1.source_id, &1.id))
+        {:ok, linked, pending}
 
-      {:ok, bank_account} ->
-        :ok = subscribe_platform_bank_account(api_key, account_id, bank_account.id)
-        {:ok, bank_account}
+      {:error, %Ash.Error.Invalid.MultipleResults{}} ->
+        {:error, :conflict, "Multiple bank accounts match this Financial Connections account"}
 
       {:error, reason} ->
-        Logger.error("Failed to create platform bank account",
-          fc_account_id: account_id,
+        Logger.error("Could not link Financial Connections accounts",
+          tenant_id: tenant_id,
           reason: inspect(reason)
         )
 
-        {:error, account_id, reason}
+        {:error, :service_unavailable, "Bank account linking is unavailable"}
     end
   end
 
@@ -265,41 +280,59 @@ defmodule BackfillWeb.Api.BankFeedsController do
   end
 
   defp upsert_platform_bank_account(fc_account, tenant_id, actor) do
-    institution_name =
-      get_in(fc_account, ["institution_name"]) || get_in(fc_account, ["institution", "name"])
+    institution = fc_account["institution_name"] || get_in(fc_account, ["institution", "name"])
+    provider_id = fc_account["id"]
+    mask = fc_account["last4"]
+    type = TransactionTransformer.map_account_type(fc_account["subcategory"])
 
-    mask = get_in(fc_account, ["last4"])
-    account_type = map_fc_account_type(get_in(fc_account, ["subcategory"]))
+    with {:ok, candidates} <-
+           Banking.financial_connections_link_candidates(provider_id, institution, mask, type,
+             tenant: tenant_id,
+             actor: actor,
+             authorize?: true,
+             query: [lock: :for_update]
+           ) do
+      case candidates do
+        [%{source_system: "stripe_financial_connections", source_id: ^provider_id} = existing | _] ->
+          # A provider ID is conclusive even if the bank's display details now differ.
+          activate_link(existing, provider_id, institution, tenant_id, actor)
 
-    case find_existing_bank_account(tenant_id, institution_name, mask, account_type) do
-      {:ok, existing} ->
-        update_attrs = %{
-          source_system: "stripe_financial_connections",
-          source_id: fc_account["id"],
-          institution_name: institution_name,
-          status: :active
-        }
+        [existing] ->
+          activate_link(existing, provider_id, institution, tenant_id, actor)
 
-        Logger.info("Adopting existing bank account with FC source values",
-          bank_account_id: existing.id,
-          institution: institution_name,
-          mask: mask
-        )
+        [] ->
+          create_platform_bank_account(fc_account, tenant_id, actor)
 
-        existing
-        |> Ash.Changeset.for_update(:update, update_attrs, authorize?: false, actor: actor)
-        |> Ash.update(tenant: tenant_id, actor: actor)
-
-      :not_found ->
-        create_platform_bank_account(fc_account, tenant_id)
+        [_first, _second] ->
+          {:error, Ash.Error.Invalid.MultipleResults.exception(count: 2, at_least?: true)}
+      end
     end
   end
 
-  defp create_platform_bank_account(fc_account, tenant_id) do
+  defp activate_link(existing, provider_id, institution, tenant_id, actor) do
+    attrs = %{
+      source_system: "stripe_financial_connections",
+      source_id: provider_id,
+      institution_name: institution || existing.institution_name,
+      status: :active
+    }
+
+    if Map.take(existing, Map.keys(attrs)) == attrs do
+      {:ok, existing}
+    else
+      Banking.update_bank_account(existing, attrs,
+        tenant: tenant_id,
+        actor: actor,
+        authorize?: true
+      )
+    end
+  end
+
+  defp create_platform_bank_account(fc_account, tenant_id, actor) do
     with {:ok, _currency} <- TransactionTransformer.account_currency(fc_account),
          canonical <- TransactionTransformer.to_bank_account(fc_account, tenant_id: tenant_id),
          {:ok, %{bank_account: bank_account}} <-
-           BankAccountService.create_with_gl_account(canonical, tenant_id) do
+           BankAccountService.create_with_gl_account(canonical, tenant_id, actor: actor) do
       {:ok, bank_account}
     else
       {:error, :currency_unavailable} ->
@@ -312,29 +345,4 @@ defmodule BackfillWeb.Api.BankFeedsController do
         {:error, reason}
     end
   end
-
-  defp find_existing_bank_account(tenant_id, institution_name, mask, account_type) do
-    case Banking.list_bank_accounts(tenant: tenant_id, authorize?: false) do
-      {:ok, accounts} ->
-        existing =
-          Enum.find(accounts, fn acc ->
-            acc.institution_name == institution_name &&
-              acc.mask == mask &&
-              acc.account_type == account_type
-          end)
-
-        if existing, do: {:ok, existing}, else: :not_found
-
-      _ ->
-        :not_found
-    end
-  end
-
-  # Must match TransactionTransformer.map_account_type/1 for deduplication to work
-  defp map_fc_account_type("checking"), do: "checking"
-  defp map_fc_account_type("savings"), do: "savings"
-  defp map_fc_account_type("credit_card"), do: "credit_card"
-  defp map_fc_account_type("line_of_credit"), do: "line_of_credit"
-  defp map_fc_account_type("mortgage"), do: "loan"
-  defp map_fc_account_type(_), do: "other"
 end

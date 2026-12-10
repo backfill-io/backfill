@@ -19,6 +19,17 @@ defmodule Backfill.Resources.Finance.BankAccount do
     notifiers: [Backfill.Notifiers.AuditNotifier]
 
   use Backfill.ResourceRls
+
+  # A banking writer may identify the account being linked without general feed read access.
+  policies do
+    bypass [
+      action(:financial_connections_link_candidates),
+      {Backfill.Checks.HasPermission, permission: "banking:write"}
+    ] do
+      authorize_if({Backfill.Checks.TenantMatch, []})
+    end
+  end
+
   use Backfill.ResourcePolicy, read: "banking:read", write: "banking:write"
 
   alias Ash.Changeset
@@ -304,6 +315,33 @@ defmodule Backfill.Resources.Finance.BankAccount do
           )
         )
         |> Changeset.atomic_update(:updated_at, expr(updated_at))
+      end)
+    end
+
+    read :financial_connections_link_candidates do
+      argument(:provider_id, :string, allow_nil?: false)
+      argument(:institution, :string)
+      argument(:mask, :string)
+      argument(:type, :string, allow_nil?: false)
+
+      filter(
+        expr(
+          (source_system == "stripe_financial_connections" and source_id == ^arg(:provider_id)) or
+            (source_system != "stripe_financial_connections" and not is_nil(^arg(:institution)) and
+               not is_nil(^arg(:mask)) and institution_name == ^arg(:institution) and
+               mask == ^arg(:mask) and account_type == ^arg(:type))
+        )
+      )
+
+      prepare(fn query, _context ->
+        require Ash.Sort
+
+        query
+        |> Ash.Query.sort([
+          {Ash.Sort.expr_sort(source_system == "stripe_financial_connections", :boolean), :desc},
+          {:id, :asc}
+        ])
+        |> Ash.Query.limit(2)
       end)
     end
 

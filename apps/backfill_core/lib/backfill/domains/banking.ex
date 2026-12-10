@@ -17,6 +17,11 @@ defmodule Backfill.Domains.Banking do
     # ── Bank Feed ──────────────────────────────────────────────────────
 
     resource Backfill.Resources.Finance.BankAccount do
+      define(:financial_connections_link_candidates,
+        action: :financial_connections_link_candidates,
+        args: [:provider_id, :institution, :mask, :type]
+      )
+
       define(:create_bank_account, action: :create)
       define(:ingest_bank_account, action: :ingest)
       define(:update_bank_account, action: :update)

@@ -142,8 +142,7 @@ defmodule BackfillWeb.Live.ScopeContext do
           Map.merge(NavCounts.badges(tenant_id, user_id), %{
             notifications: load_recent_notifications(tenant_id, user_id, actor),
             bank_accounts: bank_accounts,
-            unlinked_gl_accounts:
-              BankAccountService.list_unlinked_gl_accounts(tenant_id, bank_accounts, actor: actor)
+            unlinked_gl_accounts: load_nav_gl_accounts(tenant_id, bank_accounts, actor)
           })
         end)
 
@@ -160,6 +159,13 @@ defmodule BackfillWeb.Live.ScopeContext do
 
       _ ->
         []
+    end
+  end
+
+  defp load_nav_gl_accounts(tenant_id, bank_accounts, actor) do
+    case BankAccountService.list_unlinked_gl_accounts(tenant_id, bank_accounts, actor: actor) do
+      {:ok, accounts} -> accounts
+      {:error, _reason} -> []
     end
   end
 

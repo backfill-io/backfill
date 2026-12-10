@@ -51,6 +51,25 @@ test("scenario company reconciles through invoice, ledger, and reports UI", asyn
   await app.assertClean(testInfo);
 });
 
+test("Profit & Loss filters and selects report periods outside a form", async ({ page }, testInfo) => {
+  const app = new AppPage(page, manifest);
+  await app.authenticate("/reports/profit-and-loss");
+
+  const period = page.locator("#report-period-select").getByRole("combobox");
+  const list = page.locator("#report-period-select-dropdown");
+  await period.click();
+  await period.fill("Month");
+  await expect(list.getByRole("option")).toHaveText(["This Month", "Last Month"]);
+
+  await period.press("ArrowDown");
+  await period.press("ArrowDown");
+  await period.press("Enter");
+  await expect(page).toHaveURL(url => url.searchParams.get("preset") === "last_month");
+  await expect(period).toHaveValue("Last Month");
+  await expect(list).toHaveCount(0);
+  await app.assertClean(testInfo);
+});
+
 test("journal line account searches stay visible and selectable by name and code", async ({ page }) => {
   const app = new AppPage(page, manifest);
   await app.authenticate("/ledger?action=new");

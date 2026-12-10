@@ -154,7 +154,6 @@ defmodule BackfillWeb.Components.SearchableSelect do
           data-selected-label={@display_value}
           phx-hook="SearchableSelect"
           phx-focus="open"
-          phx-change="search"
           phx-target={@myself}
           class={[
             "input input-bordered w-full rounded-lg focus:border-primary focus:ring-2 focus:ring-primary focus:outline-none",
@@ -407,12 +406,8 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
   @impl true
   def handle_event("search", params, socket) do
-    # The search input has name="#{id}-search"
-    search_key = "#{socket.assigns.id}-search"
-
-    search =
-      (params[search_key] || params["value"] || "")
-      |> String.trim()
+    # Older form-bound clients send the input name as the key.
+    search = String.trim(params["value"] || params["#{socket.assigns.id}-search"] || "")
 
     socket =
       if socket.assigns[:grouped] do

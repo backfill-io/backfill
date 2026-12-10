@@ -114,10 +114,18 @@ Hooks.ItemCombobox = ItemCombobox
 Hooks.AccountCombobox = AccountCombobox
 Hooks.ResizablePanes = ResizablePanes
 
-// Keep the picker keys local to its input. The LiveComponent owns which
-// filtered row is active and validates the selection before notifying its parent.
+// Send search edits directly to the picker, including in standalone filters.
 Hooks.SearchableSelect = {
   mounted() {
+    this.onInput = event => {
+      event.stopPropagation()
+      this.pushEventTo(this.el, "search", {value: this.el.value})
+    }
+    // Keep the search input's change event on blur out of parent form validation.
+    this.onChange = event => event.stopPropagation()
+    this.el.addEventListener("input", this.onInput)
+    this.el.addEventListener("change", this.onChange)
+
     this.onKeyDown = event => {
       const key = event.key
       if (!["Enter", "ArrowDown", "ArrowUp", "Escape"].includes(key)) return
@@ -153,6 +161,8 @@ Hooks.SearchableSelect = {
   },
 
   destroyed() {
+    this.el.removeEventListener("input", this.onInput)
+    this.el.removeEventListener("change", this.onChange)
     this.el.removeEventListener("keydown", this.onKeyDown)
     cancelAnimationFrame(this.scrollFrame)
   }

@@ -21,6 +21,7 @@ defmodule Backfill.Matching.BillMatcher do
 
   @doc """
   Returns scored open VendorBill and unlinked Expense matches for a bank outflow.
+  Pass the current actor in `:actor` for payable and vendor reads.
   """
   def suggest_matches(%BankTransaction{} = txn, tenant, opts \\ []) do
     if match_candidate?(txn) do
@@ -44,11 +45,12 @@ defmodule Backfill.Matching.BillMatcher do
     end_date = Date.add(txn_date, date_window)
     {lower_bound, upper_bound} = amount_bounds(txn_amount, tolerance)
 
-    with {:ok, bills} <- get_open_vendor_bills(tenant, start_date, end_date),
-         {:ok, expenses} <-
-           get_unlinked_expenses(tenant, start_date, end_date, lower_bound, upper_bound) do
-      vendor_names = vendor_names_by_reference(tenant.id, bills, expenses)
+    read_opts = [actor: opts[:actor], tenant: tenant.id, authorize?: true]
 
+    with {:ok, bills} <- get_open_vendor_bills(read_opts, start_date, end_date),
+         {:ok, expenses} <-
+           get_unlinked_expenses(read_opts, start_date, end_date, lower_bound, upper_bound),
+         {:ok, vendor_names} <- vendor_names_by_reference(read_opts, bills, expenses) do
       matches =
         bills
         |> Enum.filter(&amount_in_range?(payable_amount(&1), lower_bound, upper_bound))
@@ -189,27 +191,25 @@ defmodule Backfill.Matching.BillMatcher do
     }
   end
 
-  defp get_open_vendor_bills(tenant, start_date, end_date) do
+  defp get_open_vendor_bills(read_opts, start_date, end_date) do
     query =
       VendorBill
       |> Ash.Query.filter(
-        tenant_id == ^tenant.id and
-          approval_status == :approved and
+        approval_status == :approved and
           payment_status in [nil, :unpaid, :partially_paid] and
           ((not is_nil(due_date) and due_date >= ^start_date and due_date <= ^end_date) or
              (is_nil(due_date) and bill_date >= ^start_date and bill_date <= ^end_date))
       )
       |> Ash.Query.sort(bill_date: :desc)
 
-    Ash.read(query, tenant: tenant.id, authorize?: false)
+    Ash.read(query, read_opts)
   end
 
-  defp get_unlinked_expenses(tenant, start_date, end_date, lower_bound, upper_bound) do
+  defp get_unlinked_expenses(read_opts, start_date, end_date, lower_bound, upper_bound) do
     query =
       Expense
       |> Ash.Query.filter(
-        tenant_id == ^tenant.id and
-          approval_status == :approved and
+        approval_status == :approved and
           is_nil(bank_transaction_id) and
           expense_date >= ^start_date and
           expense_date <= ^end_date and
@@ -218,31 +218,35 @@ defmodule Backfill.Matching.BillMatcher do
       )
       |> Ash.Query.sort(expense_date: :desc)
 
-    Ash.read(query, tenant: tenant.id, authorize?: false)
+    Ash.read(query, read_opts)
   end
 
-  defp vendor_names_by_reference(tenant_id, bills, expenses) do
+  defp vendor_names_by_reference(read_opts, bills, expenses) do
     refs =
       (Enum.map(bills, & &1.vendor_id) ++ Enum.map(expenses, & &1.vendor_id))
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
+    with {:ok, vendors} <- read_vendors(refs, read_opts) do
+      by_reference =
+        Enum.reduce(vendors, %{}, fn vendor, acc ->
+          acc
+          |> Map.put({:source_id, vendor.source_id}, vendor)
+          |> Map.put({:id, vendor.id}, vendor)
+        end)
+
+      {:ok, by_reference}
+    end
+  end
+
+  defp read_vendors([], _read_opts), do: {:ok, []}
+
+  defp read_vendors(refs, read_opts) do
     uuid_refs = Enum.flat_map(refs, &List.wrap(cast_uuid(&1)))
 
-    vendors =
-      if refs == [] and uuid_refs == [] do
-        []
-      else
-        Vendor
-        |> Ash.Query.filter(source_id in ^refs or id in ^uuid_refs)
-        |> Ash.read!(tenant: tenant_id, authorize?: false)
-      end
-
-    Enum.reduce(vendors, %{}, fn vendor, acc ->
-      acc
-      |> Map.put({:source_id, vendor.source_id}, vendor)
-      |> Map.put({:id, vendor.id}, vendor)
-    end)
+    Vendor
+    |> Ash.Query.filter(source_id in ^refs or id in ^uuid_refs)
+    |> Ash.read(read_opts)
   end
 
   defp vendor_name(%VendorBill{vendor_id: vendor_id}, vendors) do

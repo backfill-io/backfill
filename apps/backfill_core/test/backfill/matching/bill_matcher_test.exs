@@ -5,6 +5,7 @@ defmodule Backfill.Matching.BillMatcherTest do
   use Oban.Testing, repo: Backfill.Repo
 
   alias Ash
+  alias Backfill.Actor
   alias Backfill.Domains.Procurement
   alias Backfill.Matching.BillMatcher
   alias Backfill.Resources.DocumentEdge
@@ -36,12 +37,17 @@ defmodule Backfill.Matching.BillMatcherTest do
         tenant: tenant.id
       )
 
-    %{tenant: tenant, bank_account: bank_account}
+    %{
+      tenant: tenant,
+      bank_account: bank_account,
+      reader: Actor.for_api_client(tenant, scopes: ["finance:read"])
+    }
   end
 
-  test "suggests approved open vendor bills for matching outflows", %{
+  test "ranks tenant payables using the authorized vendor name", %{
     tenant: tenant,
-    bank_account: bank_account
+    bank_account: bank_account,
+    reader: reader
   } do
     vendor = create_vendor!(tenant, "vnd_acme", "Acme Supply")
     bill = create_vendor_bill!(tenant, vendor.source_id)
@@ -53,17 +59,57 @@ defmodule Backfill.Matching.BillMatcherTest do
         posted_at: ~U[2026-06-10 12:00:00Z]
       )
 
-    assert {:ok, [match]} = BillMatcher.suggest_matches(txn, tenant, date_window_days: 90)
+    other = TenantsFixtures.tenant_fixture()
+    foreign_vendor = create_vendor!(other, vendor.source_id, "Other tenant")
+    create_vendor_bill!(other, foreign_vendor.source_id)
+
+    expense =
+      Ash.create!(
+        Expense,
+        %{
+          tenant_id: tenant.id,
+          amount: Decimal.new("100.00"),
+          currency: "USD",
+          expense_date: ~D[2026-06-09],
+          approval_status: :approved
+        },
+        tenant: tenant.id
+      )
+
+    assert {:ok, [match, runner_up]} =
+             BillMatcher.suggest_matches(txn, tenant, actor: reader, date_window_days: 90)
+
     assert match.document_type == :vendor_bill
     assert match.document.id == bill.id
+    assert runner_up.document_type == :expense
+    assert runner_up.document.id == expense.id
+    assert match.confidence > runner_up.confidence
+    assert match.vendor_uuid == vendor.id
     assert match.vendor_name == "Acme Supply"
     assert match.confidence >= 0.9
     assert :vendor_match in match.match_reasons
+
+    foreign_reader = Actor.for_api_client(other, scopes: ["finance:read"])
+    assert {:ok, []} = BillMatcher.suggest_matches(txn, tenant, actor: foreign_reader)
+  end
+
+  test "payable suggestions require finance read access", %{
+    tenant: tenant,
+    bank_account: bank_account
+  } do
+    txn = create_bank_transaction!(tenant, bank_account, amount: Decimal.new("-100"))
+    actor = Actor.for_api_client(tenant, scopes: ["banking:read"])
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             BillMatcher.suggest_matches(txn, tenant, actor: actor)
+
+    assert {:error, %Ash.Error.Forbidden{}} = BillMatcher.suggest_matches(txn, tenant)
   end
 
   test "a suggested vendor bill never mutates without authenticated command authority", %{
     tenant: tenant,
-    bank_account: bank_account
+    bank_account: bank_account,
+    reader: reader
   } do
     vendor = create_vendor!(tenant, "vnd_settle", "Settlement Vendor")
     bill = create_vendor_bill!(tenant, vendor.source_id)
@@ -75,7 +121,8 @@ defmodule Backfill.Matching.BillMatcherTest do
         posted_at: ~U[2026-06-10 12:00:00Z]
       )
 
-    assert {:ok, [match]} = BillMatcher.suggest_matches(txn, tenant, date_window_days: 90)
+    assert {:ok, [match]} =
+             BillMatcher.suggest_matches(txn, tenant, actor: reader, date_window_days: 90)
 
     expenses_before =
       Expense
@@ -102,7 +149,8 @@ defmodule Backfill.Matching.BillMatcherTest do
 
   test "a suggested Expense never links without authenticated command authority", %{
     tenant: tenant,
-    bank_account: bank_account
+    bank_account: bank_account,
+    reader: reader
   } do
     txn =
       create_bank_transaction!(tenant, bank_account,
@@ -131,7 +179,9 @@ defmodule Backfill.Matching.BillMatcherTest do
       |> Ash.read!(tenant: tenant.id, authorize?: false)
       |> length()
 
-    assert {:ok, [match]} = BillMatcher.suggest_matches(txn, tenant, date_window_days: 90)
+    assert {:ok, [match]} =
+             BillMatcher.suggest_matches(txn, tenant, actor: reader, date_window_days: 90)
+
     assert match.document_type == :expense
 
     assert {:error, _reason} =

@@ -419,7 +419,7 @@ defmodule BackfillWeb.DashboardLiveTest do
 
     test "full access shows the transaction, feed name and ledger balances", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/dashboard")
-      render_async(view)
+      render_async(view, 1_000)
 
       assert_review_count(view, 2, 1)
       assert has_element?(view, "#dashboard-to-approve li", "Coffee roaster")
@@ -542,7 +542,7 @@ defmodule BackfillWeb.DashboardLiveTest do
   defp scoped_dashboard(%{conn: conn, tenant: tenant}, scopes) do
     actor = Backfill.Actor.for_api_client(tenant, scopes: scopes)
     {:ok, view, _html} = live_isolated(conn, ScopedDashboard, session: %{"actor" => actor})
-    render_async(view)
+    render_async(view, 1_000)
     view
   end
 

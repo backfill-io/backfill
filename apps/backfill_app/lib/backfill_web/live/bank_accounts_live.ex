@@ -29,7 +29,7 @@ defmodule BackfillWeb.BankAccountsLive do
   alias BackfillWeb.InboxKeyboard
   alias BackfillWeb.Layouts
 
-  import BackfillWeb.Helpers.BankAccounts, only: [detect_default_type: 2]
+  import BackfillWeb.Helpers.BankAccounts, only: [categorization_type: 2]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -239,8 +239,7 @@ defmodule BackfillWeb.BankAccountsLive do
         metadata = transaction.metadata || %{}
 
         form = %{
-          "transaction_type" =>
-            transaction.transaction_type || detect_default_type(transaction, bank_account),
+          "transaction_type" => categorization_type(transaction, bank_account),
           "expense_account_id" => transaction.expense_account_id,
           "revenue_account_id" => transaction.revenue_account_id,
           "transfer_account_id" => transaction.transfer_account_id,
@@ -250,19 +249,10 @@ defmodule BackfillWeb.BankAccountsLive do
           "save_as_rule" => false
         }
 
-        transaction_title =
-          case transaction.description do
-            description when is_binary(description) and description != "" ->
-              description
-
-            _ ->
-              transaction.source_id || String.slice(transaction.id, 0, 8)
-          end
-
         socket
         |> assign(:selected_transaction_id, transaction_id)
         |> assign(:selected_transaction, transaction)
-        |> assign(:page_title, "Bank Transaction • #{transaction_title}")
+        |> assign(:page_title, "Bank Transaction • #{transaction_title(transaction)}")
         |> assign(:categorize_form, form)
         |> assign(:active_tab, "overview")
         |> assign(:matching_invoices, [])
@@ -278,6 +268,13 @@ defmodule BackfillWeb.BankAccountsLive do
         |> assign(:selected_transaction, nil)
     end
   end
+
+  defp transaction_title(%{description: description})
+       when is_binary(description) and description != "",
+       do: description
+
+  defp transaction_title(transaction),
+    do: transaction.source_id || String.slice(transaction.id, 0, 8)
 
   # ============================================================================
   # handle_event — navigation & misc

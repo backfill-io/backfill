@@ -122,6 +122,13 @@ defmodule BackfillWeb.Helpers.BankAccounts do
   def transaction_type_label(nil), do: "Uncategorized"
   def transaction_type_label(type), do: String.capitalize(type)
 
+  @doc "Uses the feed direction to suggest a type when the transaction is uncategorized."
+  def categorization_type(%{transaction_type: type} = transaction, bank_account)
+      when type in [nil, "", "other"],
+      do: detect_default_type(transaction, bank_account)
+
+  def categorization_type(%{transaction_type: type}, _bank_account), do: type
+
   @doc """
   Detects the default transaction type based on amount, account type, and description.
 

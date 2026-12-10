@@ -619,6 +619,64 @@ defmodule BackfillWeb.BankAccountsLiveTest do
     end
   end
 
+  describe "uncategorized bank feed" do
+    setup [:create_gl_account, :create_bank_account]
+
+    test "Save & Post uses the displayed expense type and the selected account for an imported withdrawal",
+         %{conn: conn, tenant: tenant, bank_account: bank, expense_gl_account: supplies} do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+      transaction =
+        Banking.ingest_bank_transaction!(
+          %{
+            tenant_id: tenant.id,
+            bank_account_id: bank.id,
+            canonical: %{
+              "source_id" => "office-supplies",
+              "source_system" => "csv",
+              "posted_at" => DateTime.utc_now(),
+              "amount" => "-42.00",
+              "currency" => "USD",
+              "description" => "Office supplies"
+            }
+          },
+          opts
+        )
+
+      assert transaction.status == :pending
+      assert transaction.transaction_type == "other"
+      {:ok, view, _html} = live(conn, ~p"/banking/#{bank.id}/transactions/#{transaction.id}")
+
+      assert has_element?(
+               view,
+               "#detail-pane select[name='transaction_type'] option[value='expense'][selected]"
+             )
+
+      assert has_element?(view, "#detail-pane button[phx-click='post_transaction'][disabled]")
+      view |> element("#detail-account-select-input") |> render_focus()
+
+      view
+      |> element("#detail-account-select-dropdown [phx-value-id='#{supplies.id}']")
+      |> render_click()
+
+      assert view
+             |> element("#detail-pane button[phx-click='post_transaction']")
+             |> render_click() =~
+               "Transaction posted"
+
+      posted = Banking.get_bank_transaction!(transaction.id, opts)
+      assert posted.status == :posted
+      assert posted.transaction_type == "expense"
+      assert posted.expense_account_id == supplies.id
+      assert Decimal.equal?(posted.amount, "-42.00")
+      attempt = attempt!(tenant.id, posted.id, :post)
+      expense = Finance.get_expense!(attempt.target_document_id, opts)
+      assert expense.expense_account_id == supplies.id
+      assert expense.payment_account_id == bank.gl_account_id
+      assert Decimal.equal?(expense.amount, "42.00")
+    end
+  end
+
   describe "with transactions" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
 
@@ -1589,22 +1647,34 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ "Bank"
     end
 
-    test "updates account via inline update", %{
-      conn: conn,
-      bank_account: bank_account,
-      transaction: transaction
-    } do
+    @tag transaction_categorization: nil, bank_transaction_attrs: %{amount: Decimal.new("85.00")}
+    test "inline account selection and categorization use the income account for an uncategorized deposit",
+         %{
+           conn: conn,
+           tenant: tenant,
+           bank_account: bank_account,
+           revenue_gl_account: income,
+           transaction: transaction
+         } do
       {:ok, view, _html} = live_account(conn, bank_account)
 
-      html =
-        view
-        |> render_hook("inline_update_account", %{
-          "transaction_id" => transaction.id,
-          "account_id" => "fake-account-id"
-        })
+      render_hook(view, "inline_update_account", %{
+        "transaction_id" => transaction.id,
+        "account_id" => income.id
+      })
 
-      # Should update without error
-      assert html =~ "Bank"
+      updated =
+        Banking.get_bank_transaction!(transaction.id,
+          tenant: tenant.id,
+          actor: conn.assigns.actor
+        )
+
+      assert updated.revenue_account_id == income.id
+      assert is_nil(updated.expense_account_id)
+      render_hook(view, "open_categorize", %{"id" => transaction.id})
+      form = :sys.get_state(view.pid).socket.assigns.categorize_form
+      assert form["transaction_type"] == "deposit"
+      assert form["revenue_account_id"] == income.id
     end
 
     test "posted rows persist authenticated party corrections through a successor", %{

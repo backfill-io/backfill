@@ -15,7 +15,9 @@ defmodule Backfill.Tenants.Changes.LockFunctionalCurrency do
   def change(changeset, _opts, context) do
     Changeset.before_action(changeset, fn changeset ->
       tenant_id = changeset.data.id
-      opts = Ash.Scope.to_opts(context, tenant: tenant_id)
+      # The authorized currency update needs the tenant lock and a posting check even for writers
+      # who cannot read the ledger. Both reads stay within the tenant being updated.
+      opts = Ash.Scope.to_opts(context, tenant: tenant_id, authorize?: false)
       query = Tenant |> Query.select(:id) |> Query.lock(:for_update)
 
       with {:ok, _tenant} <- Platform.get_tenant(tenant_id, Keyword.put(opts, :query, query)),

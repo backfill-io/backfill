@@ -24,8 +24,8 @@ defmodule Backfill.Dashboard.DashboardData do
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.CurrencyResolution
-  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Ledger.Reports.{ApAging, ArAging, BalanceSheet, IncomeStatement}
+  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Permissions
   alias Backfill.Repo
 

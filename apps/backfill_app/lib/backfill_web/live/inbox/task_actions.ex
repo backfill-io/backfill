@@ -20,12 +20,12 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Inbox
-  alias Backfill.Domains.Ledger
   alias Backfill.Inbox.PolicyFailureRetry
   alias Backfill.Inbox.TaskResolution
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
   alias BackfillWeb.InboxKeyboard
+  alias BackfillWeb.InboxLive.CategorizationHandlers
   alias BackfillWeb.InboxLive.DocumentReviewHandlers
   alias BackfillWeb.InboxLive.TaskFiltering
   alias BackfillWeb.InboxLive.Views
@@ -694,6 +694,13 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
           {:error, _} ->
             socket
+            |> unsubscribe_from_task(old_id)
+            |> clear_quarantine_detail()
+            |> assign(:selected_id, nil)
+            |> assign(:detail, nil)
+            |> assign(:detail_source, nil)
+            |> assign(:page_title, "Finance Inbox")
+            |> clear_categorization_data()
         end
 
       _ ->
@@ -800,7 +807,9 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     DocumentReviewHandlers.init_document_state(socket, task)
   end
 
-  defp maybe_load_categorization_data(socket, _task) do
+  defp maybe_load_categorization_data(socket, _task), do: clear_categorization_data(socket)
+
+  defp clear_categorization_data(socket) do
     socket
     |> assign(:expense_accounts, [])
     |> assign(:revenue_accounts, [])
@@ -812,6 +821,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     |> assign(:selected_bank_account_id, nil)
     |> assign(:line_items, [])
     |> assign(:customers, [])
+    |> assign(:vendors, [])
     |> assign(:items, [])
     |> assign(:selected_customer, nil)
     |> assign(:document_preview_url, nil)
@@ -819,54 +829,6 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   defp maybe_load_categorization_data_for_transaction(socket, transaction) do
-    require Ash.Query
-    alias Backfill.Resources.Finance.Account
-    alias Backfill.Domains.Finance
-
-    tenant_id = socket.assigns.tenant.id
-
-    expense_accounts =
-      case Ledger.list_accounts_by_type("expense", tenant: tenant_id) do
-        {:ok, accounts} -> Enum.filter(accounts, & &1.active)
-        _ -> []
-      end
-
-    revenue_accounts =
-      case Ledger.list_accounts_by_type("revenue", tenant: tenant_id) do
-        {:ok, accounts} -> Enum.filter(accounts, & &1.active)
-        _ -> []
-      end
-
-    # Load GL accounts for transfers (bank accounts and credit cards from COA)
-    slotted_accounts =
-      Account
-      |> Ash.Query.filter(slot in ["bank", "credit_card"])
-      |> Ash.read!(tenant: tenant_id)
-
-    {:ok, asset_accounts} = Ledger.list_accounts_by_type("asset", tenant: tenant_id)
-    {:ok, liability_accounts} = Ledger.list_accounts_by_type("liability", tenant: tenant_id)
-
-    bank_gl_accounts = Enum.filter(asset_accounts, &(&1.sub_type == "bank"))
-    credit_card_gl_accounts = Enum.filter(liability_accounts, &(&1.sub_type == "credit_card"))
-
-    transfer_accounts =
-      (slotted_accounts ++ bank_gl_accounts ++ credit_card_gl_accounts)
-      |> Enum.uniq_by(& &1.id)
-      |> Enum.sort_by(& &1.name)
-
-    # Load customers and vendors for party selection
-    customers =
-      case Finance.list_canonical_customers(tenant: tenant_id) do
-        {:ok, list} -> list
-        _ -> []
-      end
-
-    vendors =
-      case Ledger.list_canonical_vendors(tenant: tenant_id) do
-        {:ok, list} -> list
-        _ -> []
-      end
-
     categorize_form = %{
       "transaction_type" => transaction.transaction_type || "expense",
       "expense_account_id" => transaction.expense_account_id,
@@ -879,11 +841,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     }
 
     socket
-    |> assign(:expense_accounts, expense_accounts)
-    |> assign(:revenue_accounts, revenue_accounts)
-    |> assign(:transfer_accounts, transfer_accounts)
-    |> assign(:customers, customers)
-    |> assign(:vendors, vendors)
+    |> CategorizationHandlers.load_transaction_choices()
     |> assign(:categorize_form, categorize_form)
     |> assign(:active_inbox_txn_tab, "overview")
     |> assign(:document_preview_url, nil)

@@ -10,6 +10,27 @@ defmodule BackfillWeb.Live.ScopeContextTest do
   alias BackfillWeb.Live.ScopeContext
   alias Phoenix.LiveView.{Lifecycle, Socket}
 
+  defmodule ScopedShell do
+    use Phoenix.LiveView
+
+    @impl true
+    def mount(_params, %{"actor" => actor}, socket) do
+      socket = assign(socket, actor: actor, current_tenant: actor.tenant, current_user: nil)
+      {:cont, socket} = ScopeContext.on_mount(:inject_scope, %{}, %{}, socket)
+      {:ok, socket}
+    end
+
+    @impl true
+    def render(assigns) do
+      ~H"""
+      <div :if={assigns[:shell_navigation] && @shell_navigation.ok?} id="bank-navigation">
+        <span :for={bank <- @shell_navigation.result.bank_accounts} data-bank={bank.id}>{bank.name}</span>
+        <span :for={account <- @shell_navigation.result.unlinked_gl_accounts} data-manual={account.id}>{account.name}</span>
+      </div>
+      """
+    end
+  end
+
   setup [:register_and_log_in_user]
 
   test "ledger and register mounts reject a missing actor, another tenant, and missing finance permission",
@@ -143,6 +164,63 @@ defmodule BackfillWeb.Live.ScopeContextTest do
     end
 
     assert has_element?(view, ~s(a[href="/banking/#{bank.id}"]))
+  end
+
+  test "sidebar distinguishes a denied feed read from an empty or inactive feed list", context do
+    %{tenant: tenant, conn: conn} = context
+
+    [linked, manual] =
+      for name <- ["Linked GL", "Manual GL"] do
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: Ash.UUID.generate(),
+            name: name,
+            type: "asset",
+            sub_type: "bank",
+            active: true
+          },
+          tenant: tenant.id
+        )
+      end
+
+    shell = fn scopes ->
+      actor = Backfill.Actor.for_api_client(tenant, scopes: scopes)
+      {:ok, view, _} = live_isolated(conn, ScopedShell, session: %{"actor" => actor})
+      render_async(view)
+      assert has_element?(view, "#bank-navigation")
+      view
+    end
+
+    empty_feeds = shell.(["banking:read", "finance:read"])
+    assert has_element?(empty_feeds, "[data-manual='#{linked.id}']")
+    assert has_element?(empty_feeds, "[data-manual='#{manual.id}']")
+
+    feed =
+      Banking.create_bank_account!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "test",
+          source_id: Ash.UUID.generate(),
+          name: "Linked bank",
+          institution_name: "Bank",
+          account_type: "checking",
+          currency: "USD",
+          status: :inactive,
+          gl_account_id: linked.id
+        },
+        tenant: tenant.id
+      )
+
+    denied = shell.(["finance:read"])
+    refute has_element?(denied, "[data-bank]")
+    refute has_element?(denied, "[data-manual]")
+
+    authorized = shell.(["banking:read", "finance:read"])
+    refute has_element?(authorized, "[data-bank='#{feed.id}']")
+    refute has_element?(authorized, "[data-manual='#{linked.id}']")
+    assert has_element?(authorized, "[data-manual='#{manual.id}']")
   end
 
   defp socket(context, transport_pid) do

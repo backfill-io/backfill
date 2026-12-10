@@ -57,7 +57,11 @@ defmodule BackfillWeb.CoreComponents do
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
-      phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
+      phx-click={
+        JS.push("lv:clear-flash", value: %{key: @kind})
+        |> hide("##{@id}")
+        |> JS.focus_first(to: "[role=dialog][aria-modal=true]:not([hidden])")
+      }
       role="alert"
       class="toast toast-top toast-end z-[120]"
       {@rest}

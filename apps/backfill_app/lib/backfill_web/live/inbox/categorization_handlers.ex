@@ -13,28 +13,18 @@ defmodule BackfillWeb.InboxLive.CategorizationHandlers do
 
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Ledger
+  alias Backfill.Finance.DirectoryList
   alias Backfill.Matching.RuleMatcher
-  alias Backfill.Resources.Finance.Account
   alias BackfillWeb.BankAccountsLive.Data, as: BankAccountData
 
-  require Ash.Query
   require Logger
 
   @doc "Reloads the account and party choices for a selected inbox transaction."
   def load_transaction_choices(socket) do
     opts = [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor]
 
-    # Transfer choices include inactive accounts and accounts identified only by their slot.
-    transfer_query =
-      Account
-      |> Ash.Query.filter(
-        slot in ["bank", "credit_card"] or (type == "asset" and sub_type == "bank") or
-          (type == "liability" and sub_type == "credit_card")
-      )
-      |> Ash.Query.sort(name: :asc)
-
     transfer_accounts =
-      case Ledger.list_canonical_accounts([query: transfer_query] ++ opts) do
+      case DirectoryList.transfer_accounts(socket.assigns.tenant.id, socket.assigns.actor) do
         {:ok, accounts} -> accounts
         {:error, _} -> []
       end

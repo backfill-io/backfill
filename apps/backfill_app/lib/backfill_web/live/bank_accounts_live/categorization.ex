@@ -427,9 +427,8 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   def handle_open_categorize(%{"id" => transaction_id}, socket) do
     current_account = socket.assigns.selected_account
 
-    with {:ok, transaction} <-
-           Data.get_account_transaction(socket, transaction_id) do
-      socket = Data.load_categorization_accounts(socket)
+    with {:ok, transaction} <- Data.get_account_transaction(socket, transaction_id) do
+      socket = Data.load_accounts_if_needed(socket)
 
       form = %{
         "transaction_type" =>

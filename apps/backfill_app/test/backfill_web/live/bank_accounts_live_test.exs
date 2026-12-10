@@ -1084,6 +1084,28 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ "Bank" or html =~ transaction.merchant_name
     end
 
+    test "opening transaction details reuses the register's party choices", %{
+      conn: conn,
+      bank_account: account,
+      transaction: transaction
+    } do
+      {:ok, view, _html} = live_account(conn, account)
+      handler = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.track_detail_reads/4,
+        {view.pid, self(), handler}
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      render_patch(view, ~p"/banking/#{account.id}/transactions/#{transaction.id}")
+      assert has_element?(view, "#detail-account-select-input")
+      refute_received {^handler, _query}
+    end
+
     test "a transaction detail link only opens within its own bank account", %{
       conn: conn,
       tenant: tenant,
@@ -1865,6 +1887,13 @@ defmodule BackfillWeb.BankAccountsLiveTest do
           html = render(view)
           assert html =~ "Bank" or html =~ "not found"
       end
+    end
+  end
+
+  def track_detail_reads(_event, _measurements, %{query: query}, {view, test, handler}) do
+    if (self() == view or view in Process.get(:"$callers", [])) and
+         Regex.match?(~r/^\s*SELECT\b.*?\bFROM "finance_(customers|vendors)"/is, query) do
+      send(test, {handler, query})
     end
   end
 end

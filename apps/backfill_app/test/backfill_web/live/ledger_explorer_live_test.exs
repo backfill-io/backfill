@@ -662,19 +662,19 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       assert Enum.all?(entry.lines, &is_nil(&1.account_code))
     end
 
-    test "hard-blocked closed periods show the closed period modal", %{
+    test "an already-open journal form reflects a newly hard-blocked period", %{
       conn: conn,
       tenant: tenant,
       revenue_account: revenue_account,
       inventory_account: inventory_account
     } do
+      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
+
       {:ok, _tenant} =
         Tenants.set_closing_date(tenant, %{
           books_closed_through: ~D[2026-05-31],
           closing_date_enforcement: :hard_block
         })
-
-      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
 
       view
       |> render_click("select_line_account:0", %{
@@ -714,6 +714,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
 
       assert html =~ "Closed Period"
       assert html =~ "Hard block is enabled"
+      refute has_element?(view, "form[phx-submit=unlock_period_entry]")
       assert html =~ ~s(id="entry-form")
       assert html =~ "CLOSED-HARD-BLOCK"
       assert html =~ "Closed period test"
@@ -987,6 +988,10 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
 
   # Helper functions
 
+  defp closed_period_dialog(view) do
+    view |> element("template#closed-period-portal[data-phx-portal=body]") |> render()
+  end
+
   defp count_occurrences(html, pattern) do
     html
     |> String.split(pattern)
@@ -1156,6 +1161,67 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       # Verify entry status changed
       {:ok, updated} = Ledger.read_one_journal_entry(entry.id, tenant: tenant.id)
       assert updated.status == :posted
+    end
+
+    test "a draft opened before a hard close offers no override and stays unposted", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      entry = create_journal_entry(tenant.id, %{status: "draft"})
+      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+
+      {:ok, _} =
+        Tenants.set_closing_date(tenant, %{
+          books_closed_through: entry.entry_date,
+          closing_date_enforcement: :hard_block
+        })
+
+      view |> element("button[phx-click=post_entry]") |> render_click()
+      dialog = closed_period_dialog(view)
+      assert dialog =~ ~s(role="dialog")
+      assert dialog =~ "Hard block is enabled"
+      assert dialog =~ ~s(phx-click="close_period_unlock_modal")
+      assert dialog =~ ~s(phx-key="Escape")
+      refute dialog =~ ~s(phx-submit="unlock_period_entry")
+      assert Ledger.read_one_journal_entry!(entry.id, tenant: tenant.id).status == :draft
+    end
+
+    test "password retries honor the current closing policy from another tab", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      entry = create_journal_entry(tenant.id, %{status: "draft"})
+
+      {:ok, tenant} =
+        Tenants.set_closing_date(tenant, %{
+          books_closed_through: entry.entry_date,
+          closing_date_enforcement: :hard_block
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, tenant} = Tenants.set_closing_date_password(tenant, "test-close")
+      {:ok, tenant} = Tenants.set_closing_date(tenant, %{closing_date_enforcement: :password})
+
+      view |> element("button[phx-click=post_entry]") |> render_click()
+      assert closed_period_dialog(view) =~ ~s(phx-submit="unlock_period_entry")
+
+      {:ok, tenant} = Tenants.set_closing_date(tenant, %{closing_date_enforcement: :hard_block})
+      render_submit(view, "unlock_period_entry", %{period_unlock: %{password: "test-close"}})
+      assert closed_period_dialog(view) =~ "Hard block is enabled"
+      refute closed_period_dialog(view) =~ ~s(phx-submit="unlock_period_entry")
+      assert Ledger.read_one_journal_entry!(entry.id, tenant: tenant.id).status == :draft
+
+      render_click(view, "close_period_unlock_modal")
+      refute has_element?(view, "#closed-period-portal")
+      {:ok, _} = Tenants.set_closing_date(tenant, %{closing_date_enforcement: :password})
+      view |> element("button[phx-click=post_entry]") |> render_click()
+      render_submit(view, "unlock_period_entry", %{period_unlock: %{password: "wrong"}})
+      assert has_element?(view, "#flash-error", "Invalid closing-date password")
+      assert Ledger.read_one_journal_entry!(entry.id, tenant: tenant.id).status == :draft
+
+      render_submit(view, "unlock_period_entry", %{period_unlock: %{password: "test-close"}})
+      refute has_element?(view, "#closed-period-portal")
+      assert Ledger.read_one_journal_entry!(entry.id, tenant: tenant.id).status == :posted
     end
 
     test "post button not shown for already posted entries", %{conn: conn, tenant: tenant} do

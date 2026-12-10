@@ -13,6 +13,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   alias BackfillWeb.Components.ListPage.DetailPane
   alias BackfillWeb.Components.ListPage.DetailPaneFooter
   alias BackfillWeb.Components.ListPage.SavedViews
+  alias BackfillWeb.Components.Modal
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.LedgerExplorerLive.EntryForm
@@ -26,67 +27,53 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
 
   def period_unlock_modal(assigns) do
     ~H"""
-    <%= if @modal do %>
-      <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-        <div class="w-full max-w-md rounded-lg bg-base-100 shadow-xl">
-          <div class="border-b border-neutral px-6 py-4">
-            <h3 class="text-lg font-semibold text-base-content">Closed Period</h3>
-            <p class="mt-1 text-sm text-base-content/60">{@modal.reason}</p>
-          </div>
+    <.portal :if={@modal} id="closed-period-portal" target="body">
+      <%!-- Keep the toolbar behind the dialog and flash notifications above it. --%>
+      <.focus_wrap id="closed-period-focus" class="relative z-[115]">
+        <Modal.modal
+          id="closed-period-dialog"
+          title="Closed Period"
+          subtitle={@modal.reason}
+          on_close="close_period_unlock_modal"
+          show_close_button={false}
+        >
           <%= if @modal.can_override do %>
-            <.form
-              for={%{}}
-              as={:period_unlock}
-              phx-submit="unlock_period_entry"
-              class="space-y-4 p-6"
-            >
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1">
-                  Closing-Date Password
-                </label>
-                <input
-                  type="password"
-                  name="period_unlock[password]"
-                  autocomplete="off"
-                  required
-                  class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
-                />
-              </div>
-              <div class="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  phx-click="close_period_unlock_modal"
-                  class="px-4 py-2 text-sm font-medium rounded-lg bg-base-300 hover:bg-base-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  class="px-4 py-2 text-sm font-medium rounded-lg bg-primary text-primary-content hover:bg-primary/90"
-                >
-                  Override
-                </button>
-              </div>
+            <.form id="period-unlock-form" for={%{}} as={:period_unlock} phx-submit="unlock_period_entry">
+              <label for="closing-date-password" class="block text-sm font-medium text-base-content/70 mb-1">
+                Closing-Date Password
+              </label>
+              <input
+                type="password"
+                id="closing-date-password"
+                name="period_unlock[password]"
+                autocomplete="off"
+                required
+                class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
+              />
             </.form>
           <% else %>
-            <div class="space-y-4 p-6">
-              <p class="text-sm text-base-content/60">
-                Hard block is enabled. Move the entry date after the closed-through date or reopen the period in Settings.
-              </p>
-              <div class="flex justify-end">
-                <button
-                  type="button"
-                  phx-click="close_period_unlock_modal"
-                  class="px-4 py-2 text-sm font-medium rounded-lg bg-base-300 hover:bg-base-200"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
+            <p class="text-sm text-base-content/70">
+              <%= case @modal.enforcement do %>
+                <% :hard_block -> %>
+                  Hard block is enabled. Move the entry date after the closed-through date or reopen the period in Settings.
+                <% :password -> %>
+                  An administrator can override this closing date with the closing-date password.
+                <% _ -> %>
+                  Review the period close settings and try again.
+              <% end %>
+            </p>
           <% end %>
-        </div>
-      </div>
-    <% end %>
+          <:footer>
+            <button type="button" phx-click="close_period_unlock_modal" class="btn btn-ghost btn-sm">
+              {if @modal.can_override, do: "Cancel", else: "Close"}
+            </button>
+            <button :if={@modal.can_override} type="submit" form="period-unlock-form" class="btn btn-primary btn-sm">
+              Override
+            </button>
+          </:footer>
+        </Modal.modal>
+      </.focus_wrap>
+    </.portal>
     """
   end
 

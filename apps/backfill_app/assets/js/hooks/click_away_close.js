@@ -12,7 +12,7 @@ const ClickAwayClose = {
       if (sourceId && this.el.contains(document.getElementById(sourceId))) return
       if (e.target.closest("#assistant-host, #assistant-launcher")) return
       if (e.target.closest("tr[phx-click]")) return
-      if (e.target.closest('[role="dialog"]')) return
+      if (e.target.closest('[role="dialog"], .toast[role="alert"]')) return
 
       const encoded = this.el.dataset.onClickAway
       if (encoded) {

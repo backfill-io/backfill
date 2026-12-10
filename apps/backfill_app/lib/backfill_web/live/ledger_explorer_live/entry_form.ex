@@ -704,7 +704,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
 
   defp assign_period_closed_or_flash(socket, params, error, fallback_message) do
     if PeriodLock.period_closed?(error) do
-      assign_period_closed_modal(
+      Data.assign_period_closed_modal(
         preserve_submitted_form_state(socket, params),
         %{
           action: :save_entry,
@@ -802,7 +802,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
           {:error, error} ->
             {:noreply,
              if PeriodLock.period_closed?(error) do
-               assign_period_closed_modal(
+               Data.assign_period_closed_modal(
                  socket,
                  %{action: :post_entry, entry_id: entry_id},
                  error
@@ -815,26 +815,6 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Journal entry not found.")}
     end
-  end
-
-  defp assign_period_closed_modal(socket, modal_attrs, error) do
-    reason = PeriodLock.period_closed_reason(error) || "The accounting period is closed."
-
-    modal =
-      modal_attrs
-      |> Map.put(:reason, reason)
-      |> Map.put(:can_override, admin_password_override_available?(socket))
-
-    socket
-    |> put_flash(:error, reason)
-    |> assign(:period_unlock_modal, modal)
-  end
-
-  defp admin_password_override_available?(socket) do
-    tenant = socket.assigns.tenant
-
-    Actor.admin?(socket.assigns[:actor]) &&
-      (tenant.closing_date_enforcement || :password) == :password
   end
 
   defp assign_form_command(socket, action, target_document_id) do

@@ -39,27 +39,27 @@ defmodule Backfill.Ledger.CurrencyResolution do
     raise UnresolvedCurrencyError, details
   end
 
+  defp unresolved_valuation(nil) do
+    dynamic(
+      [e, l],
+      is_nil(e.currency_conversion_status) or
+        e.currency_conversion_status not in [:complete, :not_required] or
+        is_nil(e.functional_currency) or is_nil(l.functional_currency) or
+        (not is_nil(l.debit_amount) and is_nil(l.functional_debit_amount)) or
+        (not is_nil(l.credit_amount) and is_nil(l.functional_credit_amount))
+    )
+  end
+
+  defp unresolved_valuation(currency) do
+    missing = unresolved_valuation(nil)
+
+    dynamic(
+      [e, l],
+      ^missing or e.functional_currency != ^currency or l.functional_currency != ^currency
+    )
+  end
+
   defp ensure_resolved_in_context!(tenant_id, start_date, end_date, account_id, currency) do
-    unresolved =
-      dynamic(
-        [e, l],
-        is_nil(e.currency_conversion_status) or
-          e.currency_conversion_status not in [:complete, :not_required] or
-          is_nil(e.functional_currency) or is_nil(l.functional_currency) or
-          (not is_nil(l.debit_amount) and is_nil(l.functional_debit_amount)) or
-          (not is_nil(l.credit_amount) and is_nil(l.functional_credit_amount))
-      )
-
-    unresolved =
-      if currency do
-        dynamic(
-          [e, l],
-          ^unresolved or e.functional_currency != ^currency or l.functional_currency != ^currency
-        )
-      else
-        unresolved
-      end
-
     query =
       from(e in JournalEntry,
         join: l in JournalEntryLine,
@@ -67,7 +67,7 @@ defmodule Backfill.Ledger.CurrencyResolution do
         where: e.tenant_id == ^tenant_id,
         where: e.status in ^@gl_statuses,
         where: e.entry_date <= ^end_date,
-        where: ^unresolved,
+        where: ^unresolved_valuation(currency),
         select: e.id
       )
 

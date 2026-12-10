@@ -13,6 +13,34 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       %{tenant: tenant}
     end
 
+    test "an explicit caller must be allowed to link in this tenant before creating its GL", %{
+      tenant: tenant
+    } do
+      other = TenantsFixtures.tenant_fixture()
+
+      canonical = %{
+        "source_system" => "stripe_financial_connections",
+        "source_id" => "fca_denied",
+        "name" => "Denied checking",
+        "account_type" => "checking",
+        "currency" => "USD"
+      }
+
+      for actor <- [
+            nil,
+            Backfill.Actor.for_api_client(tenant, scopes: ["banking:read"]),
+            Backfill.Actor.for_api_client(other, scopes: ["banking:write"])
+          ] do
+        assert {:error, :forbidden} =
+                 BankAccountService.create_with_gl_account(canonical, tenant.id, actor: actor)
+      end
+
+      refute Enum.any?(
+               Ledger.list_canonical_accounts!(tenant: tenant.id, authorize?: false),
+               &(&1.source_system == "bank_feed")
+             )
+    end
+
     test "creates bank account with auto-linked GL account for checking", %{tenant: tenant} do
       canonical = %{
         "source_system" => "stripe_financial_connections",

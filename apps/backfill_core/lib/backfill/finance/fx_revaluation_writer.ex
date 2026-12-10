@@ -593,6 +593,9 @@ defmodule Backfill.Finance.FxRevaluationWriter do
       :open ->
         :ok
 
+      {:error, _reason} = error ->
+        error
+
       {:locked, closed_through} ->
         {:error,
          %{

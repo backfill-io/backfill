@@ -182,8 +182,7 @@ defmodule Backfill.Resources.Finance.JournalEntry do
 
       change(Backfill.Ledger.Changes.DualWriteSingleCurrency)
 
-      validate({Backfill.Ledger.Validations.PeriodNotClosed, date_attr: :entry_date})
-      change(Backfill.Ledger.Changes.RecordPeriodLockOverride)
+      change(Backfill.Ledger.Changes.EnforcePostingPeriod)
       change(manage_relationship(:lines, type: :create))
     end
 
@@ -235,10 +234,9 @@ defmodule Backfill.Resources.Finance.JournalEntry do
 
       # Only allow updating draft entries
       validate(attribute_equals(:status, :draft))
-      validate({Backfill.Ledger.Validations.PeriodNotClosed, date_attr: :entry_date})
+      change(Backfill.Ledger.Changes.EnforcePostingPeriod)
 
       # Replace all existing lines with the new ones
-      change(Backfill.Ledger.Changes.RecordPeriodLockOverride)
       change(manage_relationship(:lines, type: :direct_control))
     end
 
@@ -247,11 +245,10 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       accept([])
       require_atomic?(false)
       validate(attribute_equals(:status, :draft))
-      validate({Backfill.Ledger.Validations.PeriodNotClosed, date_attr: :entry_date})
+      change(Backfill.Ledger.Changes.EnforcePostingPeriod)
       change(set_attribute(:status, :posted))
       change(set_attribute(:posted_at, &DateTime.utc_now/0))
       change(&dispatch_posted_event/2)
-      change(Backfill.Ledger.Changes.RecordPeriodLockOverride)
     end
 
     update :manual_post do
@@ -260,11 +257,10 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       require_atomic?(false)
       validate(attribute_equals(:lineage_kind, :manual_workflow))
       validate(attribute_equals(:status, :draft))
-      validate({Backfill.Ledger.Validations.PeriodNotClosed, date_attr: :entry_date})
+      change(Backfill.Ledger.Changes.EnforcePostingPeriod)
       change(set_attribute(:status, :posted))
       change(set_attribute(:posted_at, &DateTime.utc_now/0))
       change(&dispatch_posted_event/2)
-      change(Backfill.Ledger.Changes.RecordPeriodLockOverride)
     end
 
     update :delete_manual_draft do

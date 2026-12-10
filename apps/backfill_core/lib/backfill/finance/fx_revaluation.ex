@@ -58,8 +58,8 @@ defmodule Backfill.Finance.FxRevaluation do
     with %FxRevaluationOperator{tenant_id: ^tenant_id} <- operator,
          true <- is_binary(command_key) and String.trim(command_key) != "",
          :ok <- FxRevaluationOperator.revalidate(operator),
-         :ok <- ensure_period_open(tenant_id, period_end),
          {:ok, tenant} <- tenant(tenant_id),
+         :ok <- ensure_period_open(tenant, period_end),
          :ok <- ensure_enabled(tenant),
          {:ok, preview} <- preview(tenant_id, period_end),
          {:ok, plan} <-
@@ -144,10 +144,13 @@ defmodule Backfill.Finance.FxRevaluation do
     end
   end
 
-  defp ensure_period_open(tenant_id, period_end) do
-    case PeriodLock.status(tenant_id, period_end) do
+  defp ensure_period_open(tenant, period_end) do
+    case PeriodLock.status(tenant, period_end) do
       :open ->
         :ok
+
+      {:error, _reason} = error ->
+        error
 
       {:locked, closed_through} ->
         {:error,

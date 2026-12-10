@@ -7,10 +7,13 @@ defmodule Backfill.Ledger.PeriodLockTest do
   import Backfill.AccountsFixtures
   import Backfill.TenantsFixtures
 
+  alias Backfill.Actor
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.JournalEntryReversal
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Resources.Finance.JournalEntry
+  alias Backfill.Resources.Tenant
   alias Backfill.Tenants
 
   setup do
@@ -41,6 +44,13 @@ defmodule Backfill.Ledger.PeriodLockTest do
 
       assert PeriodLock.status(tenant, ~D[2026-01-31]) == {:locked, ~D[2026-01-31]}
       assert PeriodLock.status(tenant, ~D[2026-02-01]) == :open
+    end
+
+    test "an unknown tenant cannot supply an open period for a dated entry" do
+      missing = Ash.UUID.generate()
+      assert {:error, :not_found} = PeriodLock.status(missing, ~D[2026-01-31])
+      assert PeriodLock.locked?(missing, ~D[2026-01-31])
+      assert :open = PeriodLock.status(missing, nil)
     end
   end
 
@@ -76,6 +86,120 @@ defmodule Backfill.Ledger.PeriodLockTest do
   end
 
   describe "journal entry enforcement" do
+    test "a ledger-only writer can post in an open period but cannot override a hard close",
+         ctx do
+      writer = Actor.for_api_client(ctx.tenant, scopes: ["ledger:write"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Platform.get_tenant(ctx.tenant.id, tenant: ctx.tenant.id, actor: writer)
+
+      attrs = journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-01-31])
+      draft = Ledger.create_journal_entry!(attrs, tenant: ctx.tenant.id)
+
+      assert {:ok, %{status: :posted}} =
+               Ledger.post_journal_entry(draft, tenant: ctx.tenant.id, actor: writer)
+
+      second_draft = Ledger.create_journal_entry!(attrs, tenant: ctx.tenant.id)
+
+      {:ok, _} =
+        Tenants.set_closing_date(ctx.tenant, %{
+          books_closed_through: ~D[2026-01-31],
+          closing_date_enforcement: :hard_block
+        })
+
+      for actor <- [writer, ctx.actor] do
+        assert {:error, error} =
+                 Ledger.post_journal_entry(second_draft,
+                   tenant: ctx.tenant.id,
+                   actor: actor,
+                   context: %{period_unlock: :admin_unconditional}
+                 )
+
+        assert PeriodLock.period_closed?(error)
+      end
+
+      assert %{status: :draft} =
+               Ash.get!(JournalEntry, second_draft.id, tenant: ctx.tenant.id, actor: ctx.actor)
+    end
+
+    test "a caller cannot post in another tenant or use an admin password as a member", ctx do
+      attrs = journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-01-31])
+      foreign_writer = Actor.for_api_client(tenant_fixture(), scopes: ["ledger:write"])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Ledger.create_journal_entry(attrs, tenant: ctx.tenant.id, actor: foreign_writer)
+
+      {:ok, tenant} =
+        Tenants.set_closing_date(ctx.tenant, %{
+          books_closed_through: ~D[2026-01-31],
+          closing_date_enforcement: :password
+        })
+
+      {:ok, _tenant} = Tenants.set_closing_date_password(tenant, "close-me", actor: ctx.actor)
+      writer = Actor.for_api_client(ctx.tenant, scopes: ["ledger:write"])
+
+      assert {:error, error} =
+               Ledger.create_journal_entry(attrs,
+                 tenant: ctx.tenant.id,
+                 actor: writer,
+                 context: PeriodLock.context_for_password("close-me")
+               )
+
+      assert PeriodLock.period_closed?(error)
+      assert [] == Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.actor)
+    end
+
+    test "a missing period-settings row fails the journal action before persistence", ctx do
+      missing = Ash.UUID.generate()
+
+      attrs =
+        journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-01-01])
+        |> Map.merge(%{tenant_id: missing, currency_schema_version: 1})
+
+      assert {:error, error} = Ledger.create_journal_entry(attrs, tenant: missing)
+      assert Enum.any?(error.errors, &match?(%Ash.Error.Query.NotFound{resource: Tenant}, &1))
+      assert [] == Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.actor)
+    end
+
+    test "a close after preparing the action is enforced when it writes", ctx do
+      changeset =
+        Ash.Changeset.for_create(
+          JournalEntry,
+          :create,
+          journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-01-31]),
+          tenant: ctx.tenant.id,
+          actor: ctx.actor
+        )
+
+      {:ok, _} =
+        Tenants.set_closing_date(ctx.tenant, %{
+          books_closed_through: ~D[2026-01-31],
+          closing_date_enforcement: :hard_block
+        })
+
+      assert {:error, error} = Ash.create(changeset)
+      assert PeriodLock.period_closed?(error)
+      assert [] == Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.actor)
+    end
+
+    test "a stale open-period draft cannot post an entry that has since been backdated", ctx do
+      opts = [tenant: ctx.tenant.id, actor: ctx.actor]
+      attrs = journal_entry_attrs(ctx.tenant, ctx.cash, ctx.revenue, ~D[2026-02-01])
+      draft = Ledger.create_journal_entry!(attrs, opts)
+      Ledger.update_draft_journal_entry!(draft, %{entry_date: ~D[2026-01-15]}, opts)
+
+      {:ok, _tenant} =
+        Tenants.set_closing_date(ctx.tenant, %{
+          books_closed_through: ~D[2026-01-31],
+          closing_date_enforcement: :hard_block
+        })
+
+      assert {:error, _} = Ledger.post_journal_entry(draft, opts)
+
+      assert %{entry_date: ~D[2026-01-15], status: :draft} =
+               Ledger.read_one_journal_entry!(draft.id, opts)
+    end
+
     test "blocks locked-date creates without an override", %{
       tenant: tenant,
       cash: cash,

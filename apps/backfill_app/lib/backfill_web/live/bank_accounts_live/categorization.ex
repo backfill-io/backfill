@@ -21,7 +21,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   alias Backfill.Matching.InvoiceMatcher
   alias BackfillWeb.BankAccountsLive.Data
 
-  import BackfillWeb.Helpers.BankAccounts, only: [detect_default_type: 2]
+  import BackfillWeb.Helpers.BankAccounts, only: [categorization_type: 2]
 
   # ============================================================================
   # handle_event delegates
@@ -265,9 +265,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
            Data.get_account_transaction(socket, transaction_id) do
       bank_account = socket.assigns[:selected_account]
 
-      txn_type =
-        params["transaction_type"] || transaction.transaction_type ||
-          detect_default_type(transaction, bank_account)
+      txn_type = params["transaction_type"] || categorization_type(transaction, bank_account)
 
       account_update =
         case txn_type do
@@ -431,8 +429,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
       socket = Data.load_accounts_if_needed(socket)
 
       form = %{
-        "transaction_type" =>
-          transaction.transaction_type || detect_default_type(transaction, current_account),
+        "transaction_type" => categorization_type(transaction, current_account),
         "category" => transaction.category || "",
         "expense_account_id" => transaction.expense_account_id,
         "revenue_account_id" => transaction.revenue_account_id,

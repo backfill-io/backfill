@@ -199,6 +199,19 @@ defmodule BackfillWeb.Helpers.BankAccountsTest do
   # detect_default_type/2
   # ===========================================================================
 
+  test "categorization infers only uncategorized feed types and preserves explicit classifications" do
+    for type <- [nil, "", "other"] do
+      transaction = %{transaction_type: type, amount: Decimal.new("-42")}
+
+      assert BankAccounts.categorization_type(transaction, %{account_type: "credit_card"}) ==
+               "credit_card_charge"
+    end
+
+    for type <- ["bill_payment", "transfer_out", "unknown"] do
+      assert BankAccounts.categorization_type(%{transaction_type: type}, nil) == type
+    end
+  end
+
   describe "detect_default_type/2" do
     # Bank account (checking) scenarios
     test "expense for negative amount on bank account" do

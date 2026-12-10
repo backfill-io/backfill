@@ -161,6 +161,62 @@ defmodule BackfillWeb.Api.BankFeedsControllerTest do
       assert Enum.sort(Enum.map(accounts, & &1.source_id)) == ["fca_first", "fca_second"]
     end
 
+    test "only an explicit re-link restores the unlinked register and its history", %{
+      conn: conn,
+      client: client
+    } do
+      tenant = client.tenant
+      original = fc_account("fca_original", "cus_owned")
+      replacement = fc_account("fca_replacement", "cus_owned")
+      stub_stripe([original, replacement], [fc_customer("cus_owned", tenant.id)])
+      opts = [tenant: tenant.id]
+
+      assert %{"accounts" => [%{"id" => id}]} =
+               conn |> link_accounts(client, [original["id"]]) |> json_response(200)
+
+      assert_receive {:stripe_write, "/v1/financial_connections/accounts/fca_original/subscribe"}
+      bank = Banking.get_bank_account!(id, opts)
+      gl_id = bank.gl_account_id
+      assert is_binary(gl_id)
+
+      txn =
+        Banking.create_bank_transaction!(
+          %{
+            tenant_id: tenant.id,
+            bank_account_id: id,
+            source_system: "test",
+            source_id: "historical",
+            amount: -25,
+            currency: "USD",
+            posted_at: ~U[2026-01-01 00:00:00Z]
+          },
+          opts
+        )
+
+      Banking.unlink_bank_account!(bank, opts)
+
+      event = %{
+        "type" => "financial_connections.account.created",
+        "data" => %{"object" => original}
+      }
+
+      assert {:ok, %{reason: :awaiting_relink}} = EventHandler.handle_event(event, tenant: tenant)
+      refute_received {:stripe_write, _}
+      assert all_enqueued(worker: Backfill.Workers.FcSyncWorker) == []
+      assert [%{id: ^id, status: :inactive}] = Banking.list_bank_accounts!(opts)
+
+      assert %{"accounts" => [%{"id" => ^id}]} =
+               conn |> link_accounts(client, [replacement["id"]]) |> json_response(200)
+
+      assert [%{id: ^id, gl_account_id: ^gl_id, status: :active, source_id: "fca_replacement"}] =
+               Banking.list_bank_accounts!(opts)
+
+      assert Banking.get_bank_transaction!(txn.id, opts).bank_account_id == id
+
+      assert_receive {:stripe_write,
+                      "/v1/financial_connections/accounts/fca_replacement/subscribe"}
+    end
+
     test "ambiguous adoption rolls back the batch without subscribing or scheduling a retry", %{
       conn: conn,
       client: client

@@ -327,7 +327,9 @@ defmodule Backfill.Resources.Finance.BankAccount do
       filter(
         expr(
           (source_system == "stripe_financial_connections" and source_id == ^arg(:provider_id)) or
-            (source_system != "stripe_financial_connections" and not is_nil(^arg(:institution)) and
+            ((source_system != "stripe_financial_connections" or
+                (status == :inactive and source_id == "unlinked-" <> type(id, :string))) and
+               not is_nil(^arg(:institution)) and
                not is_nil(^arg(:mask)) and institution_name == ^arg(:institution) and
                mask == ^arg(:mask) and account_type == ^arg(:type))
         )
@@ -335,10 +337,14 @@ defmodule Backfill.Resources.Finance.BankAccount do
 
       prepare(fn query, _context ->
         require Ash.Sort
+        provider_id = Ash.Query.get_argument(query, :provider_id)
 
         query
         |> Ash.Query.sort([
-          {Ash.Sort.expr_sort(source_system == "stripe_financial_connections", :boolean), :desc},
+          {Ash.Sort.expr_sort(
+             source_system == "stripe_financial_connections" and source_id == ^provider_id,
+             :boolean
+           ), :desc},
           {:id, :asc}
         ])
         |> Ash.Query.limit(2)

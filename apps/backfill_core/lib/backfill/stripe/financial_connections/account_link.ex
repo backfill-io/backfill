@@ -35,11 +35,30 @@ defmodule Backfill.Stripe.FinancialConnections.AccountLink do
     scope = [tenant: tenant_id, authorize?: false]
 
     transaction(tenant_id, fn ->
-      with {:ok, candidate} <- find_candidate(account, scope),
-           {:ok, bank} <- claim(candidate, account, %{}, scope) do
-        ingest(account, bank, scope)
+      with {:ok, candidate} <- find_candidate(account, scope) do
+        sync_candidate(candidate, account, scope)
       end
     end)
+  end
+
+  # Unlink clears the provider ID. A matching fingerprint alone cannot distinguish
+  # a delayed account.created event from a user's new connection.
+  defp sync_candidate(
+         %{
+           source_system: "stripe_financial_connections",
+           source_id: "unlinked-" <> id,
+           id: id,
+           status: :inactive
+         },
+         _account,
+         _scope
+       ),
+       do: {:ok, :awaiting_relink}
+
+  defp sync_candidate(candidate, account, scope) do
+    with {:ok, bank} <- claim(candidate, account, %{}, scope) do
+      ingest(account, bank, scope)
+    end
   end
 
   defp transaction(tenant_id, fun) do

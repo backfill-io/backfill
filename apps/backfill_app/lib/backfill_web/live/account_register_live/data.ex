@@ -475,7 +475,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       )
 
     with {:ok, date} <- parse_date_result(params["as_of_date"]),
-         {:ok, %{} = _entry} <-
+         {:ok, result} <-
            BalanceAdjustment.set_balance(
              socket.assigns.tenant,
              socket.assigns.account,
@@ -483,15 +483,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
              date,
              opts
            ) do
-      {:noreply,
-       socket
-       |> assign(:show_set_balance_modal, false)
-       |> put_flash(:success, "Balance adjusted successfully")
-       |> load_transactions()}
-    else
-      {:ok, :unchanged} ->
-        {:noreply, put_flash(socket, :info, "No adjustment needed - balance already matches")}
+      socket =
+        case result do
+          :unchanged -> put_flash(socket, :info, "No adjustment needed - balance already matches")
+          _entry -> put_flash(socket, :success, "Balance adjusted successfully")
+        end
 
+      {:noreply, socket |> assign(:show_set_balance_modal, false) |> load_transactions()}
+    else
       {:error, :invalid} ->
         {:noreply, put_flash(socket, :error, "Invalid balance or date")}
 

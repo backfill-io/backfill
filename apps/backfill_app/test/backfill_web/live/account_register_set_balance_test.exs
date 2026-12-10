@@ -45,6 +45,36 @@ defmodule BackfillWeb.AccountRegisterSetBalanceTest do
     end
   end
 
+  test "a second tab submitting the same preview closes the modal and refreshes its register",
+       ctx do
+    Backfill.Repo.put_tenant(ctx.tenant.id)
+    account = gl_account!(ctx.tenant)
+    url = ~p"/ledger/accounts/#{account.id}?start_date=2026-01-01&end_date=2026-01-31"
+    {:ok, first, _} = live(ctx.conn, url)
+    {:ok, second, _} = live(ctx.conn, url)
+    params = %{"as_of_date" => "2026-01-31", "balance" => "100"}
+    selector = "form[phx-submit=save_set_balance]"
+
+    for tab <- [first, second] do
+      tab |> element("button[phx-click=open_set_balance_modal]") |> render_click()
+      tab |> element("input[name=balance]") |> render_change(params)
+      assert has_element?(tab, selector <> " .font-mono", "+$100.00")
+    end
+
+    first |> form(selector, params) |> render_submit()
+    assert has_element?(first, "#flash-success", "Balance adjusted successfully")
+    opts = [tenant: ctx.tenant.id, actor: ctx.conn.assigns.actor]
+    assert [posted] = Ledger.list_journal_entries!(opts)
+    row = ~s(tr[phx-value-entry-id="#{posted.id}"])
+    refute has_element?(second, row)
+
+    second |> form(selector, params) |> render_submit()
+    assert has_element?(second, "#flash-info", "No adjustment needed - balance already matches")
+    refute has_element?(second, selector)
+    assert has_element?(second, row, "$100.00")
+    assert [^posted] = Ledger.list_journal_entries!(opts)
+  end
+
   test "invalid targets keep the form open without previewing or posting a rounded adjustment",
        ctx do
     Backfill.Repo.put_tenant(ctx.tenant.id)

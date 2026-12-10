@@ -13,7 +13,10 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
 
   import Ecto.Query
 
+  alias Ash.Query, as: AshQuery
   alias Backfill.Actor
+  alias Backfill.Domains.Banking
+  require AshQuery
 
   alias Backfill.Provenance.{
     BankTransactionLegacyBaseline,
@@ -492,6 +495,9 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
   defp reconciliation_read(transaction, action, tenant_id, opts)
        when action in [:reconcile, :unreconcile] do
     case Keyword.get(opts, :reconciliation) do
+      nil when action == :unreconcile ->
+        open_selection_owner(transaction, tenant_id, opts[:actor])
+
       nil ->
         {:ok, nil, nil}
 
@@ -515,6 +521,30 @@ defmodule Backfill.Finance.BankTransactionSuccessorService do
 
       _invalid ->
         {:error, :bank_transaction_successor_reconciliation_invalid}
+    end
+  end
+
+  defp open_selection_owner(transaction, tenant_id, actor) do
+    # An API undo has no statement argument. Remove the selection from its open
+    # draft in the same transaction that returns this bank row to posted.
+    query =
+      BankReconciliation
+      |> AshQuery.filter(
+        status == "in_progress" and ^transaction.id in reconciled_transaction_ids
+      )
+      |> AshQuery.limit(2)
+      |> AshQuery.lock(:for_update)
+
+    case Banking.list_bank_reconciliations_for_account(transaction.bank_account_id,
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true,
+           query: query
+         ) do
+      {:ok, []} -> {:ok, nil, nil}
+      {:ok, [statement]} -> {:ok, statement, reconciliation_head(statement)}
+      {:ok, _ambiguous} -> {:error, :bank_transaction_successor_reconciliation_invalid}
+      {:error, error} -> {:error, error}
     end
   end
 

@@ -28,7 +28,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   def period_unlock_modal(assigns) do
     ~H"""
     <.portal :if={@modal} id="closed-period-portal" target="body">
-      <.focus_wrap id="closed-period-focus" class="relative z-[120]">
+      <%!-- Keep the toolbar behind the dialog and flash notifications above it. --%>
+      <.focus_wrap id="closed-period-focus" class="relative z-[115]">
         <Modal.modal
           id="closed-period-dialog"
           title="Closed Period"

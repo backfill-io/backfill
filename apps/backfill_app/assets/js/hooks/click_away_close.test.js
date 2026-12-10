@@ -16,6 +16,7 @@ describe("detail pane click-away with chat", () => {
         <button id="assistant-attachment">Attach</button>
       </aside></div>
       <div role="dialog"><input id="modal-field" /></div>
+      <div class="toast" role="alert"><button type="button" id="dismiss-flash">Close</button></div>
       <table><tbody><tr phx-click="select"><td id="other-record">Record</td></tr></tbody></table>
       <div id="outside"></div>`
     hook = {el: document.querySelector("#detail"), liveSocket: {execJS: vi.fn()}}
@@ -36,7 +37,7 @@ describe("detail pane click-away with chat", () => {
     }
   )
 
-  it.each(["record-field", "modal-field", "other-record"])("preserves the existing exception for %s", id => {
+  it.each(["record-field", "modal-field", "other-record", "dismiss-flash"])("keeps the pane open on %s", id => {
     document.getElementById(id).dispatchEvent(new MouseEvent("pointerdown", {bubbles: true}))
     expect(hook.liveSocket.execJS).not.toHaveBeenCalled()
   })

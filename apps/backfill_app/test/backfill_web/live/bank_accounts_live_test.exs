@@ -1103,6 +1103,40 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert Banking.get_bank_transaction!(transaction.id, tenant: tenant.id).status == :pending
     end
 
+    test "reloading matches after switching accounts clears the old candidates and allocations",
+         context do
+      {:ok, bank_account: other_account} = create_bank_account(context)
+
+      for {type, matches, selected, allocations} <- [
+            {"invoice_payment", :matching_invoices, :selected_invoices, :invoice_allocations},
+            {"bill_payment", :matching_bills, :selected_bills, :bill_allocations}
+          ] do
+        socket =
+          %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}}
+          |> Phoenix.Component.assign(%{
+            matches => [:previous_match],
+            selected => MapSet.new(["previous"]),
+            allocations => %{"previous" => Decimal.new(100)},
+            tenant: context.tenant,
+            actor: context.conn.assigns.actor,
+            selected_account: other_account,
+            categorizing_transaction: context.transaction,
+            categorize_form: %{}
+          })
+
+        assert {:noreply, updated} =
+                 BackfillWeb.BankAccountsLive.handle_event(
+                   "update_categorize_form",
+                   %{"transaction_type" => type},
+                   socket
+                 )
+
+        assert updated.assigns[matches] == []
+        assert updated.assigns[selected] == MapSet.new()
+        assert updated.assigns[allocations] == %{}
+      end
+    end
+
     test "party creation can restore its transaction after click-away only in the same account",
          context do
       %{conn: conn, bank_account: account, transaction: transaction, tenant: tenant} = context

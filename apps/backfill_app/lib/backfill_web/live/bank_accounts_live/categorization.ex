@@ -121,26 +121,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
 
   def handle_load_invoice_matches(socket) do
-    transaction = categorizing_transaction(socket)
-    tenant = socket.assigns.tenant
-
-    if is_nil(transaction) do
-      socket
-    else
-      case InvoiceMatcher.suggest_matches(transaction, tenant, date_window_days: 90, limit: 20) do
-        {:ok, matches} ->
-          socket
-          |> assign(:matching_invoices, matches)
-          |> assign(:selected_invoices, MapSet.new())
-          |> assign(:invoice_allocations, %{})
-
-        {:error, _reason} ->
-          socket
-          |> assign(:matching_invoices, [])
-          |> assign(:selected_invoices, MapSet.new())
-          |> assign(:invoice_allocations, %{})
-      end
-    end
+    socket
+    |> assign(:matching_invoices, transaction_matches(socket, InvoiceMatcher))
+    |> assign(:selected_invoices, MapSet.new())
+    |> assign(:invoice_allocations, %{})
   end
 
   def handle_toggle_invoice(%{"source-id" => invoice_id}, socket) do
@@ -182,26 +166,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
 
   def handle_load_bill_matches(socket) do
-    transaction = categorizing_transaction(socket)
-    tenant = socket.assigns.tenant
-
-    if is_nil(transaction) do
-      socket
-    else
-      case BillMatcher.suggest_matches(transaction, tenant, date_window_days: 90, limit: 20) do
-        {:ok, matches} ->
-          socket
-          |> assign(:matching_bills, matches)
-          |> assign(:selected_bills, MapSet.new())
-          |> assign(:bill_allocations, %{})
-
-        {:error, _reason} ->
-          socket
-          |> assign(:matching_bills, [])
-          |> assign(:selected_bills, MapSet.new())
-          |> assign(:bill_allocations, %{})
-      end
-    end
+    socket
+    |> assign(:matching_bills, transaction_matches(socket, BillMatcher))
+    |> assign(:selected_bills, MapSet.new())
+    |> assign(:bill_allocations, %{})
   end
 
   def handle_toggle_bill_match(%{"match-key" => match_key}, socket) do
@@ -684,6 +652,19 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
   # Private helpers
   # ============================================================================
+
+  defp transaction_matches(socket, matcher) do
+    with %{} = transaction <- categorizing_transaction(socket),
+         {:ok, matches} <-
+           matcher.suggest_matches(transaction, socket.assigns.tenant,
+             date_window_days: 90,
+             limit: 20
+           ) do
+      matches
+    else
+      _ -> []
+    end
+  end
 
   defp categorizing_transaction(socket) do
     with %{id: id} <-

@@ -50,7 +50,7 @@ defmodule Mix.Tasks.Backfill.Check do
       if System.get_env("BACKFILL_CREDO_BASELINE") do
         ["run", "--no-compile", "--no-start", "scripts/credo_diff.exs", base]
       else
-        ["credo", "diff", "--from-git-ref", base, "--strict"]
+        ["credo", "diff", "--from-git-ref", base, "--strict", "--config-file", ".credo.exs"]
       end
 
     [

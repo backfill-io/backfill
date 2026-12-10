@@ -15,14 +15,20 @@ defmodule Backfill.CI.CredoDiff do
       :erlang.system_info(:system_version),
       File.read!("mix.lock"),
       File.read!(".credo.exs"),
-      File.read!(__ENV__.file)
+      File.read!(__ENV__.file),
+      Enum.map(
+        Path.wildcard("scripts/credo/*.ex") ++
+          Path.wildcard("apps/backfill_core/lib/backfill/harness/ash_*.ex"),
+        &File.read!/1
+      )
     ]
 
     fingerprint = :crypto.hash(:sha256, inputs)
     {:ok, _} = Application.ensure_all_started(:credo)
 
+    # Apply the same checks to both trees when a branch introduces a rule.
     exec =
-      ["diff", "--from-git-ref", base, "--strict"]
+      ["diff", "--from-git-ref", base, "--strict", "--config-file", ".credo.exs"]
       |> Execution.build()
       |> Execution.prepend_task(
         nil,

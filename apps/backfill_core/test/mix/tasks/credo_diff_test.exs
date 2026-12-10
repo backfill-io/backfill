@@ -40,6 +40,12 @@ defmodule Backfill.CredoDiffTest do
     assert warm =~ "IO.inspect"
     assert status != 0
 
+    File.mkdir_p!(Path.join(dir, "scripts/credo"))
+    File.write!(Path.join(dir, "scripts/credo/check.ex"), "# changed rule source")
+    {new_rules, status} = credo(dir, cache)
+    assert new_rules =~ "Saved strict Credo baseline"
+    assert status != 0
+
     git!(dir, ~w(commit -qam advance))
     assert {changed, 0} = credo(dir, cache)
     assert changed =~ "Saved strict Credo baseline"

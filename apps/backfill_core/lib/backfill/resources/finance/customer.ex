@@ -15,6 +15,7 @@ defmodule Backfill.Resources.Finance.Customer do
 
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
+  alias Backfill.Canonical.Attributes
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
 
@@ -28,6 +29,11 @@ defmodule Backfill.Resources.Finance.Customer do
     "reverse_charge" => :reverse_charge,
     "reverse charge" => :reverse_charge
   }
+
+  @canonical_fields ~w(
+    name email phone currency company_name description credit_limit sales_rep_id
+    price_level_id tax_exempt
+  )a
 
   postgres do
     table("finance_customers")
@@ -150,35 +156,24 @@ defmodule Backfill.Resources.Finance.Customer do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "api",
-          source_id: Map.get(canonical, "source_id"),
-          name: Map.get(canonical, "name"),
-          email: Map.get(canonical, "email"),
-          phone: Map.get(canonical, "phone"),
-          currency: Map.get(canonical, "currency"),
-          company_name: Map.get(canonical, "company_name"),
-          description: Map.get(canonical, "description"),
-          credit_limit: Map.get(canonical, "credit_limit"),
-          sales_rep_id: Map.get(canonical, "sales_rep_id"),
-          price_level_id: Map.get(canonical, "price_level_id"),
-          category_ids: Map.get(canonical, "category_ids") || [],
-          tax_exempt: Map.get(canonical, "tax_exempt"),
-          tax_exempt_status: tax_exempt_status(canonical),
-          tax_exempt_reason: tax_exempt_reason(canonical),
-          tax_exemption_certificate:
-            Map.get(canonical, "tax_exemption_certificate") ||
-              Map.get(canonical, "taxExemptionCertificate") || %{},
-          source_metadata: Map.get(canonical, "source_metadata") || %{},
-          tax_ids: Map.get(canonical, "tax_ids") || [],
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "api",
+            source_id: Map.get(canonical, "source_id"),
+            category_ids: Map.get(canonical, "category_ids") || [],
+            tax_exempt_status: tax_exempt_status(canonical),
+            tax_exempt_reason: tax_exempt_reason(canonical),
+            tax_exemption_certificate:
+              Map.get(canonical, "tax_exemption_certificate") ||
+                Map.get(canonical, "taxExemptionCertificate") || %{},
+            source_metadata: Map.get(canonical, "source_metadata") || %{},
+            tax_ids: Map.get(canonical, "tax_ids") || [],
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
 
       change(fn changeset, _ctx ->

@@ -15,8 +15,14 @@ defmodule Backfill.Resources.Finance.Vendor do
 
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
+  alias Backfill.Canonical.Attributes
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
+
+  @canonical_fields ~w(
+    name company_name email phone currency default_expense_account_id
+    accounts_payable_account_id
+  )a
 
   postgres do
     table("finance_vendors")
@@ -143,28 +149,20 @@ defmodule Backfill.Resources.Finance.Vendor do
       change(fn changeset, _ctx ->
         case Changeset.get_argument(changeset, :canonical) do
           canonical when is_map(canonical) ->
-            attrs = %{
-              tenant_id: Changeset.get_attribute(changeset, :tenant_id),
-              connection_id: Map.get(canonical, "connection_id"),
-              source_system: Map.get(canonical, "source_system") || "api",
-              source_id: Map.get(canonical, "source_id") || Map.get(canonical, "vendor_id"),
-              name: Map.get(canonical, "name"),
-              company_name: Map.get(canonical, "company_name"),
-              email: Map.get(canonical, "email"),
-              phone: Map.get(canonical, "phone"),
-              currency: Map.get(canonical, "currency"),
-              default_expense_account_id: Map.get(canonical, "default_expense_account_id"),
-              accounts_payable_account_id: Map.get(canonical, "accounts_payable_account_id"),
-              category_ids: Map.get(canonical, "category_ids") || [],
-              tax_ids: Map.get(canonical, "tax_ids") || [],
-              tax_id_number: normalize_tax_id_number(Map.get(canonical, "tax_id_number")),
-              tax_id_type: normalize_tax_id_type(Map.get(canonical, "tax_id_type")),
-              metadata: Map.get(canonical, "metadata") || %{}
-            }
+            attrs =
+              Attributes.from_canonical(canonical, @canonical_fields, %{
+                tenant_id: Changeset.get_attribute(changeset, :tenant_id),
+                connection_id: Map.get(canonical, "connection_id"),
+                source_system: Map.get(canonical, "source_system") || "api",
+                source_id: Map.get(canonical, "source_id") || Map.get(canonical, "vendor_id"),
+                category_ids: Map.get(canonical, "category_ids") || [],
+                tax_ids: Map.get(canonical, "tax_ids") || [],
+                tax_id_number: normalize_tax_id_number(Map.get(canonical, "tax_id_number")),
+                tax_id_type: normalize_tax_id_type(Map.get(canonical, "tax_id_type")),
+                metadata: Map.get(canonical, "metadata") || %{}
+              })
 
-            Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-              Changeset.force_change_attribute(acc, field, value)
-            end)
+            Changeset.force_change_attributes(changeset, attrs)
 
           _ ->
             changeset

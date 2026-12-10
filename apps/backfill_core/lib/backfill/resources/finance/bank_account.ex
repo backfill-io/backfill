@@ -33,8 +33,14 @@ defmodule Backfill.Resources.Finance.BankAccount do
   use Backfill.ResourcePolicy, read: "banking:read", write: "banking:write"
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
 
   @valid_account_types ~w(checking savings credit_card money_market other)
+
+  @canonical_fields ~w(
+    institution_name institution_id name mask account_type currency current_balance
+    available_balance balance_as_of
+  )a
 
   postgres do
     table("finance_bank_accounts")
@@ -190,22 +196,13 @@ defmodule Backfill.Resources.Finance.BankAccount do
         canonical = Changeset.get_argument(changeset, :canonical)
 
         attrs =
-          %{
+          Attributes.from_canonical(canonical, @canonical_fields, %{
             tenant_id: tenant_id,
             source_system: Map.get(canonical, "source_system") || "api",
             source_id: Map.get(canonical, "source_id"),
-            institution_name: Map.get(canonical, "institution_name"),
-            institution_id: Map.get(canonical, "institution_id"),
-            name: Map.get(canonical, "name"),
-            mask: Map.get(canonical, "mask"),
-            account_type: Map.get(canonical, "account_type"),
-            currency: Map.get(canonical, "currency"),
-            current_balance: Map.get(canonical, "current_balance"),
-            available_balance: Map.get(canonical, "available_balance"),
-            balance_as_of: Map.get(canonical, "balance_as_of"),
             status: map_canonical_status(Map.get(canonical, "status")),
             metadata: Map.get(canonical, "metadata") || %{}
-          }
+          })
           |> then(fn attrs ->
             Enum.reduce(
               [
@@ -224,9 +221,7 @@ defmodule Backfill.Resources.Finance.BankAccount do
             )
           end)
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
 
       change({Backfill.Money.Changes.NormalizeCurrencyFields, fields: [:currency]})

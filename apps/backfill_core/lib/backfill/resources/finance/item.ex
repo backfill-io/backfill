@@ -44,9 +44,15 @@ defmodule Backfill.Resources.Finance.Item do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
   alias Backfill.Contracts.ItemTypeNormalizer
   import Ash.Expr
   require Ash.Query
+
+  @canonical_fields ~w(
+    name description sku type unit_label revenue_account_id expense_account_id
+    cogs_account_id preferred_vendor_id class_id subsidiary_id
+  )a
 
   postgres do
     table("finance_items")
@@ -329,37 +335,29 @@ defmodule Backfill.Resources.Finance.Item do
           |> ItemTypeNormalizer.resource_atom()
           |> Kernel.||(:service)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "api",
-          source_id: Map.get(canonical, "source_id") || Map.get(canonical, "product_id"),
-          name: Map.get(canonical, "name"),
-          description: Map.get(canonical, "description"),
-          sku: Map.get(canonical, "sku"),
-          active: Map.get(canonical, "active", true),
-          item_type: item_type,
-          type: Map.get(canonical, "type"),
-          is_sold: Map.get(canonical, "is_sold", true),
-          is_purchased: Map.get(canonical, "is_purchased", false),
-          track_inventory:
-            Map.get(canonical, "track_inventory", Map.get(canonical, "track_quantity", false)),
-          unit_price:
-            parse_decimal(Map.get(canonical, "unit_price") || Map.get(canonical, "default_price")),
-          purchase_cost:
-            parse_decimal(Map.get(canonical, "purchase_cost") || Map.get(canonical, "cost")),
-          unit_label: Map.get(canonical, "unit_label"),
-          revenue_account_id: Map.get(canonical, "revenue_account_id"),
-          expense_account_id: Map.get(canonical, "expense_account_id"),
-          asset_account_id:
-            Map.get(canonical, "asset_account_id") || Map.get(canonical, "inventory_account_id"),
-          cogs_account_id: Map.get(canonical, "cogs_account_id"),
-          preferred_vendor_id: Map.get(canonical, "preferred_vendor_id"),
-          class_id: Map.get(canonical, "class_id"),
-          subsidiary_id: Map.get(canonical, "subsidiary_id"),
-          locations: Map.get(canonical, "locations") || [],
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "api",
+            source_id: Map.get(canonical, "source_id") || Map.get(canonical, "product_id"),
+            active: Map.get(canonical, "active", true),
+            item_type: item_type,
+            is_sold: Map.get(canonical, "is_sold", true),
+            is_purchased: Map.get(canonical, "is_purchased", false),
+            track_inventory:
+              Map.get(canonical, "track_inventory", Map.get(canonical, "track_quantity", false)),
+            unit_price:
+              parse_decimal(
+                Map.get(canonical, "unit_price") || Map.get(canonical, "default_price")
+              ),
+            purchase_cost:
+              parse_decimal(Map.get(canonical, "purchase_cost") || Map.get(canonical, "cost")),
+            asset_account_id:
+              Map.get(canonical, "asset_account_id") || Map.get(canonical, "inventory_account_id"),
+            locations: Map.get(canonical, "locations") || [],
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
         Enum.reduce(attrs, changeset, fn {field, value}, acc ->
           if value != nil do

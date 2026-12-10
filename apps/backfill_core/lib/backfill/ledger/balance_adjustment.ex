@@ -21,8 +21,8 @@ defmodule Backfill.Ledger.BalanceAdjustment do
 
   require Query
 
-  @doc "Completes a GL statement under lock, optionally posting the reviewed adjustment amount."
-  def complete_reconciliation(tenant, account, reconciliation_id, adjustment, opts) do
+  @doc "Completes the reviewed GL statement under lock, optionally posting its adjustment."
+  def complete_reconciliation(tenant, account, %BankReconciliation{} = reviewed, adjustment, opts) do
     actor = Keyword.fetch!(opts, :actor)
     read_opts = [tenant: tenant.id, actor: actor, authorize?: true]
 
@@ -39,7 +39,7 @@ defmodule Backfill.Ledger.BalanceAdjustment do
         with {:ok, _account} <- EnsureGLStatementOrder.lock_account(account.id, read_opts),
              {:ok, statement} <-
                Banking.get_bank_reconciliation(
-                 reconciliation_id,
+                 reviewed.id,
                  Keyword.put(read_opts, :query, query)
                ),
              :ok <-
@@ -48,7 +48,9 @@ defmodule Backfill.Ledger.BalanceAdjustment do
                  statement.statement_end_date
                ),
              {:ok, progress} <- Reconciliation.progress(statement, account, actor),
+             :ok <- refresh_ineligible_selections(statement, progress, read_opts),
              {:ok, checked_adjustment} <- check_difference(statement, progress, adjustment),
+             :ok <- check_reviewed_statement(statement, reviewed),
              {:ok, completed} <-
                complete_statement(statement, tenant, account, checked_adjustment, opts, read_opts) do
           completed
@@ -58,6 +60,38 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     )
   end
 
+  defp check_reviewed_statement(
+         %{updated_at: version, reconciled_transaction_ids: ids},
+         %{updated_at: version, reconciled_transaction_ids: ids}
+       ),
+       do: :ok
+
+  defp check_reviewed_statement(current, _reviewed), do: {:selections_changed, current}
+
+  defp refresh_ineligible_selections(statement, progress, opts) do
+    if selections_eligible?(statement, progress) do
+      :ok
+    else
+      ids = statement.reconciled_transaction_ids
+
+      with {:ok, eligible} <- Reconciliation.eligible_ids_on_page(statement, ids, opts[:actor]),
+           retained = Enum.filter(ids, &MapSet.member?(eligible, &1)),
+           {:ok, updated} <-
+             Banking.update_bank_reconciliation(
+               statement,
+               %{reconciled_transaction_ids: retained, transaction_count: length(retained)},
+               opts
+             ) do
+        {:selections_changed, updated}
+      end
+    end
+  end
+
+  defp selections_eligible?(statement, progress) do
+    saved = MapSet.new(Reconciliation.cleared_entry_ids(statement))
+    MapSet.size(saved) == progress.cleared_count
+  end
+
   @doc "Validates the persisted clearing and adjustment in the GL completion transaction."
   def verify_completed_statement(statement, actor) do
     opts = [tenant: statement.tenant_id, actor: actor, authorize?: true]
@@ -65,15 +99,24 @@ defmodule Backfill.Ledger.BalanceAdjustment do
     with {:ok, account} <- Ledger.get_canonical_account(statement.gl_account_id, opts),
          :ok <- check_adjustment_entry(statement, actor),
          {:ok, progress} <- Reconciliation.progress(statement, account, actor) do
-      if statement_balanced?(statement, progress) do
-        {:ok, statement}
-      else
-        {:error,
-         InvalidAttribute.exception(
-           field: :difference,
-           message:
-             "The cleared balance differs from the statement. Review the difference before completing."
-         )}
+      cond do
+        not selections_eligible?(statement, progress) ->
+          {:error,
+           InvalidAttribute.exception(
+             field: :reconciled_transaction_ids,
+             message: "A cleared journal is no longer eligible. Review the statement again."
+           )}
+
+        statement_balanced?(statement, progress) ->
+          {:ok, statement}
+
+        true ->
+          {:error,
+           InvalidAttribute.exception(
+             field: :difference,
+             message:
+               "The cleared balance differs from the statement. Review the difference before completing."
+           )}
       end
     else
       {:error, :unresolved_currency} ->

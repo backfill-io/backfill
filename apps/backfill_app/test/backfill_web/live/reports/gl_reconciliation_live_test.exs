@@ -67,7 +67,7 @@ defmodule BackfillWeb.ReportsLive.GLReconciliationLiveTest do
              BalanceAdjustment.complete_reconciliation(
                ctx.tenant,
                ctx.cash,
-               statement.id,
+               statement,
                :without_adjustment,
                actor: ctx.conn.assigns.actor
              )

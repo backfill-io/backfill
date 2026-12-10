@@ -54,7 +54,7 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
              BalanceAdjustment.complete_reconciliation(
                ctx.tenant,
                ctx.account,
-               statement.id,
+               statement,
                progress.difference,
                actor: actor
              )
@@ -148,7 +148,7 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
              BalanceAdjustment.complete_reconciliation(
                updated_tenant,
                ctx.account,
-               statement.id,
+               statement,
                Decimal.new(10),
                actor: actor
              )
@@ -442,7 +442,7 @@ defmodule Backfill.Ledger.ReconciliationOpeningTest do
              BalanceAdjustment.complete_reconciliation(
                ctx.tenant,
                ctx.account,
-               statement.id,
+               statement,
                :without_adjustment,
                actor: ctx.actor
              )

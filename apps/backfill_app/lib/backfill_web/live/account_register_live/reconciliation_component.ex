@@ -16,7 +16,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
   - `{:reconciliation_started, reconciliation}`
   - `{:create_adjustment_and_complete, params}`
   - `{:reconciliation_completed, reconciliation}`
-  - `{:reconciliation_balance_changed, reconciliation}`
+  - `{:reconciliation_changed, reason, reconciliation}`
   - `{:reconciliation_discarded}`
   - `{:put_flash, kind, msg}`
   """
@@ -42,7 +42,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
         {:ok,
          assign(socket,
            reconciling: true,
-           adjustment_period: nil,
+           adjustment_preview: nil,
            reconcile_form: %{
              "statement_start_date" => Date.to_iso8601(Date.beginning_of_month(end_date)),
              "statement_end_date" => Date.to_iso8601(end_date),
@@ -59,7 +59,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
            "Resumed reconciliation ending #{format_date(statement.statement_end_date)}."}
         )
 
-        {:ok, assign(socket, reconciling: false, adjustment_period: nil)}
+        {:ok, assign(socket, reconciling: false, adjustment_preview: nil)}
 
       {:error, _reason} ->
         send(self(), {:put_flash, :error, "Could not check for an open reconciliation."})
@@ -84,7 +84,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
       )
       |> assign_new(:reconciling, fn -> false end)
       |> assign_new(:reconcile_form, &default_reconcile_form/0)
-      |> assign_new(:adjustment_period, fn -> nil end)
+      |> assign_new(:adjustment_preview, fn -> nil end)
 
     {:ok, socket}
   end
@@ -135,7 +135,8 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     with {:ok, _amount} <- BalanceAdjustment.cast_adjustment(statement, difference),
          {:ok, tenant} <- Platform.get_tenant(socket.assigns.tenant.id, opts) do
       period = adjustment_period(tenant, statement.statement_end_date, socket.assigns.actor)
-      {:noreply, assign(socket, :adjustment_period, period)}
+      preview = %{statement: statement, difference: difference, period: period}
+      {:noreply, assign(socket, :adjustment_preview, preview)}
     else
       {:error, reason} ->
         message =
@@ -146,7 +147,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
         send(self(), {:put_flash, :error, message})
 
-        {:noreply, assign(socket, :adjustment_period, nil)}
+        {:noreply, assign(socket, :adjustment_preview, nil)}
     end
   end
 
@@ -154,27 +155,27 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
   @impl true
   def handle_event("cancel_adjustment", _params, socket) do
-    {:noreply, assign(socket, :adjustment_period, nil)}
+    {:noreply, assign(socket, :adjustment_preview, nil)}
   end
 
   @impl true
   def handle_event(
         "confirm_adjustment",
         params,
-        %{assigns: %{adjustment_period: period, progress: %{difference: difference}}} = socket
+        %{assigns: %{adjustment_preview: %{period: period} = preview}} = socket
       )
       when period in [:open, :password] do
     send(
       self(),
       {:create_adjustment_and_complete,
        %{
-         reconciliation_id: socket.assigns.reconciliation.id,
-         difference: difference,
+         reconciliation: preview.statement,
+         difference: preview.difference,
          period_unlock_password: params["period_unlock_password"]
        }}
     )
 
-    {:noreply, assign(socket, :adjustment_period, nil)}
+    {:noreply, assign(socket, :adjustment_preview, nil)}
   end
 
   def handle_event("confirm_adjustment", _params, socket), do: {:noreply, socket}
@@ -197,12 +198,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
 
       <.discard_button :if={@reconciliation && is_nil(@progress)} myself={@myself} />
 
-      <%= if @adjustment_period && @reconciliation && @progress do %>
+      <%= if @adjustment_preview && @reconciliation && @progress do %>
         <.adjustment_confirmation_modal
-          reconciliation={@reconciliation}
-          difference={@progress.difference}
+          reconciliation={@adjustment_preview.statement}
+          difference={@adjustment_preview.difference}
           account={@account}
-          period={@adjustment_period}
+          period={@adjustment_preview.period}
           myself={@myself}
         />
       <% end %>
@@ -511,7 +512,7 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
     case Banking.discard_gl_reconciliation(socket.assigns.reconciliation, statement_opts(socket)) do
       :ok ->
         send(self(), {:reconciliation_discarded})
-        {:noreply, assign(socket, reconciliation: nil, adjustment_period: nil)}
+        {:noreply, assign(socket, reconciliation: nil, adjustment_preview: nil)}
 
       {:error, _reason} ->
         send(
@@ -565,12 +566,12 @@ defmodule BackfillWeb.AccountRegisterLive.ReconciliationComponent do
       case BalanceAdjustment.complete_reconciliation(
              tenant,
              socket.assigns.account,
-             reconciliation.id,
+             reconciliation,
              :without_adjustment,
              actor: socket.assigns[:actor]
            ) do
-        {:ok, {:balance_changed, current}} ->
-          send(self(), {:reconciliation_balance_changed, current})
+        {:ok, {reason, current}} when reason in [:balance_changed, :selections_changed] ->
+          send(self(), {:reconciliation_changed, reason, current})
           {:noreply, socket}
 
         {:ok, completed} ->

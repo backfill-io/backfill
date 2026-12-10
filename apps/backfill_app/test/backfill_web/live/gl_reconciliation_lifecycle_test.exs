@@ -9,7 +9,7 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
   alias Backfill.AccountsFixtures
   alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.{Banking, Ledger, Platform}
-  alias Backfill.Ledger.Explorer
+  alias Backfill.Ledger.{Explorer, JournalEntryReversal}
   alias Backfill.Tenants
 
   setup context, do: register_and_log_in_user(context, native_session: true)
@@ -123,6 +123,76 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
              view,
              "tr[phx-value-entry-id='#{current.id}'] input[phx-click='toggle_cleared'][checked]"
            )
+  end
+
+  test "completion asks for review when another tab swaps equal-value selections", ctx do
+    {view, first, second} = register_with_selected_deposit(ctx, "10")
+    swap_in_another_tab(ctx, first, second)
+    complete = "button[phx-click='complete_reconciliation']:not([disabled])"
+    view |> element(complete) |> render_click()
+
+    assert has_element?(view, "#flash-error", "The cleared selections changed.")
+    assert has_element?(view, checkbox(second) <> "[checked]")
+    assert has_element?(view, checkbox(first) <> ":not([checked])")
+    assert [%{status: "in_progress"}] = statements(ctx)
+
+    view |> element(complete) |> render_click()
+    assert [%{status: "completed", reconciled_transaction_ids: ids}] = statements(ctx)
+    assert ids == [second.id]
+  end
+
+  test "an equal-value swap requires a fresh adjustment preview before posting", ctx do
+    {view, first, second} = register_with_selected_deposit(ctx, "20")
+    view |> element("button[phx-click='show_adjustment']") |> render_click()
+    swap_in_another_tab(ctx, first, second)
+    view |> form("#reconciliation-adjustment-form") |> render_submit()
+
+    assert has_element?(view, "#flash-error", "The cleared selections changed.")
+    assert has_element?(view, checkbox(second) <> "[checked]")
+    assert [%{status: "in_progress", adjustment_je_id: nil}] = statements(ctx)
+    assert length(Ledger.list_journal_entries!(ctx.opts)) == 2
+
+    post_adjustment(view)
+    assert [%{status: "completed", reconciled_transaction_ids: ids}] = statements(ctx)
+    assert ids == [second.id]
+    assert length(Ledger.list_journal_entries!(ctx.opts)) == 3
+  end
+
+  test "a reversed selection is removed for review before the remaining selection can complete",
+       ctx do
+    {view, reversed, kept} = register_with_selected_deposit(ctx, "10")
+    view |> element(checkbox(kept)) |> render_click()
+    [draft] = statements(ctx)
+
+    reversed
+    |> Ash.load!(:lines, ctx.opts)
+    |> JournalEntryReversal.build_reversal_attrs(ctx.tenant.id)
+    |> Ledger.create_journal_entry!(ctx.opts)
+
+    Ledger.mark_reversed_journal_entry!(reversed, ctx.opts)
+    assert {:error, error} = Banking.complete_bank_reconciliation(draft, %{}, ctx.opts)
+    assert Exception.message(error) =~ "no longer eligible"
+
+    resumed = open_register(ctx)
+    start(resumed)
+    complete = "button[phx-click='complete_reconciliation']:not([disabled])"
+    resumed |> element(complete) |> render_click()
+
+    assert has_element?(resumed, "#flash-error", "The cleared selections changed.")
+
+    assert [%{status: "in_progress", reconciled_transaction_ids: ids, transaction_count: 1}] =
+             statements(ctx)
+
+    assert ids == [kept.id]
+    resumed |> element(complete) |> render_click()
+    assert has_element?(resumed, "tr[phx-value-entry-id='#{kept.id}'] [title=Reconciled]")
+    refute has_element?(resumed, "tr[phx-click*='rev-detail-#{reversed.id}'] [title=Reconciled]")
+    [completed] = statements(ctx)
+
+    assert {:ok, report} =
+             ReconciliationReport.read(ctx.tenant.id, ctx.opts[:actor], completed.id)
+
+    assert Enum.map(report.cleared_transactions, & &1.entry_id) == [kept.id]
   end
 
   test "confirming a USD adjustment after the ledger switches to EUR leaves the draft open",
@@ -322,6 +392,26 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     )
   end
 
+  defp register_with_selected_deposit(ctx, ending) do
+    offset = gl_account!(ctx.tenant, %{name: "Offset"})
+    first = post_deposit!(ctx, offset, ~D[2026-01-15])
+    second = post_deposit!(ctx, offset, ~D[2026-01-16])
+    view = open_register(ctx)
+    start(view)
+    submit_period(view, ~D[2026-01-01], ~D[2026-01-31], ending)
+    view |> element(checkbox(first)) |> render_click()
+    {view, first, second}
+  end
+
+  defp swap_in_another_tab(ctx, first, second) do
+    view = open_register(ctx)
+    start(view)
+    view |> element(checkbox(first) <> "[checked]") |> render_click()
+    view |> element(checkbox(second)) |> render_click()
+  end
+
+  defp checkbox(entry), do: "input[phx-click='toggle_cleared'][phx-value-id='#{entry.id}']"
+
   defp close_january!(ctx, mode) do
     {:ok, tenant} =
       Tenants.set_closing_date(
@@ -344,8 +434,10 @@ defmodule BackfillWeb.GLReconciliationLifecycleTest do
     view
   end
 
-  defp start(view),
-    do: view |> element("button[phx-click='start_reconciliation']") |> render_click()
+  defp start(view) do
+    view |> element("button[phx-click='start_reconciliation']") |> render_click()
+    render(view)
+  end
 
   defp submit_period(view, first, last, ending_balance) do
     form =

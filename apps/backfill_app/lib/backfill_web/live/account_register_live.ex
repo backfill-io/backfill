@@ -158,12 +158,8 @@ defmodule BackfillWeb.AccountRegisterLive do
   end
 
   @impl true
-  def handle_info({:reconciliation_balance_changed, reconciliation}, socket) do
-    {:noreply,
-     socket
-     |> assign(:reconciliation, reconciliation)
-     |> put_flash(:error, "The cleared balance changed. Review the statement again.")
-     |> Data.load_transactions()}
+  def handle_info({:reconciliation_changed, reason, reconciliation}, socket) do
+    review_reconciliation(socket, reconciliation, reason, "statement")
   end
 
   @impl true
@@ -191,16 +187,12 @@ defmodule BackfillWeb.AccountRegisterLive do
     case BalanceAdjustment.complete_reconciliation(
            tenant,
            account,
-           params.reconciliation_id,
+           params.reconciliation,
            params.difference,
            adjustment_opts
          ) do
-      {:ok, {:balance_changed, reconciliation}} ->
-        {:noreply,
-         socket
-         |> assign(:reconciliation, reconciliation)
-         |> put_flash(:error, "The cleared balance changed. Review the adjustment again.")
-         |> Data.load_transactions()}
+      {:ok, {reason, reconciliation}} when reason in [:balance_changed, :selections_changed] ->
+        review_reconciliation(socket, reconciliation, reason, "adjustment")
 
       {:ok, completed} ->
         {:noreply,
@@ -216,6 +208,20 @@ defmodule BackfillWeb.AccountRegisterLive do
 
         {:noreply, put_flash(socket, :error, message)}
     end
+  end
+
+  defp review_reconciliation(socket, reconciliation, reason, subject) do
+    message =
+      case reason do
+        :balance_changed -> "The cleared balance changed. Review the #{subject} again."
+        :selections_changed -> "The cleared selections changed. Review the #{subject} again."
+      end
+
+    {:noreply,
+     socket
+     |> assign(:reconciliation, reconciliation)
+     |> put_flash(:error, message)
+     |> Data.load_transactions()}
   end
 
   # ============================================================================

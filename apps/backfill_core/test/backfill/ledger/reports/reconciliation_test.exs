@@ -429,7 +429,7 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
              BalanceAdjustment.complete_reconciliation(
                tenant,
                cash,
-               statement.id,
+               statement,
                reviewed.difference,
                actor: actor
              )
@@ -463,20 +463,20 @@ defmodule Backfill.Ledger.Reports.ReconciliationTest do
     assert BalanceAdjustment.statement_balanced?(selected, progress)
     Banking.remove_reconciled_transaction!(selected, entry.id, opts)
 
-    complete = fn ->
+    complete = fn reviewed ->
       BalanceAdjustment.complete_reconciliation(
         tenant,
         cash,
-        statement.id,
+        reviewed,
         :without_adjustment,
         opts
       )
     end
 
-    assert {:ok, {:balance_changed, current}} = complete.()
+    assert {:ok, {:balance_changed, current}} = complete.(selected)
     assert current.status == "in_progress"
-    Banking.add_reconciled_transaction!(current, entry.id, opts)
-    assert {:ok, %{status: "completed", adjustment_je_id: nil}} = complete.()
+    reviewed = Banking.add_reconciled_transaction!(current, entry.id, opts)
+    assert {:ok, %{status: "completed", adjustment_je_id: nil}} = complete.(reviewed)
     assert Enum.map(Ledger.list_journal_entries!(opts), & &1.id) == [entry.id]
   end
 

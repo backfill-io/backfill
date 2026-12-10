@@ -133,7 +133,7 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
              BalanceAdjustment.complete_reconciliation(
                ctx.tenant,
                ctx.account,
-               statement.id,
+               statement,
                :without_adjustment,
                actor: ctx.actor
              )
@@ -238,7 +238,9 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
                ctx.opts
              )
 
-    assert {:ok, completed} = complete(ctx, updated)
+    assert {:ok, {:selections_changed, corrected}} = complete(ctx, updated)
+    assert corrected.reconciled_transaction_ids == []
+    assert {:ok, completed} = complete(ctx, corrected)
     edits = %{statement_ending_balance: 99, reconciled_transaction_ids: []}
 
     for copy <- [updated, completed] do
@@ -252,7 +254,7 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
 
     assert {:error, _} = Banking.remove_reconciled_transaction(completed, first_id, ctx.opts)
 
-    assert [^first_id] =
+    assert [] =
              Banking.get_bank_reconciliation!(draft.id, ctx.opts).reconciled_transaction_ids
   end
 
@@ -291,7 +293,7 @@ defmodule Backfill.Ledger.ReconciliationLifecycleTest do
     BalanceAdjustment.complete_reconciliation(
       ctx.tenant,
       ctx.account,
-      statement.id,
+      statement,
       Decimal.new(10),
       actor: ctx.actor
     )

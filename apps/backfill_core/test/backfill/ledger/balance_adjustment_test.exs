@@ -118,7 +118,7 @@ defmodule Backfill.Ledger.BalanceAdjustmentTest do
              )
 
     assert {:error, reason} =
-             BalanceAdjustment.complete_reconciliation(ctx.tenant, equity, statement.id, amount,
+             BalanceAdjustment.complete_reconciliation(ctx.tenant, equity, statement, amount,
                actor: ctx.actor
              )
 

@@ -139,7 +139,7 @@ defmodule Backfill.Ledger.ReconciliationPeriodTest do
              BalanceAdjustment.complete_reconciliation(
                ctx.tenant,
                ctx.account,
-               draft.id,
+               draft,
                Decimal.new("1.004"),
                actor: ctx.actor
              )
@@ -183,7 +183,7 @@ defmodule Backfill.Ledger.ReconciliationPeriodTest do
                BalanceAdjustment.complete_reconciliation(
                  ctx.tenant,
                  ctx.account,
-                 legacy.id,
+                 legacy,
                  choice,
                  actor: ctx.actor
                )

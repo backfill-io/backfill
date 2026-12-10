@@ -33,11 +33,18 @@ defmodule BackfillWeb.Helpers.AccountOptions do
 
   @doc "Formats the tenant's bank and card accounts for cash document selectors."
   def cash_account_options(tenant_id, actor) do
-    tenant_id
-    |> DirectoryList.cash_accounts!(actor)
-    |> Enum.map(fn account ->
-      %{id: account.id, name: "#{account.name} (#{String.replace(account.sub_type, "_", " ")})"}
-    end)
+    case Ash.read(DirectoryList.cash_accounts_query(tenant_id, actor)) do
+      {:ok, accounts} ->
+        Enum.map(accounts, fn account ->
+          %{
+            id: account.id,
+            name: "#{account.name} (#{String.replace(account.sub_type, "_", " ")})"
+          }
+        end)
+
+      {:error, _} ->
+        []
+    end
   end
 
   @doc """

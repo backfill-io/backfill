@@ -24,9 +24,9 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
   @doc """
   Loads related documents for a given document, enriched with summaries.
   """
-  def load_related_documents(document_id, tenant_id) do
-    case Document.get_edges_for_document(document_id, tenant: tenant_id) do
-      {:ok, edges} -> load_summaries(edges, document_id, tenant_id)
+  def load_related_documents(document_id, tenant_id, opts \\ []) do
+    case Document.get_edges_for_document(document_id, Keyword.put(opts, :tenant, tenant_id)) do
+      {:ok, edges} -> load_summaries(edges, document_id, tenant_id, opts)
       _ -> []
     end
   end
@@ -37,7 +37,9 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
   Returns the edges with a `:summary` field attached containing document-specific
   details like number, amount, status, and date.
   """
-  def load_summaries(edges, current_document_id, tenant_id) when is_list(edges) do
+  def load_summaries(edges, current_document_id, tenant_id, opts \\ [])
+
+  def load_summaries(edges, current_document_id, tenant_id, opts) when is_list(edges) do
     # Group edges by document type for batch loading
     edges_by_type =
       edges
@@ -55,7 +57,7 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
       edges_by_type
       |> Enum.flat_map(fn {doc_type, items} ->
         doc_ids = Enum.map(items, fn {_type, id, _edge} -> id end)
-        load_summaries_for_type(doc_type, doc_ids, tenant_id)
+        load_summaries_for_type(doc_type, doc_ids, Keyword.put(opts, :tenant, tenant_id))
       end)
       |> Map.new()
 
@@ -73,14 +75,14 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end)
   end
 
-  def load_summaries(edges, _current_document_id, _tenant_id), do: edges
+  def load_summaries(edges, _current_document_id, _tenant_id, _opts), do: edges
 
-  defp load_summaries_for_type("invoice", doc_ids, tenant_id) do
+  defp load_summaries_for_type("invoice", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.Invoice
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, invoices} ->
         Enum.map(invoices, fn inv ->
           {inv.id,
@@ -99,12 +101,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("payment", doc_ids, tenant_id) do
+  defp load_summaries_for_type("payment", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.Payment
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, payments} ->
         Enum.map(payments, fn pmt ->
           {pmt.id,
@@ -123,12 +125,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("expense", doc_ids, tenant_id) do
+  defp load_summaries_for_type("expense", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.Expense
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, expenses} ->
         Enum.map(expenses, fn exp ->
           {exp.id,
@@ -146,12 +148,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("vendor_bill", doc_ids, tenant_id) do
+  defp load_summaries_for_type("vendor_bill", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.VendorBill
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, bills} ->
         Enum.map(bills, fn bill ->
           {bill.id,
@@ -169,12 +171,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("bill_payment", doc_ids, tenant_id) do
+  defp load_summaries_for_type("bill_payment", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.BillPayment
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, payments} ->
         Enum.map(payments, fn pmt ->
           {pmt.id,
@@ -192,12 +194,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("bank_transaction", doc_ids, tenant_id) do
+  defp load_summaries_for_type("bank_transaction", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.BankTransaction
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, transactions} ->
         Enum.map(transactions, fn txn ->
           {txn.id,
@@ -218,12 +220,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("quote", doc_ids, tenant_id) do
+  defp load_summaries_for_type("quote", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.Quote
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, quotes} ->
         Enum.map(quotes, fn q ->
           {q.id,
@@ -242,12 +244,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("purchase_order", doc_ids, tenant_id) do
+  defp load_summaries_for_type("purchase_order", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.PurchaseOrder
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, pos} ->
         Enum.map(pos, fn po ->
           {po.id,
@@ -266,12 +268,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("vendor_credit", doc_ids, tenant_id) do
+  defp load_summaries_for_type("vendor_credit", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.VendorCredit
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, credits} ->
         Enum.map(credits, fn vc ->
           {vc.id,
@@ -290,12 +292,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("credit_memo", doc_ids, tenant_id) do
+  defp load_summaries_for_type("credit_memo", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.CreditMemo
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, memos} ->
         Enum.map(memos, fn cm ->
           {cm.id,
@@ -313,12 +315,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("sales_receipt", doc_ids, tenant_id) do
+  defp load_summaries_for_type("sales_receipt", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.SalesReceipt
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, receipts} ->
         Enum.map(receipts, fn sr ->
           {sr.id,
@@ -337,12 +339,12 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type("refund_receipt", doc_ids, tenant_id) do
+  defp load_summaries_for_type("refund_receipt", doc_ids, opts) do
     query =
       Backfill.Resources.Finance.RefundReceipt
       |> Query.filter(id in ^doc_ids)
 
-    case Ash.read(query, tenant: tenant_id) do
+    case Ash.read(query, opts) do
       {:ok, receipts} ->
         Enum.map(receipts, fn rr ->
           {rr.id,
@@ -361,7 +363,7 @@ defmodule BackfillWeb.Helpers.RelatedDocuments do
     end
   end
 
-  defp load_summaries_for_type(_doc_type, _doc_ids, _tenant_id), do: []
+  defp load_summaries_for_type(_doc_type, _doc_ids, _opts), do: []
 
   defp get_customer_name(%{customer: %{name: name}}) when is_binary(name), do: name
   defp get_customer_name(_), do: nil

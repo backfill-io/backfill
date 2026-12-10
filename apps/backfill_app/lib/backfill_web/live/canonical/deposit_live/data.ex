@@ -10,6 +10,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
   alias Backfill.Documents.ListPage
   alias Backfill.Domains.Banking
   alias Backfill.Finance.CashList
+  alias Backfill.Finance.DirectoryList
   alias BackfillWeb.Canonical.DepositLive.Views
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
@@ -90,13 +91,12 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
   def load_deposit_line_accounts(socket) do
     tenant = socket.assigns.tenant
 
-    accounts =
-      Backfill.Resources.Finance.Account
-      |> Ash.Query.filter(active == true)
-      |> Ash.Query.sort(code: :asc)
-      |> Ash.read!(tenant: tenant.id)
+    options =
+      case Ash.read(DirectoryList.active_accounts_query(tenant.id, socket.assigns.actor)) do
+        {:ok, accounts} -> AccountOptions.hierarchical_account_options(accounts)
+        {:error, _} -> []
+      end
 
-    options = AccountOptions.hierarchical_account_options(accounts)
     assign(socket, :deposit_line_account_options, options)
   end
 
@@ -115,10 +115,11 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
 
   def load_deposit_detail(socket, deposit_id) do
     tenant = socket.assigns.tenant
+    actor = socket.assigns.actor
 
     with {:ok, deposit} <-
-           Banking.get_canonical_deposit(deposit_id, tenant: tenant.id),
-         {:ok, detail} <- DocumentDetail.load(deposit.id, tenant.id) do
+           Banking.get_canonical_deposit(deposit_id, tenant: tenant.id, actor: actor),
+         {:ok, detail} <- DocumentDetail.load(deposit.id, tenant.id, actor: actor) do
       deposit_lines = detail.payload["lines"] || detail.payload["line_items"] || []
 
       # Make sure accounts map includes the deposit account and line accounts
@@ -133,7 +134,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
 
       accounts =
         if all_needed_ids != [] do
-          load_accounts_by_ids(all_needed_ids, tenant.id, socket.assigns[:actor])
+          load_accounts_by_ids(all_needed_ids, tenant.id, actor)
           |> Map.merge(socket.assigns.accounts)
         else
           socket.assigns.accounts
@@ -153,6 +154,10 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
         socket
         |> assign(:page_title, "Deposits")
         |> assign(:selected_deposit, nil)
+        |> assign(:versions, [])
+        |> assign(:journal_entries, [])
+        |> assign(:related_documents, [])
+        |> assign(:activity_timeline, [])
         |> assign(:deposit_lines, [])
         |> assign(:deposit_detail_calculation, nil)
     end

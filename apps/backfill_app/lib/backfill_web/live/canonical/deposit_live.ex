@@ -25,7 +25,6 @@ defmodule BackfillWeb.Canonical.DepositLive do
   alias Ash.Query
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Document
-  alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.DepositWorkflow
   alias BackfillWeb.Canonical.DepositLive.Data
   alias BackfillWeb.Helpers.ActivityHelpers
@@ -352,7 +351,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
       case Backfill.Resources.Finance.Payment
            |> Query.for_read(:read, %{}, actor: socket.assigns[:actor], tenant: tenant.id)
            |> Query.filter(status in [:completed, :pending])
-           |> Query.sort(occurred_at: :desc)
+           |> Query.sort(occurred_at: :desc, id: :asc)
            |> Query.limit(200)
            |> Ash.read() do
         {:ok, records} ->
@@ -376,13 +375,14 @@ defmodule BackfillWeb.Canonical.DepositLive do
 
     # Load sales receipts that could be included
     receipts =
-      case Finance.list_sales_receipts(tenant: tenant.id) do
+      case Backfill.Resources.Finance.SalesReceipt
+           |> Query.for_read(:read, %{}, actor: socket.assigns.actor, tenant: tenant.id)
+           |> Query.filter(approval_status != :void)
+           |> Query.sort(receipt_date: :desc_nils_last, id: :asc)
+           |> Query.limit(200)
+           |> Ash.read() do
         {:ok, records} ->
-          records
-          |> Enum.reject(&(&1.approval_status == :void))
-          |> Enum.sort_by(& &1.receipt_date, {:desc, Date})
-          |> Enum.take(200)
-          |> Enum.map(fn r ->
+          Enum.map(records, fn r ->
             label =
               [
                 Formatting.format_date(r.receipt_date),

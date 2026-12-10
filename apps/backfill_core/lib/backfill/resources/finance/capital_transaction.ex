@@ -22,6 +22,13 @@ defmodule Backfill.Resources.Finance.CapitalTransaction do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
+
+  @canonical_fields ~w(
+    transaction_type currency amount financing_offer_id financing_transaction_id
+    advance_amount fee_amount withhold_rate advance_paid_out_at linked_payment_id
+    balance_transaction_id payout_id source_currency settlement_currency exchange_rate
+  )a
 
   postgres do
     table("finance_capital_transactions")
@@ -108,34 +115,18 @@ defmodule Backfill.Resources.Finance.CapitalTransaction do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "stripe",
-          source_id: Map.get(canonical, "source_id"),
-          transaction_type: Map.get(canonical, "transaction_type"),
-          status: Map.get(canonical, "status") || "completed",
-          currency: Map.get(canonical, "currency"),
-          amount: Map.get(canonical, "amount"),
-          financing_offer_id: Map.get(canonical, "financing_offer_id"),
-          financing_transaction_id: Map.get(canonical, "financing_transaction_id"),
-          advance_amount: Map.get(canonical, "advance_amount"),
-          fee_amount: Map.get(canonical, "fee_amount"),
-          withhold_rate: Map.get(canonical, "withhold_rate"),
-          advance_paid_out_at: Map.get(canonical, "advance_paid_out_at"),
-          linked_payment_id: Map.get(canonical, "linked_payment_id"),
-          balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-          payout_id: Map.get(canonical, "payout_id"),
-          source_currency: Map.get(canonical, "source_currency"),
-          settlement_currency: Map.get(canonical, "settlement_currency"),
-          exchange_rate: Map.get(canonical, "exchange_rate"),
-          source_metadata: Map.get(canonical, "source_metadata") || %{},
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "stripe",
+            source_id: Map.get(canonical, "source_id"),
+            status: Map.get(canonical, "status") || "completed",
+            source_metadata: Map.get(canonical, "source_metadata") || %{},
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
     end
   end

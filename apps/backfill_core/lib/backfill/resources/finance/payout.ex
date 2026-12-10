@@ -15,6 +15,14 @@ defmodule Backfill.Resources.Finance.Payout do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
+
+  @canonical_fields ~w(
+    currency amount arrival_date method description destination failure_code failure_message
+    balance_transaction_id gross_amount fees_amount refunds_amount adjustments_amount
+    transaction_count reconciled_at unmapped_amount reconciliation_valid disputes_amount
+    application_fees_amount source_currency settlement_currency exchange_rate
+  )a
 
   postgres do
     table("finance_payouts")
@@ -141,50 +149,27 @@ defmodule Backfill.Resources.Finance.Payout do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "api",
-          source_id: Map.get(canonical, "source_id"),
-          status: Map.get(canonical, "status") || :pending,
-          currency: Map.get(canonical, "currency"),
-          amount: Map.get(canonical, "amount"),
-          arrival_date: Map.get(canonical, "arrival_date"),
-          method: Map.get(canonical, "method"),
-          payout_type: Map.get(canonical, "type"),
-          description: Map.get(canonical, "description"),
-          destination: Map.get(canonical, "destination"),
-          failure_code: Map.get(canonical, "failure_code"),
-          failure_message: Map.get(canonical, "failure_message"),
-          # Payout reconciliation fields
-          balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-          gross_amount: Map.get(canonical, "gross_amount"),
-          fees_amount: Map.get(canonical, "fees_amount"),
-          refunds_amount: Map.get(canonical, "refunds_amount"),
-          adjustments_amount: Map.get(canonical, "adjustments_amount"),
-          transaction_count: Map.get(canonical, "transaction_count"),
-          balance_transaction_ids: Map.get(canonical, "balance_transaction_ids") || [],
-          reconciled: Map.get(canonical, "reconciled") || false,
-          reconciled_at: Map.get(canonical, "reconciled_at"),
-          # Reconciliation safety
-          unmapped_amount: Map.get(canonical, "unmapped_amount"),
-          reconciliation_valid: Map.get(canonical, "reconciliation_valid"),
-          # Additional reconciliation aggregates
-          disputes_amount: Map.get(canonical, "disputes_amount"),
-          application_fees_amount: Map.get(canonical, "application_fees_amount"),
-          direction: Map.get(canonical, "direction") || "to_bank",
-          # Multicurrency support
-          source_currency: Map.get(canonical, "source_currency"),
-          settlement_currency: Map.get(canonical, "settlement_currency"),
-          exchange_rate: Map.get(canonical, "exchange_rate"),
-          # Source metadata
-          source_metadata: Map.get(canonical, "source_metadata") || %{},
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "api",
+            source_id: Map.get(canonical, "source_id"),
+            status: Map.get(canonical, "status") || :pending,
+            payout_type: Map.get(canonical, "type"),
+            # Payout reconciliation fields
+            balance_transaction_ids: Map.get(canonical, "balance_transaction_ids") || [],
+            reconciled: Map.get(canonical, "reconciled") || false,
+            # Reconciliation safety
+            # Additional reconciliation aggregates
+            direction: Map.get(canonical, "direction") || "to_bank",
+            # Multicurrency support
+            # Source metadata
+            source_metadata: Map.get(canonical, "source_metadata") || %{},
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
     end
   end

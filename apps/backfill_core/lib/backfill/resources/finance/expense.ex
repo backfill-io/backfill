@@ -23,6 +23,7 @@ defmodule Backfill.Resources.Finance.Expense do
   use Backfill.ResourceAttachment, record_type: "expense"
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
   alias Backfill.Canonical.PaymentMethodType
   alias Backfill.Documents.Versioning
   alias Backfill.Resources.Finance.DocumentRejection
@@ -33,6 +34,12 @@ defmodule Backfill.Resources.Finance.Expense do
   @ocr_statuses ~w(none pending processing completed failed)
 
   @source_systems ~w(manual bank_import ocr api)
+
+  @canonical_fields ~w(
+    subsidiary_id expense_number currency tax_amount subtotal discount_amount description
+    category vendor_id vendor_name form_1099_type expense_account_id expense_account_code
+    payment_method payment_account_id
+  )a
 
   postgres do
     table("finance_expenses")
@@ -531,43 +538,29 @@ defmodule Backfill.Resources.Finance.Expense do
 
     effective_date = parse_date(Map.get(canonical, "effective_date") || document_date)
 
-    attrs = %{
-      tenant_id: tenant_id,
-      connection_id: Map.get(canonical, "connection_id"),
-      source_system: Map.get(canonical, "source_system") || "api",
-      source_id: Map.get(canonical, "source_id") || Map.get(canonical, "id"),
-      document_type: "finance.expense",
-      subsidiary_id: Map.get(canonical, "subsidiary_id"),
-      expense_number: Map.get(canonical, "expense_number"),
-      amount: amount,
-      currency: Map.get(canonical, "currency"),
-      tax_amount: Map.get(canonical, "tax_amount"),
-      subtotal: Map.get(canonical, "subtotal"),
-      discount_amount: Map.get(canonical, "discount_amount"),
-      total_amount: Map.get(canonical, "total_amount") || amount,
-      document_date: document_date,
-      effective_date: effective_date,
-      expense_date: parse_date(Map.get(canonical, "expense_date") || document_date),
-      description: Map.get(canonical, "description"),
-      category: Map.get(canonical, "category"),
-      approval_status:
-        map_approval_status(Map.get(canonical, "approval_status") || Map.get(canonical, "status")),
-      vendor_id: Map.get(canonical, "vendor_id"),
-      vendor_name: Map.get(canonical, "vendor_name"),
-      is_1099_eligible: Map.get(canonical, "is_1099_eligible") || false,
-      form_1099_type: Map.get(canonical, "form_1099_type"),
-      expense_account_id: Map.get(canonical, "expense_account_id"),
-      expense_account_code: Map.get(canonical, "expense_account_code"),
-      payment_method: Map.get(canonical, "payment_method"),
-      payment_method_type: PaymentMethodType.from_payload(canonical),
-      payment_method_details: Map.get(canonical, "payment_method_details") || %{},
-      payment_account_id: Map.get(canonical, "payment_account_id"),
-      metadata: Map.get(canonical, "metadata") || %{}
-    }
+    attrs =
+      Attributes.from_canonical(canonical, @canonical_fields, %{
+        tenant_id: tenant_id,
+        connection_id: Map.get(canonical, "connection_id"),
+        source_system: Map.get(canonical, "source_system") || "api",
+        source_id: Map.get(canonical, "source_id") || Map.get(canonical, "id"),
+        document_type: "finance.expense",
+        amount: amount,
+        total_amount: Map.get(canonical, "total_amount") || amount,
+        document_date: document_date,
+        effective_date: effective_date,
+        expense_date: parse_date(Map.get(canonical, "expense_date") || document_date),
+        approval_status:
+          map_approval_status(
+            Map.get(canonical, "approval_status") || Map.get(canonical, "status")
+          ),
+        is_1099_eligible: Map.get(canonical, "is_1099_eligible") || false,
+        payment_method_type: PaymentMethodType.from_payload(canonical),
+        payment_method_details: Map.get(canonical, "payment_method_details") || %{},
+        metadata: Map.get(canonical, "metadata") || %{}
+      })
 
-    Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-      Changeset.force_change_attribute(acc, field, value)
-    end)
+    Changeset.force_change_attributes(changeset, attrs)
   end
 
   calculations do

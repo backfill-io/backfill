@@ -16,6 +16,12 @@ defmodule Backfill.Resources.Finance.Dispute do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
+
+  @canonical_fields ~w(
+    charge_id payment_intent_id status reason currency amount balance_transaction_id
+    net_amount created_at evidence_due_by not_challengeable_reason outcome
+  )a
 
   postgres do
     table("finance_disputes")
@@ -116,30 +122,17 @@ defmodule Backfill.Resources.Finance.Dispute do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "api",
-          source_id: Map.get(canonical, "source_id"),
-          charge_id: Map.get(canonical, "charge_id"),
-          payment_intent_id: Map.get(canonical, "payment_intent_id"),
-          status: Map.get(canonical, "status"),
-          reason: Map.get(canonical, "reason"),
-          currency: Map.get(canonical, "currency"),
-          amount: Map.get(canonical, "amount"),
-          balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-          net_amount: Map.get(canonical, "net_amount"),
-          created_at: Map.get(canonical, "created_at"),
-          evidence_due_by: Map.get(canonical, "evidence_due_by"),
-          evidence_submitted: Map.get(canonical, "evidence_submitted") || false,
-          not_challengeable_reason: Map.get(canonical, "not_challengeable_reason"),
-          outcome: Map.get(canonical, "outcome"),
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "api",
+            source_id: Map.get(canonical, "source_id"),
+            evidence_submitted: Map.get(canonical, "evidence_submitted") || false,
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
     end
   end

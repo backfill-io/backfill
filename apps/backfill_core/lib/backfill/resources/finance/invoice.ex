@@ -16,10 +16,18 @@ defmodule Backfill.Resources.Finance.Invoice do
 
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
+  alias Backfill.Canonical.Attributes
   alias Backfill.Documents.Versioning
   alias Backfill.Resources.Finance.CustomerResolver
   alias Backfill.Resources.Finance.DocumentRejection
   import Backfill.Resources.CanonicalUtils
+
+  @canonical_fields ~w(
+    subsidiary_id currency total_amount subscription_id subtotal tax_amount tax_behavior
+    discount_amount balance_transaction_id fee_amount net_amount shipping_amount
+    source_currency settlement_currency exchange_rate connected_account_id
+    application_fee_amount billing_address shipping_address ship_method
+  )a
 
   postgres do
     # Renamed table
@@ -414,72 +422,55 @@ defmodule Backfill.Resources.Finance.Invoice do
     canonical = Changeset.get_argument(changeset, :canonical)
     customer_id = resolve_customer_id(tenant_id, canonical, CustomerResolver)
 
-    attrs = %{
-      tenant_id: tenant_id,
-      connection_id: Map.get(canonical, "connection_id"),
-      source_system: Map.get(canonical, "source_system") || "api",
-      source_id: Map.get(canonical, "source_id") || Map.get(canonical, "id"),
-      document_type: "finance.invoice",
-      document_number:
-        case canonical do
-          %{
-            "source_system" => "ui",
-            "metadata" => %{"document_number" => document_number}
-          }
-          when is_binary(document_number) and document_number != "" ->
-            document_number
+    attrs =
+      Attributes.from_canonical(canonical, @canonical_fields, %{
+        tenant_id: tenant_id,
+        connection_id: Map.get(canonical, "connection_id"),
+        source_system: Map.get(canonical, "source_system") || "api",
+        source_id: Map.get(canonical, "source_id") || Map.get(canonical, "id"),
+        document_type: "finance.invoice",
+        document_number:
+          case canonical do
+            %{
+              "source_system" => "ui",
+              "metadata" => %{"document_number" => document_number}
+            }
+            when is_binary(document_number) and document_number != "" ->
+              document_number
 
-          _other_source ->
-            Map.get(canonical, "document_number") || Map.get(canonical, "id")
-        end,
-      subsidiary_id: Map.get(canonical, "subsidiary_id"),
-      customer_id: customer_id,
-      approval_status:
-        map_approval_status(Map.get(canonical, "approval_status") || Map.get(canonical, "status")),
-      payment_status:
-        map_payment_status(Map.get(canonical, "payment_status") || Map.get(canonical, "status")) ||
-          changeset.data.payment_status,
-      amount_paid: Map.get(canonical, "amount_paid") || changeset.data.amount_paid,
-      balance_due: Map.get(canonical, "balance_due") || changeset.data.balance_due,
-      currency: Map.get(canonical, "currency"),
-      total_amount: Map.get(canonical, "total_amount"),
-      recorded_at:
-        Map.get(canonical, "issued_at") || changeset.data.recorded_at || DateTime.utc_now(),
-      document_date:
-        Map.get(canonical, "document_date") |> to_date() ||
-          Map.get(canonical, "issued_at") |> to_date() || Date.utc_today(),
-      effective_date:
-        Map.get(canonical, "effective_date") |> to_date() ||
+            _other_source ->
+              Map.get(canonical, "document_number") || Map.get(canonical, "id")
+          end,
+        customer_id: customer_id,
+        approval_status:
+          map_approval_status(
+            Map.get(canonical, "approval_status") || Map.get(canonical, "status")
+          ),
+        payment_status:
+          map_payment_status(Map.get(canonical, "payment_status") || Map.get(canonical, "status")) ||
+            changeset.data.payment_status,
+        amount_paid: Map.get(canonical, "amount_paid") || changeset.data.amount_paid,
+        balance_due: Map.get(canonical, "balance_due") || changeset.data.balance_due,
+        recorded_at:
+          Map.get(canonical, "issued_at") || changeset.data.recorded_at || DateTime.utc_now(),
+        document_date:
           Map.get(canonical, "document_date") |> to_date() ||
-          Map.get(canonical, "issued_at") |> to_date() || Date.utc_today(),
-      due_date:
-        Map.get(canonical, "due_date") |> to_date() ||
-          Map.get(canonical, "due_at") |> to_date(),
-      subscription_id: Map.get(canonical, "subscription_id"),
-      period_start: Map.get(canonical, "billing_period_start"),
-      period_end: Map.get(canonical, "billing_period_end"),
-      subtotal: Map.get(canonical, "subtotal"),
-      tax_amount: Map.get(canonical, "tax_amount"),
-      tax_behavior: Map.get(canonical, "tax_behavior"),
-      tax_details: Map.get(canonical, "tax_details") || [],
-      discount_amount: Map.get(canonical, "discount_amount"),
-      discount_details: Map.get(canonical, "discount_details") || [],
-      balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-      fee_amount: Map.get(canonical, "fee_amount"),
-      net_amount: Map.get(canonical, "net_amount"),
-      shipping_amount: Map.get(canonical, "shipping_amount"),
-      shipping_details: Map.get(canonical, "shipping_details") || %{},
-      source_currency: Map.get(canonical, "source_currency"),
-      settlement_currency: Map.get(canonical, "settlement_currency"),
-      exchange_rate: Map.get(canonical, "exchange_rate"),
-      connected_account_id: Map.get(canonical, "connected_account_id"),
-      application_fee_amount: Map.get(canonical, "application_fee_amount"),
-      billing_address: Map.get(canonical, "billing_address"),
-      shipping_address: Map.get(canonical, "shipping_address"),
-      ship_method: Map.get(canonical, "ship_method"),
-      source_metadata: Map.get(canonical, "source_metadata") || %{},
-      metadata: build_metadata(canonical)
-    }
+            Map.get(canonical, "issued_at") |> to_date() || Date.utc_today(),
+        effective_date:
+          Map.get(canonical, "effective_date") |> to_date() ||
+            Map.get(canonical, "document_date") |> to_date() ||
+            Map.get(canonical, "issued_at") |> to_date() || Date.utc_today(),
+        due_date:
+          Map.get(canonical, "due_date") |> to_date() ||
+            Map.get(canonical, "due_at") |> to_date(),
+        period_start: Map.get(canonical, "billing_period_start"),
+        period_end: Map.get(canonical, "billing_period_end"),
+        tax_details: Map.get(canonical, "tax_details") || [],
+        discount_details: Map.get(canonical, "discount_details") || [],
+        shipping_details: Map.get(canonical, "shipping_details") || %{},
+        source_metadata: Map.get(canonical, "source_metadata") || %{},
+        metadata: build_metadata(canonical)
+      })
 
     attrs =
       if changeset.action.type == :update do

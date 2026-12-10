@@ -16,11 +16,18 @@ defmodule Backfill.Resources.Finance.BankTransaction do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
   alias Backfill.Matching.RuleMatcher
   require Logger
 
   @valid_transaction_types ~w(deposit expense transfer_in transfer_out bank_fee refund credit_card_charge credit_card_payment credit_card_credit invoice_payment bill_payment other)
   @valid_statuses ~w(pending posted reconciled excluded)a
+
+  @canonical_fields ~w(
+    amount currency posted_at authorized_at description merchant_name merchant_category_code
+    category expense_account_code revenue_account_code transfer_account_code check_number
+    reference_number running_balance raw_description
+  )a
 
   postgres do
     table("finance_bank_transactions")
@@ -267,34 +274,18 @@ defmodule Backfill.Resources.Finance.BankTransaction do
         bank_account_id = Changeset.get_argument(changeset, :bank_account_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          bank_account_id: bank_account_id,
-          source_system: Map.get(canonical, "source_system") || "csv",
-          source_id: Map.get(canonical, "source_id"),
-          amount: Map.get(canonical, "amount"),
-          currency: Map.get(canonical, "currency"),
-          posted_at: Map.get(canonical, "posted_at"),
-          authorized_at: Map.get(canonical, "authorized_at"),
-          description: Map.get(canonical, "description"),
-          merchant_name: Map.get(canonical, "merchant_name"),
-          merchant_category_code: Map.get(canonical, "merchant_category_code"),
-          category: Map.get(canonical, "category"),
-          transaction_type: Map.get(canonical, "transaction_type") || "other",
-          expense_account_code: Map.get(canonical, "expense_account_code"),
-          revenue_account_code: Map.get(canonical, "revenue_account_code"),
-          transfer_account_code: Map.get(canonical, "transfer_account_code"),
-          status: Map.get(canonical, "status") || :pending,
-          check_number: Map.get(canonical, "check_number"),
-          reference_number: Map.get(canonical, "reference_number"),
-          running_balance: Map.get(canonical, "running_balance"),
-          raw_description: Map.get(canonical, "raw_description"),
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            bank_account_id: bank_account_id,
+            source_system: Map.get(canonical, "source_system") || "csv",
+            source_id: Map.get(canonical, "source_id"),
+            transaction_type: Map.get(canonical, "transaction_type") || "other",
+            status: Map.get(canonical, "status") || :pending,
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
 
       change({Backfill.Money.Changes.NormalizeCurrencyFields, fields: [:currency]})

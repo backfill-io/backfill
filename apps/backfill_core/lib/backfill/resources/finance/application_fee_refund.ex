@@ -16,6 +16,12 @@ defmodule Backfill.Resources.Finance.ApplicationFeeRefund do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
+
+  @canonical_fields ~w(
+    application_fee_id currency amount balance_transaction_id source_currency
+    settlement_currency exchange_rate created_at
+  )a
 
   postgres do
     table("finance_application_fee_refunds")
@@ -87,25 +93,16 @@ defmodule Backfill.Resources.Finance.ApplicationFeeRefund do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "stripe",
-          source_id: Map.get(canonical, "source_id"),
-          application_fee_id: Map.get(canonical, "application_fee_id"),
-          currency: Map.get(canonical, "currency"),
-          amount: Map.get(canonical, "amount"),
-          balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-          source_currency: Map.get(canonical, "source_currency"),
-          settlement_currency: Map.get(canonical, "settlement_currency"),
-          exchange_rate: Map.get(canonical, "exchange_rate"),
-          created_at: Map.get(canonical, "created_at"),
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "stripe",
+            source_id: Map.get(canonical, "source_id"),
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
     end
   end

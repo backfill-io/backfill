@@ -17,6 +17,12 @@ defmodule Backfill.Resources.Finance.ApplicationFee do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Canonical.Attributes
+
+  @canonical_fields ~w(
+    charge_id connected_account_id originating_transaction_id currency amount
+    balance_transaction_id source_currency settlement_currency exchange_rate created_at
+  )a
 
   postgres do
     table("finance_application_fees")
@@ -97,31 +103,20 @@ defmodule Backfill.Resources.Finance.ApplicationFee do
         tenant_id = Changeset.get_argument(changeset, :tenant_id)
         canonical = Changeset.get_argument(changeset, :canonical)
 
-        attrs = %{
-          tenant_id: tenant_id,
-          connection_id: Map.get(canonical, "connection_id"),
-          source_system: Map.get(canonical, "source_system") || "stripe",
-          source_id: Map.get(canonical, "source_id"),
-          charge_id: Map.get(canonical, "charge_id"),
-          connected_account_id: Map.get(canonical, "connected_account_id"),
-          originating_transaction_id: Map.get(canonical, "originating_transaction_id"),
-          currency: Map.get(canonical, "currency"),
-          amount: Map.get(canonical, "amount"),
-          amount_refunded: Map.get(canonical, "amount_refunded") || Decimal.new(0),
-          balance_transaction_id: Map.get(canonical, "balance_transaction_id"),
-          refunded: Map.get(canonical, "refunded") || false,
-          refund_ids: Map.get(canonical, "refund_ids") || [],
-          source_currency: Map.get(canonical, "source_currency"),
-          settlement_currency: Map.get(canonical, "settlement_currency"),
-          exchange_rate: Map.get(canonical, "exchange_rate"),
-          created_at: Map.get(canonical, "created_at"),
-          source_metadata: Map.get(canonical, "source_metadata") || %{},
-          metadata: Map.get(canonical, "metadata") || %{}
-        }
+        attrs =
+          Attributes.from_canonical(canonical, @canonical_fields, %{
+            tenant_id: tenant_id,
+            connection_id: Map.get(canonical, "connection_id"),
+            source_system: Map.get(canonical, "source_system") || "stripe",
+            source_id: Map.get(canonical, "source_id"),
+            amount_refunded: Map.get(canonical, "amount_refunded") || Decimal.new(0),
+            refunded: Map.get(canonical, "refunded") || false,
+            refund_ids: Map.get(canonical, "refund_ids") || [],
+            source_metadata: Map.get(canonical, "source_metadata") || %{},
+            metadata: Map.get(canonical, "metadata") || %{}
+          })
 
-        Enum.reduce(attrs, changeset, fn {field, value}, acc ->
-          Changeset.force_change_attribute(acc, field, value)
-        end)
+        Changeset.force_change_attributes(changeset, attrs)
       end)
     end
   end

@@ -368,6 +368,65 @@ defmodule BackfillWeb.BankAccountsLiveTest do
     TenantRecords.get!(tenant.id, Expense, result.document_id)
   end
 
+  describe "unavailable match suggestions" do
+    setup [:create_gl_account, :create_bank_account]
+
+    test "denied reads clear the candidates, selections and allocations", context do
+      actor = Backfill.Actor.for_api_client(context.tenant, scopes: ["banking:read"])
+
+      for {type, amount} <- [{"invoice", "100"}, {"bill", "-100"}] do
+        assert {:ok, transaction: transaction} =
+                 context
+                 |> Map.put(:bank_transaction_attrs, %{amount: Decimal.new(amount)})
+                 |> Map.put(:transaction_categorization, nil)
+                 |> create_bank_transaction()
+
+        assert_matches_cleared(context, actor, type, transaction, "do not have permission")
+      end
+    end
+
+    test "an unavailable selected transaction clears previous choices for both kinds", context do
+      actor = Backfill.Actor.for_api_client(context.tenant, scopes: ["finance:read"])
+
+      for type <- ["invoice", "bill"] do
+        assert_matches_cleared(context, actor, type, nil, "transaction is no longer available")
+      end
+    end
+  end
+
+  defp assert_matches_cleared(context, actor, type, transaction, expected_error) do
+    {matches, selected, allocations} =
+      case type do
+        "invoice" -> {:matching_invoices, :selected_invoices, :invoice_allocations}
+        "bill" -> {:matching_bills, :selected_bills, :bill_allocations}
+      end
+
+    socket =
+      %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}}
+      |> Phoenix.Component.assign(%{
+        matches => [:previous_match],
+        selected => MapSet.new(["previous"]),
+        allocations => %{"previous" => Decimal.new("100")},
+        actor: actor,
+        tenant: context.tenant,
+        selected_account: context.bank_account,
+        categorizing_transaction: transaction,
+        categorize_form: %{}
+      })
+
+    assert {:noreply, updated} =
+             BackfillWeb.BankAccountsLive.handle_event(
+               "update_categorize_form",
+               %{"transaction_type" => "#{type}_payment"},
+               socket
+             )
+
+    assert updated.assigns.flash["error"] =~ expected_error
+    assert updated.assigns[matches] == []
+    assert updated.assigns[selected] == MapSet.new()
+    assert updated.assigns[allocations] == %{}
+  end
+
   describe "mount" do
     test "renders banking accounts page", %{conn: conn} do
       {:ok, _view, html} = live_banking(conn)
@@ -878,7 +937,11 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert bill.bill_date == Date.utc_today()
 
       assert {:ok, direct_matches} =
-               BillMatcher.suggest_matches(transaction, tenant, date_window_days: 90, limit: 20)
+               BillMatcher.suggest_matches(transaction, tenant,
+                 actor: conn.assigns.actor,
+                 date_window_days: 90,
+                 limit: 20
+               )
 
       assert Enum.any?(direct_matches, &(&1.document.id == bill.id))
 
@@ -1133,6 +1196,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
                    socket
                  )
 
+        assert updated.assigns.flash["error"] =~ "selected transaction is no longer available"
         assert updated.assigns[matches] == []
         assert updated.assigns[selected] == MapSet.new()
         assert updated.assigns[allocations] == %{}
@@ -1460,7 +1524,11 @@ defmodule BackfillWeb.BankAccountsLiveTest do
         )
 
       assert {:ok, direct_matches} =
-               BillMatcher.suggest_matches(transaction, tenant, date_window_days: 90, limit: 20)
+               BillMatcher.suggest_matches(transaction, tenant,
+                 actor: conn.assigns.actor,
+                 date_window_days: 90,
+                 limit: 20
+               )
 
       assert Enum.any?(direct_matches, &(&1.document.id == bill.id))
 

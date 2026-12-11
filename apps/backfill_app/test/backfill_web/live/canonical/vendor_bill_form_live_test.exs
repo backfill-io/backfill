@@ -209,18 +209,24 @@ defmodule BackfillWeb.Canonical.VendorBillFormLiveTest do
   describe "vendor selection" do
     setup [:create_vendor]
 
-    test "vendors are loaded on mount", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-bills/new")
+    test "choosing a search result submits the canonical vendor ID", %{conn: conn, vendor: vendor} do
+      refute vendor.id == vendor.source_id
+      {:ok, view, _} = live(conn, ~p"/vendor-bills/new")
+      input = element(view, "#vendor-select-input")
+      render_hook(input, "search", %{"value" => vendor.name})
+      render_hook(input, "keydown", %{"key" => "Enter"})
 
-      # SearchableSelect has vendors available
-      assert html =~ "Search vendors..."
+      assert has_element?(view, "#vendor-select-input[data-selected-label='#{vendor.name}']")
+
+      assert has_element?(
+               view,
+               "#bill-form input[type=hidden][name='bill[vendor_id]'][value='#{vendor.id}']"
+             )
     end
 
-    test "prefills vendor from query param", %{conn: conn, vendor: vendor} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-bills/new?vendor_id=#{vendor.source_id}")
-
-      # The vendor_id should be prefilled in the form data
-      assert html =~ "Vendor Bill" or html =~ "Bill"
+    test "prefills the vendor label from a legacy query parameter", %{conn: conn, vendor: vendor} do
+      {:ok, view, _} = live(conn, ~p"/vendor-bills/new?vendor_id=#{vendor.source_id}")
+      assert has_element?(view, "#vendor-select-input[value='#{vendor.name}']")
     end
   end
 end

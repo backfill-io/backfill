@@ -70,8 +70,9 @@ defmodule BackfillWeb.VendorBillMutationInventoryTest do
     assert source =~
              ~r/DocumentFormHelpers\.recover_form\(\s*socket,\s*params,\s*:vendor_bill_form_command,/
 
-    assert File.read!("lib/backfill_web/live/canonical/vendor_bill_live/editor_form.ex") =~
-             "%{id: v.id,"
+    editor = File.read!("lib/backfill_web/live/canonical/vendor_bill_live/editor_form.ex")
+    assert editor =~ ~s(name="bill[vendor_id]")
+    assert editor =~ ~s(on_select="vendor_selected")
 
     refute source =~ "VendorBillWorkflow.submit("
     refute source =~ "VendorBillWorkflow.approve("

@@ -6,60 +6,81 @@ defmodule Backfill.Inbox.TaskResolution do
   """
 
   alias Backfill.Actor
-  alias Backfill.Domains.Inbox
+  alias Backfill.Domains.{Import, Inbox}
   alias Backfill.Quarantine
   alias Backfill.Repo
   alias Backfill.Resources.Inbox.Task
 
-  require Logger
+  @batch_size 50
 
-  def resolve(%Task{} = task, params, opts) do
-    tenant_id = Keyword.fetch!(opts, :tenant)
-    actor = Keyword.get(opts, :actor)
+  def resolve(%Task{} = task, params, opts), do: transition(:resolve, task, params, opts)
+  def dismiss(%Task{} = task, params, opts), do: transition(:dismiss, task, params, opts)
 
-    with {:ok, current_task} <- Inbox.get_task(task.id, inbox_opts(tenant_id, actor)) do
-      case source_quarantine(current_task, tenant_id, actor) do
-        {:ok, quarantine_record} ->
-          resolve_task_and_source(current_task, params, quarantine_record, tenant_id, actor)
+  defp transition(action, task, params, opts) do
+    scope = inbox_opts(Keyword.fetch!(opts, :tenant), Keyword.get(opts, :actor))
 
-        _ ->
-          Inbox.resolve_task(current_task, params, inbox_opts(tenant_id, actor))
-      end
+    with {:ok, current} <- Inbox.get_task(task.id, scope),
+         {:ok, sources} <- sources([current], scope) do
+      update(action, current, sources[quarantine_id(current)], params, scope)
     end
   end
 
-  def dismiss(%Task{} = task, params, opts) do
-    tenant_id = Keyword.fetch!(opts, :tenant)
-    actor = Keyword.get(opts, :actor)
+  @doc """
+  Reads selected tasks and their quarantine sources in bounded batches under
+  the caller. Each task still runs its own authorized action and transaction.
+  Returns the outcome for each distinct selection, including unavailable IDs.
+  """
+  def transition_selected(action, ids, params, opts) when action in [:resolve, :dismiss] do
+    scope = [
+      tenant: Keyword.fetch!(opts, :tenant),
+      actor: Keyword.fetch!(opts, :actor),
+      authorize?: true
+    ]
 
-    with {:ok, current_task} <- Inbox.get_task(task.id, inbox_opts(tenant_id, actor)) do
-      case source_quarantine(current_task, tenant_id, actor) do
-        {:ok, quarantine_record} ->
-          dismiss_task_and_source(current_task, params, quarantine_record, tenant_id, actor)
+    ids
+    |> Stream.map(&{&1, uuid(&1)})
+    |> Stream.uniq_by(fn {id, uuid} -> uuid || id end)
+    |> Stream.chunk_every(@batch_size)
+    |> Enum.flat_map(&transition_batch(&1, action, params, scope))
+  end
 
-        _ ->
-          Inbox.dismiss_task(current_task, params, inbox_opts(tenant_id, actor))
+  defp transition_batch(selection, action, params, scope) do
+    ids = for {_, id} when not is_nil(id) <- selection, do: id
+    opts = Keyword.put(scope, :query, filter: [id: [in: ids]])
+
+    with {:ok, tasks} <- Inbox.list_tasks(opts),
+         {:ok, sources} <- sources(tasks, scope) do
+      by_id = Map.new(tasks, &{&1.id, &1})
+
+      for {original, id} <- selection do
+        {original, update_selected(by_id[id], sources, action, params, scope)}
       end
+    else
+      {:error, _} = error -> Enum.map(selection, fn {id, _} -> {id, error} end)
     end
   end
 
-  defp resolve_task_and_source(task, params, quarantine_record, tenant_id, actor) do
+  defp update_selected(nil, _, _, _, _), do: {:error, :not_found}
+
+  defp update_selected(task, sources, action, params, scope) do
+    # A task may change while earlier items in the batch are being processed.
+    # Reject a stale selection at write time without another point read.
+    changeset = task |> Ash.Changeset.new() |> Ash.Changeset.filter(updated_at: task.updated_at)
+
+    with {:ok, _} <- update(action, changeset, sources[quarantine_id(task)], params, scope) do
+      :ok
+    end
+  end
+
+  defp update(action, task, nil, params, scope), do: update_task(action, task, params, scope)
+
+  defp update(action, task, source, params, scope) do
     Repo.transaction(fn ->
-      Repo.put_tenant(tenant_id)
+      Repo.put_tenant(scope[:tenant])
 
-      with {:ok, resolved_task} <-
-             Inbox.resolve_task(task, params, inbox_opts(tenant_id, actor)),
-           {:ok, _record} <-
-             Quarantine.resolve!(
-               quarantine_record,
-               %{
-                 resolved_by: "inbox",
-                 resolution: params[:resolution_notes] || "Resolved via inbox"
-               },
-               actor: actor,
-               sync_inbox_task?: false
-             ) do
-        {:ok, resolved_task}
+      with {:ok, updated} <- update_task(action, task, params, scope),
+           {:ok, _} <- update_source(action, source, params, scope[:actor]) do
+        {:ok, updated}
       else
         {:error, reason} -> Repo.rollback(reason)
       end
@@ -67,63 +88,59 @@ defmodule Backfill.Inbox.TaskResolution do
     |> Repo.unwrap_transaction()
   end
 
-  defp dismiss_task_and_source(task, params, quarantine_record, tenant_id, actor) do
-    Repo.transaction(fn ->
-      Repo.put_tenant(tenant_id)
+  defp update_task(:resolve, task, params, scope), do: Inbox.resolve_task(task, params, scope)
+  defp update_task(:dismiss, task, params, scope), do: Inbox.dismiss_task(task, params, scope)
 
-      with {:ok, dismissed_task} <-
-             Inbox.dismiss_task(task, params, inbox_opts(tenant_id, actor)),
-           {:ok, _record} <-
-             Quarantine.mark_failed!(
-               quarantine_record,
-               %{
-                 resolved_by: "inbox",
-                 resolution: params[:resolution_notes] || "Dismissed via inbox"
-               },
-               actor: actor,
-               sync_inbox_task?: false
-             ) do
-        {:ok, dismissed_task}
-      else
-        {:error, reason} -> Repo.rollback(reason)
+  defp update_source(:resolve, record, params, actor) do
+    Quarantine.resolve!(
+      record,
+      %{resolved_by: "inbox", resolution: params[:resolution_notes] || "Resolved via inbox"},
+      actor: actor,
+      sync_inbox_task?: false
+    )
+  end
+
+  defp update_source(:dismiss, record, params, actor) do
+    Quarantine.mark_failed!(
+      record,
+      %{resolved_by: "inbox", resolution: params[:resolution_notes] || "Dismissed via inbox"},
+      actor: actor,
+      sync_inbox_task?: false
+    )
+  end
+
+  defp sources(tasks, scope) do
+    ids = for task <- tasks, id = quarantine_id(task), uniq: true, do: id
+
+    if ids == [] do
+      {:ok, %{}}
+    else
+      opts = Keyword.put(scope, :query, filter: [id: [in: ids]])
+
+      with {:ok, records} <- Import.list_quarantine_records(opts) do
+        {:ok, Map.new(records, &{&1.id, &1})}
       end
-    end)
-    |> Repo.unwrap_transaction()
-  end
-
-  defp source_quarantine(
-         %{task_type: :import_error, source_type: "quarantine_record", source_id: id},
-         tenant_id,
-         actor
-       )
-       when is_binary(id) do
-    {:ok, Quarantine.get!(id, tenant: tenant_id, actor: actor)}
-  rescue
-    error ->
-      Logger.warning("Failed to load quarantine source #{id}: #{Exception.message(error)}")
-      {:error, :not_found}
-  end
-
-  defp source_quarantine(%{task_type: :import_error, metadata: metadata}, tenant_id, actor)
-       when is_map(metadata) do
-    case metadata["quarantine_id"] || metadata[:quarantine_id] || metadata["quarantine_record_id"] ||
-           metadata[:quarantine_record_id] do
-      id when is_binary(id) ->
-        {:ok, Quarantine.get!(id, tenant: tenant_id, actor: actor)}
-
-      _ ->
-        {:error, :no_source}
     end
-  rescue
-    error ->
-      Logger.warning(
-        "Failed to load quarantine source from metadata: #{Exception.message(error)}"
-      )
-
-      {:error, :not_found}
   end
 
-  defp source_quarantine(_task, _tenant_id, _actor), do: {:error, :no_source}
+  defp quarantine_id(%{task_type: :import_error, source_type: "quarantine_record", source_id: id})
+       when is_binary(id), do: id
+
+  defp quarantine_id(%{task_type: :import_error, metadata: metadata}) when is_map(metadata) do
+    uuid(
+      metadata["quarantine_id"] || metadata[:quarantine_id] || metadata["quarantine_record_id"] ||
+        metadata[:quarantine_record_id]
+    )
+  end
+
+  defp quarantine_id(_), do: nil
+
+  defp uuid(id) do
+    case Ash.Type.cast_input(:uuid, id) do
+      {:ok, uuid} -> uuid
+      _ -> nil
+    end
+  end
 
   defp inbox_opts(tenant_id, nil), do: [tenant: tenant_id, authorize?: false]
   defp inbox_opts(tenant_id, actor), do: [tenant: tenant_id, actor: actor]

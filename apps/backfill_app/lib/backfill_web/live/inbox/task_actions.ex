@@ -262,68 +262,34 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  def handle_bulk_dismiss(socket) do
-    tenant_id = socket.assigns.tenant.id
-    user_id = socket.assigns.current_user.id
-    actor = socket.assigns[:actor]
-
-    results =
-      socket.assigns.selected_ids
-      |> MapSet.to_list()
-      |> Enum.map(fn id ->
-        with {:ok, task} <- get_task(id, tenant_id, actor),
-             {:ok, _} <-
-               TaskResolution.dismiss(task, %{resolved_by_id: user_id},
-                 tenant: tenant_id,
-                 actor: actor
-               ) do
-          :ok
-        else
-          _ -> :error
-        end
-      end)
-
-    success_count = Enum.count(results, &(&1 == :ok))
-
-    {:noreply,
-     socket
-     |> put_flash(:success, "Dismissed #{success_count} tasks")
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
-     |> TaskFiltering.load_tasks()}
-  end
+  def handle_bulk_dismiss(socket), do: bulk_transition(socket, :dismiss, "Dismissed", %{})
 
   def handle_bulk_resolve(socket) do
-    tenant_id = socket.assigns.tenant.id
-    user_id = socket.assigns.current_user.id
-    actor = socket.assigns[:actor]
+    bulk_transition(socket, :resolve, "Resolved", %{resolution_notes: "Bulk resolved"})
+  end
 
+  defp bulk_transition(socket, action, label, params) do
     results =
-      socket.assigns.selected_ids
-      |> MapSet.to_list()
-      |> Enum.map(fn id ->
-        with {:ok, task} <- get_task(id, tenant_id, actor),
-             {:ok, _} <-
-               TaskResolution.resolve(
-                 task,
-                 %{
-                   resolved_by_id: user_id,
-                   resolution_notes: "Bulk resolved"
-                 },
-                 tenant: tenant_id,
-                 actor: actor
-               ) do
-          :ok
-        else
-          _ -> :error
-        end
-      end)
+      TaskResolution.transition_selected(
+        action,
+        socket.assigns.selected_ids,
+        Map.put(params, :resolved_by_id, socket.assigns.current_user.id),
+        tenant: socket.assigns.tenant.id,
+        actor: socket.assigns[:actor]
+      )
 
-    success_count = Enum.count(results, &(&1 == :ok))
+    success_count = Enum.count(results, fn {_id, outcome} -> outcome == :ok end)
+    task_label = if success_count == 1, do: "task", else: "tasks"
+    message = "#{label} #{success_count} #{task_label}"
+
+    socket =
+      case length(results) - success_count do
+        0 -> put_flash(socket, :success, message)
+        failures -> put_flash(socket, :error, "#{message}, #{failures} failed")
+      end
 
     {:noreply,
      socket
-     |> put_flash(:success, "Resolved #{success_count} tasks")
      |> assign(:selected_ids, MapSet.new())
      |> assign(:selected_retry_blocked_ids, MapSet.new())
      |> TaskFiltering.load_tasks()}
@@ -541,6 +507,10 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     {:noreply, select_next(socket)}
   end
 
+  # A bank transaction can stay selected even after filtering it off the page.
+  def handle_keydown(%{"key" => key}, %{assigns: %{detail_source: :bank_transaction}} = socket)
+      when key in ["d", "r"], do: {:noreply, socket}
+
   def handle_keydown(%{"key" => "d"}, socket) do
     if socket.assigns.detail do
       task = socket.assigns.detail
@@ -568,13 +538,15 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   def handle_keydown(%{"key" => "r"}, socket) do
-    if socket.assigns.detail do
-      task = socket.assigns.detail
+    case socket.assigns.detail do
+      nil ->
+        {:noreply, socket}
 
-      if task.task_type == :import_error do
+      %{task_type: :import_error} = task ->
         send(self(), {:trigger_retry, task.id})
         {:noreply, socket}
-      else
+
+      task ->
         tenant_id = socket.assigns.tenant.id
         user_id = socket.assigns.current_user.id
         actor = socket.assigns[:actor]
@@ -590,9 +562,6 @@ defmodule BackfillWeb.InboxLive.TaskActions do
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to resolve task")}
         end
-      end
-    else
-      {:noreply, socket}
     end
   end
 

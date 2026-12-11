@@ -158,6 +158,10 @@ defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
     assert filtered.assigns.detail.id == transaction.id
     assert filtered.assigns.categorize_form == %{"category" => "edited"}
 
+    for key <- ["d", "r"] do
+      assert {:noreply, ^filtered} = TaskActions.handle_keydown(%{"key" => key}, filtered)
+    end
+
     missing = TaskActions.select_task(filtered, Ecto.UUID.generate())
     assert missing.assigns.detail == nil
     assert missing.assigns.categorize_form == %{}

@@ -90,6 +90,8 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
 
     initial = %{remaining: limit, candidates: [], others: [], legacy: 0}
 
+    # Only writes re-read a document, under its own row and version locks.
+    # credo:disable-for-lines:2 Backfill.Credo.Warning.AshQueryInEnum
     result =
       Enum.reduce(scan.entries, initial, fn {row, snapshot}, acc ->
         # Count legacy payloads as scanned, even if the latest version changes.

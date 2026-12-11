@@ -51,6 +51,34 @@ defmodule Backfill.Platform.TotalsRollupBackfillTest do
     assert TotalsReconciliation.report(tenant.id, [batch_size: 1] ++ opts) == report
   end
 
+  test "a dry run reads invoice versions once per page without loading lines" do
+    tenant = TenantsFixtures.tenant_fixture()
+    for n <- 1..5, do: create_invoice_candidate!(tenant.id, "inv-batch-#{n}")
+
+    handler = {__MODULE__, make_ref()}
+    :ok = :telemetry.attach(handler, [:backfill, :repo, :query], &__MODULE__.read_batch/4, self())
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    report = TotalsRollupBackfill.run(tenant.id, document_types: [:invoice], batch_size: 2)
+    assert report.counts["candidates"] == 5
+    assert_received {:versions_read, 2}
+    assert_received {:versions_read, 2}
+    assert_received {:versions_read, 1}
+    refute_received {:versions_read, _}
+    refute_received :lines_read
+  end
+
+  def read_batch(_, _, %{query: "SELECT" <> sql, result: {:ok, %{num_rows: rows}}}, pid)
+      when pid == self() do
+    cond do
+      String.contains?(sql, "canonical_versions") -> send(pid, {:versions_read, rows})
+      String.contains?(sql, "document_lines") -> send(pid, :lines_read)
+      true -> :ok
+    end
+  end
+
+  def read_batch(_, _, _, _), do: :ok
+
   test "limit is global across pages and document types, skipping blocked and populated rows" do
     tenant = TenantsFixtures.tenant_fixture()
 

@@ -100,6 +100,8 @@ defmodule Backfill.Platform.TotalsReconciliation do
       batch_size: batch_size
     }
 
+    # Each supported document type owns a different table and a lazy page stream.
+    # credo:disable-for-next-line Backfill.Credo.Warning.AshQueryInEnum
     Map.put(scan, :entries, Stream.flat_map(scan.document_types, &stream_rows(&1, scan)))
   end
 
@@ -173,6 +175,8 @@ defmodule Backfill.Platform.TotalsReconciliation do
     @doctype_resources
     |> Map.fetch!(document_type)
     |> stream_batches(scan.tenant_id, scan.batch_size)
+    # The cursor yields whole pages. One version lookup serves every document in the page.
+    # credo:disable-for-next-line Backfill.Credo.Warning.AshQueryInEnum
     |> Stream.flat_map(fn batch ->
       Repo.with_tenant(scan.tenant_id, fn ->
         classify_batch(batch, document_type, scan, :scan)

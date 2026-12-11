@@ -421,6 +421,25 @@ defmodule Backfill.Resources.Finance.QuoteTest do
   end
 
   describe "send_quote action" do
+    test "a fresh read cannot send an open or closed quote again", %{tenant: tenant} do
+      opts = [tenant: tenant.id, authorize?: false]
+      sent = tenant |> create_test_quote!() |> Procurement.send_quote!(opts)
+      assert {:error, _} = Procurement.send_quote(sent, opts)
+
+      accepted = Procurement.accept_quote!(sent, opts)
+      assert {:error, _} = Procurement.send_quote(accepted, opts)
+      assert %{status: :accepted} = Procurement.get_canonical_quote!(accepted.id, opts)
+
+      expired =
+        tenant
+        |> create_test_quote!()
+        |> Procurement.send_quote!(opts)
+        |> Procurement.expire_quote!(opts)
+
+      assert {:error, _} = Procurement.send_quote(expired, opts)
+      assert %{status: :expired} = Procurement.get_canonical_quote!(expired.id, opts)
+    end
+
     test "transitions approved quote status to open", %{tenant: tenant} do
       quote = create_test_quote!(tenant)
 

@@ -324,6 +324,8 @@ defmodule Backfill.Resources.Finance.Quote do
 
       accept([])
 
+      validate(attribute_equals(:status, :draft))
+
       validate(fn changeset, _ctx ->
         if changeset.data.approval_status in [:draft, :approved] do
           :ok

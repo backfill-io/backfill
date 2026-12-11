@@ -159,11 +159,7 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
 
   defp error_message(action, label), do: "Failed to #{action} #{String.downcase(label)}"
 
-  # An old Mark as Sent button must not reopen an accepted or expired quote.
-  defp perform(%Quote{status: :draft} = quote, :send, opts),
-    do: Procurement.send_quote(quote, opts)
-
-  defp perform(%Quote{} = quote, :send, _opts), do: {:conflict, quote}
+  defp perform(%Quote{} = quote, :send, opts), do: Procurement.send_quote(quote, opts)
   defp perform(%Quote{} = quote, :accept, opts), do: Procurement.accept_quote(quote, opts)
   defp perform(%Quote{} = quote, :expire, opts), do: Procurement.expire_quote(quote, opts)
 

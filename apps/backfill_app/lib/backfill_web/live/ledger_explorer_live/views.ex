@@ -183,8 +183,20 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       </form>
     </div>
 
-    <div class="flex-1 flex overflow-hidden">
-      <div class="flex-1 overflow-y-auto bg-base-100 border-r border-neutral">
+    <div
+      id="trial-balance-panes"
+      phx-hook="ResizablePanes"
+      data-resize-storage-key="trial-balance-accounts-pane-pct"
+      class="min-h-0 flex-1 flex overflow-hidden"
+    >
+      <div
+        id="trial-balance-accounts"
+        data-pane="accounts"
+        class={[
+          "min-w-0 flex-1 overflow-auto bg-base-100",
+          @trial_balance_selected_account && "hidden lg:block"
+        ]}
+      >
         <%= if is_nil(@trial_balance_report) do %>
           <div class="p-8 text-sm text-base-content/60">
             No trial balance data available.
@@ -216,11 +228,14 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                     phx-value-account_id={row.account_id}
                     class={[
                       "border-b border-neutral/40",
-                      row.account_id && "hover:bg-base-200/40 cursor-pointer",
-                      @trial_balance_selected_account == row.account_id && "bg-primary/10"
+                      row.account_id &&
+                        if(row.account_id == @trial_balance_selected_account,
+                          do: "cursor-pointer bg-primary/10",
+                          else: "cursor-pointer hover:bg-base-200/40"
+                        )
                     ]}
                   >
-                    <td class="pl-8 pr-4 py-2.5 font-mono text-sm text-primary">
+                    <td class="pl-8 pr-4 py-2.5 font-mono text-sm">
                       {row.account_code || row.account_name || "-"}
                     </td>
                     <td class="px-4 py-2.5 text-sm">{row.account_name || "-"}</td>
@@ -260,7 +275,22 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         <% end %>
       </div>
 
-      <div class="w-[560px] bg-base-100 overflow-y-auto flex flex-col">
+      <div
+        data-resize-handle
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-label="Resize accounts and Account Activity"
+        aria-controls="trial-balance-accounts"
+        class="hidden lg:block shrink-0 w-1.5 cursor-col-resize touch-none bg-neutral/30 hover:bg-primary/30 focus-visible:bg-primary/30 focus-visible:outline-none"
+      ></div>
+      <div
+        id="trial-balance-activity"
+        class={[
+          "min-w-0 flex-1 flex-col overflow-hidden bg-base-100",
+          if(@trial_balance_selected_account, do: "flex", else: "hidden lg:flex")
+        ]}
+      >
         <div class="p-4 border-b border-neutral flex items-center justify-between">
           <div>
             <h2 class="text-sm font-semibold text-base-content">Account Activity</h2>
@@ -292,18 +322,15 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
             </span>
           </div>
 
-          <div class="flex-1 overflow-y-auto">
+          <div class="min-h-0 flex-1 overflow-auto">
             <table class="w-full text-sm">
               <thead class="sticky top-0 bg-base-200">
                 <tr class="text-left text-xs font-medium text-base-content/60 uppercase">
                   <th class="px-3 py-2">Date</th>
-                  <th class="px-3 py-2">Entry</th>
+                  <th class="px-3 py-2">Transaction</th>
                   <th class="px-3 py-2 text-right">Debit</th>
                   <th class="px-3 py-2 text-right">Credit</th>
                   <th class="px-3 py-2 text-right">Balance</th>
-                  <th class="px-2 py-2 text-center w-8">
-                    <span title="Source Document">Doc</span>
-                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -312,16 +339,24 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                     <td class="px-3 py-2 font-mono text-xs">{Date.to_string(txn.entry_date)}</td>
                     <td class="px-3 py-2">
                       <.link
-                        patch={~p"/ledger?#{%{view: "entries", entry: txn.entry_id}}"}
-                        class="text-primary hover:underline text-xs"
+                        :if={txn.source_document}
+                        navigate={txn.source_document.path}
+                        class="block text-xs font-medium text-primary hover:underline"
                       >
-                        {txn.entry_number || String.slice(txn.entry_id, 0, 8)}
+                        {txn.source_document.label}
                       </.link>
-                      <%= if txn.entry_memo || txn.line_memo do %>
-                        <div class="text-xs text-base-content/50 truncate max-w-[120px]">
-                          {txn.entry_memo || txn.line_memo}
-                        </div>
-                      <% end %>
+                      <.link
+                        patch={~p"/ledger?#{%{view: "entries", entry: txn.entry_id}}"}
+                        class={[
+                          "block text-xs hover:underline",
+                          if(txn.source_document, do: "text-base-content/70", else: "font-medium text-primary")
+                        ]}
+                      >
+                        Journal entry {txn.entry_number || String.slice(txn.entry_id, 0, 8)}
+                      </.link>
+                      <div :if={txn.entry_memo || txn.line_memo} class="text-xs text-base-content/60">
+                        {txn.entry_memo || txn.line_memo}
+                      </div>
                     </td>
                     <td class="px-3 py-2 text-right font-mono text-xs">
                       <%= if txn.debit_amount && Decimal.gt?(txn.debit_amount, 0) do %>
@@ -335,19 +370,6 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                     </td>
                     <td class="px-3 py-2 text-right font-mono text-xs font-medium">
                       {format_amount(txn.running_balance)}
-                    </td>
-                    <td class="px-2 py-2 text-center">
-                      <%= if txn.canonical_document_id && document_path(txn.document_type, txn.canonical_document_id) do %>
-                        <.link
-                          navigate={document_path(txn.document_type, txn.canonical_document_id)}
-                          class="inline-flex items-center justify-center text-primary/70 hover:text-primary"
-                          title="View source document"
-                        >
-                          <.icon name="hero-document-text" class="size-4" />
-                        </.link>
-                      <% else %>
-                        <span class="text-base-content/30">-</span>
-                      <% end %>
                     </td>
                   </tr>
                 <% end %>
@@ -673,6 +695,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
             </:actions>
             <.entry_detail_content
               entry={@selected_entry}
+              source_document={@selected_entry_source}
               tenant={@tenant}
               editing_memo={@editing_memo}
               books_closed_through={@books_closed_through}
@@ -1089,6 +1112,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   # ============================================================================
 
   attr(:entry, :map, required: true)
+  attr(:source_document, :map, required: true)
   attr(:tenant, :map, required: true)
   attr(:editing_memo, :boolean, default: false)
   attr(:books_closed_through, :any, default: nil)
@@ -1258,6 +1282,19 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
         <h3 class="text-sm font-medium text-base-content mb-3">Posting Chain</h3>
         <div class="space-y-2">
+          <.link
+            :if={@source_document}
+            navigate={@source_document.path}
+            class="flex items-center gap-3 p-3 bg-primary/5 rounded-lg border border-primary/30 hover:bg-primary/10"
+          >
+            <.icon name="hero-document-text" class="size-5 text-primary" />
+            <div class="flex-1 min-w-0">
+              <p class="text-xs text-base-content/60">Source document</p>
+              <p class="text-sm font-medium text-primary">{@source_document.label}</p>
+            </div>
+            <.icon name="hero-arrow-right" class="size-4 text-primary/60" />
+          </.link>
+
           <%!-- Policy Run (if applicable) --%>
           <%= if @entry.policy do %>
             <div class="flex items-start gap-3 p-3 bg-base-200/50 rounded-lg border border-neutral/50">
@@ -1303,34 +1340,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
             </div>
           <% end %>
 
-          <%!-- Source Document Link --%>
-          <%= if @entry.canonical_document_id && @entry.canonical_document_version && document_path(@entry.canonical_document_version.document_type, @entry.canonical_document_id) do %>
-            <.link
-              navigate={
-                document_path(
-                  @entry.canonical_document_version.document_type,
-                  @entry.canonical_document_id
-                )
-              }
-              class="flex items-start gap-3 p-3 bg-primary/5 rounded-lg border border-primary/30 hover:bg-primary/10 transition-colors"
-            >
-              <div class="flex items-center justify-center w-8 h-8 rounded-full bg-primary/20 text-primary flex-shrink-0">
-                <.icon name="hero-document-text" class="size-4" />
-              </div>
-              <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium text-primary">
-                  View {@entry.canonical_document_version.document_type}
-                </p>
-                <p class="text-xs text-base-content/60">
-                  Open the source document
-                </p>
-              </div>
-              <.icon name="hero-arrow-right" class="size-4 text-primary/60 self-center" />
-            </.link>
-          <% end %>
-
           <%!-- No source chain info --%>
-          <%= if !@entry.policy && !@entry.canonical_document_version && !@entry.canonical_document_id do %>
+          <%= if !@entry.policy && !@entry.canonical_document_version && !@source_document do %>
             <div class="text-sm text-base-content/50 italic">
               No posting chain information available for this entry.
             </div>
@@ -1482,17 +1493,6 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   defp version_status_class(:voided), do: "text-error font-medium"
   defp version_status_class(:archived), do: "text-base-content/50"
   defp version_status_class(_), do: "text-base-content/70"
-
-  defp document_path("Invoice", id), do: ~p"/invoices/#{id}"
-  defp document_path("Payment", id), do: ~p"/payments/#{id}"
-  defp document_path("PaymentReceipt", id), do: ~p"/payments/#{id}"
-  defp document_path("Expense", id), do: ~p"/expenses/#{id}"
-  defp document_path("VendorBill", id), do: ~p"/vendor-bills/#{id}"
-  defp document_path("BillPayment", id), do: ~p"/bill-payments/#{id}"
-  defp document_path("Customer", id), do: ~p"/customers/#{id}"
-  defp document_path("Vendor", id), do: ~p"/vendors/#{id}"
-  defp document_path("Item", id), do: ~p"/items?id=#{id}"
-  defp document_path(_, _id), do: nil
 
   # Public — used by SavedViews module and header_view
   def view_to_scope(:entries), do: :ledger_entries

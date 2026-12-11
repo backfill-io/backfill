@@ -39,6 +39,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:page, 1)
       |> assign(:per_page, @per_page)
       |> assign(:selected_entry, nil)
+      |> assign(:selected_entry_source, nil)
       |> assign(:last_csv_export, nil)
       |> assign(:date_from, nil)
       |> assign(:date_to, nil)

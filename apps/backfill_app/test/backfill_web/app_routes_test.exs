@@ -5,37 +5,67 @@ defmodule BackfillWeb.AppRoutesTest do
 
   alias Backfill.Platform.AppRoutes
 
-  @route_names ~w(
-    invoice
-    expense
-    payment
-    sales_receipt
-    customer
-    vendor
-    item
-    quote
-    sales_order
-    purchase_order
-    refund_receipt
-    account
-    vendor_bill
-    vendor_credit
-    bill_payment
-    credit_memo
-    journal_entry
-    profit_and_loss
-    balance_sheet
-  )a
+  alias BackfillWeb.{
+    AccountRegisterLive,
+    BankAccountsLive,
+    Canonical,
+    LedgerExplorerLive,
+    ReportsLive
+  }
 
-  test "platform app routes resolve to real Phoenix routes" do
-    for route_name <- @route_names do
-      path =
-        route_name
-        |> AppRoutes.path!(%{id: "test-id"})
-        |> String.split("?")
-        |> List.first()
-
-      assert %{plug: _plug} = Phoenix.Router.route_info(BackfillWeb.Router, "GET", path, "host")
+  test "platform record paths open the matching canonical LiveView in detail mode" do
+    for {kind, view} <- [
+          invoice: Canonical.InvoiceLive,
+          expense: Canonical.ExpenseLive,
+          payment: Canonical.PaymentLive,
+          sales_receipt: Canonical.SalesReceiptLive,
+          customer: Canonical.CustomerLive,
+          vendor: Canonical.VendorLive,
+          item: Canonical.ItemLive,
+          quote: Canonical.QuoteLive,
+          sales_order: Canonical.SalesOrderLive,
+          purchase_order: Canonical.PurchaseOrderLive,
+          refund_receipt: Canonical.RefundReceiptLive,
+          vendor_bill: Canonical.VendorBillLive,
+          vendor_credit: Canonical.VendorCreditLive,
+          bill_payment: Canonical.BillPaymentLive,
+          credit_memo: Canonical.CreditMemoLive,
+          bank_transfer: Canonical.BankTransferLive,
+          deposit: Canonical.DepositLive,
+          payout: Canonical.PayoutLive
+        ] do
+      assert %{phoenix_live_view: {^view, :show, _, _}, path_params: %{"id" => "record-id"}} =
+               route_info(kind)
     end
+  end
+
+  test "bank activity opens the matching account and transaction" do
+    assert %{
+             phoenix_live_view: {BankAccountsLive, :show_account, _, _},
+             path_params: %{"account_id" => "record-id"}
+           } =
+             route_info(:bank_account)
+
+    assert %{
+             phoenix_live_view: {BankAccountsLive, :show_transaction, _, _},
+             path_params: %{"account_id" => "account-id", "txn_id" => "record-id"}
+           } =
+             route_info(:bank_transaction)
+  end
+
+  test "ledger and report paths open their matching LiveViews" do
+    for {kind, view} <- [
+          account: AccountRegisterLive,
+          journal_entry: LedgerExplorerLive,
+          profit_and_loss: ReportsLive.ProfitAndLoss,
+          balance_sheet: ReportsLive.BalanceSheet
+        ] do
+      assert %{phoenix_live_view: {^view, :index, _, _}} = route_info(kind)
+    end
+  end
+
+  defp route_info(kind) do
+    path = AppRoutes.path!(kind, %{id: "record-id", account_id: "account-id"})
+    Phoenix.Router.route_info(BackfillWeb.Router, "GET", URI.parse(path).path, "host")
   end
 end

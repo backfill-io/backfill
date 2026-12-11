@@ -96,10 +96,11 @@ defmodule BackfillWeb.Components.FullscreenEditor do
         id={"#{@id}-panes"}
         class="flex flex-col lg:flex-row flex-1 min-h-0"
         phx-hook="ResizablePanes"
+        data-resize-storage-key="fullscreen-editor-form-pane-pct"
       >
         <%!-- Left Pane: Form (scrollable). Width is controlled by the
              ResizablePanes hook on desktop; full width on mobile. --%>
-        <div data-pane="form" class="flex-1 overflow-y-auto">
+        <div id={"#{@id}-form-pane"} data-pane="form" class="flex-1 overflow-y-auto">
           <div class="p-4 sm:p-6">
             <%= for form <- @form do %>
               {render_slot(form)}
@@ -110,10 +111,12 @@ defmodule BackfillWeb.Components.FullscreenEditor do
         <%!-- Drag handle (desktop only). Doubles as the border between panes. --%>
         <div
           data-resize-handle
-          class="hidden lg:block shrink-0 w-1 -mx-px cursor-col-resize bg-neutral/30 hover:bg-primary/60 active:bg-primary transition-colors"
+          class="hidden lg:block shrink-0 w-1 -mx-px cursor-col-resize touch-none bg-neutral/30 hover:bg-primary/60 active:bg-primary focus-visible:bg-primary transition-colors"
           role="separator"
+          tabindex="0"
           aria-orientation="vertical"
           aria-label="Resize form pane"
+          aria-controls={"#{@id}-form-pane"}
         >
         </div>
 

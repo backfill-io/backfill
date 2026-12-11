@@ -8,7 +8,9 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.DataCase
+  alias Backfill.Documents.Versioning
   alias Backfill.Domains.Ledger
+  alias Backfill.FinanceFixtures
   alias Backfill.Inbound.Finance.JournalEntryWorkflow
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, LedgerMutationGroup}
@@ -1298,29 +1300,97 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       assert html =~ "Trial Balance"
     end
 
-    test "can select account to view detail", %{conn: conn, revenue_account: account} do
+    test "highlights the account shown in Account Activity", %{
+      conn: conn,
+      revenue_account: revenue,
+      inventory_account: inventory
+    } do
       {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+      selected_row = "#trial-balance-accounts tr[class~='bg-primary/10']"
+      refute has_element?(view, selected_row)
 
-      # Click on an account row to see its transactions (uses account_id UUID)
-      html =
+      for account <- [revenue, inventory] do
         view
-        |> render_click("trial_balance_select_account", %{"account_id" => account.id})
+        |> element("tr[phx-value-account_id='#{account.id}']")
+        |> render_click()
 
-      # Should have processed the request
-      assert html =~ "Trial Balance"
+        assert has_element?(view, selected_row, account.name)
+        assert has_element?(view, "#trial-balance-activity p", account.name)
+      end
+
+      refute has_element?(view, selected_row, revenue.name)
+      view |> element("button[phx-click='trial_balance_clear_account']") |> render_click()
+      refute has_element?(view, selected_row)
     end
 
-    test "can clear account selection", %{conn: conn, revenue_account: account} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+    test "account activity opens the numbered invoice directly and through its journal entry", %{
+      conn: conn,
+      tenant: tenant,
+      revenue_account: account
+    } do
+      invoice =
+        FinanceFixtures.create_canonical_invoice!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "test",
+            source_id: "invoice-ledger-link",
+            document_type: "finance.invoice",
+            document_number: "WL-1020",
+            currency: "USD",
+            total_amount: Decimal.new("100.00"),
+            document_date: ~D[2025-01-21]
+          },
+          tenant: tenant.id
+        )
 
-      # First select an account
-      view |> render_click("trial_balance_select_account", %{"account_id" => account.id})
+      {:ok, version} = Versioning.create_version(invoice, "finance.invoice", tenant.id)
 
-      # Then clear it
-      html = view |> render_click("trial_balance_clear_account")
+      entry =
+        create_journal_entry(tenant.id, %{
+          canonical_document_version_id: version.id,
+          entry_date: ~D[2025-01-21]
+        })
 
-      # Should be back to trial balance summary
-      assert html =~ "Trial Balance"
+      activity_path = ~p"/ledger?#{%{view: "trial_balance", account_id: account.id}}"
+      invoice_path = ~p"/invoices/#{invoice.id}"
+      entry_path = ~p"/ledger?#{%{view: "entries", entry: entry.id}}"
+
+      {:ok, view, _html} = live(conn, activity_path)
+
+      view
+      |> element("td > a + a[href='#{entry_path}']", "Journal entry #{entry.entry_number}")
+      |> render_click()
+
+      assert_patch(view, entry_path)
+      assert has_element?(view, "h3", "Journal Lines")
+      assert has_element?(view, "a[href='#{invoice_path}']", "Invoice WL-1020")
+
+      render_patch(view, activity_path)
+
+      assert {:error, {:live_redirect, %{to: ^invoice_path}}} =
+               view
+               |> element("td > a:first-child[href='#{invoice_path}']", "Invoice WL-1020")
+               |> render_click()
+    end
+
+    test "manual account activity opens the journal entry as its primary link", %{
+      conn: conn,
+      tenant: tenant,
+      revenue_account: account
+    } do
+      entry = create_journal_entry(tenant.id, %{entry_number: "JE-MANUAL"})
+      entry_path = ~p"/ledger?#{%{view: "entries", entry: entry.id}}"
+
+      {:ok, view, _html} =
+        live(conn, ~p"/ledger?#{%{view: "trial_balance", account_id: account.id}}")
+
+      view
+      |> element("td > a:only-of-type[href='#{entry_path}']", "Journal entry JE-MANUAL")
+      |> render_click()
+
+      assert_patch(view, entry_path)
+      assert has_element?(view, "h3", "Journal Lines")
+      refute has_element?(view, "a", "Source document")
     end
   end
 

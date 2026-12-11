@@ -219,7 +219,14 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       assert html =~ "draft" or html =~ "Draft"
     end
 
-    test "projects export rows from latest payload fields", %{conn: conn, tenant: tenant} do
+    test "projects export rows from latest payload fields", %{
+      conn: conn,
+      tenant: tenant,
+      user: user,
+      tenant_user: membership
+    } do
+      conn = log_in_user(conn, user, tenant, membership, native_session: true)
+
       {:ok, sales_receipt} =
         Backfill.FinanceFixtures.create_sales_receipt(
           %{

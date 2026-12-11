@@ -6,6 +6,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Accounts.Authentication
   alias Backfill.Contracts.Surface.{InvoiceProjectionMetadata, PaymentProjectionMetadata}
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.{Finance, Platform}
@@ -60,6 +61,19 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     assert :ok = perform_job(CsvExportWorker, job.args, attempt: 2)
     assert File.read!(path) == csv
     assert [Path.basename(path)] == File.ls!(Path.dirname(path))
+  end
+
+  test "an expired session cannot receive a signed download", %{conn: conn, tenant: tenant} do
+    seed_customers(tenant.id)
+    {:ok, view, _} = live(conn, "/customers")
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    export_path(tenant.id, "customers", job.args["export_id"])
+
+    :ok = Authentication.delete_session_token(Plug.Conn.get_session(conn, :user_token))
+    assert :ok = perform_job(CsvExportWorker, job.args)
+    assert_redirect(view, "/log-in")
+    refute_push_event(view, "download_url", _)
   end
 
   test "a stale list count still queues all matching records", %{conn: conn, tenant: tenant} do

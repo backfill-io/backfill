@@ -30,7 +30,7 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
 
   @doc "Export small lists immediately. Bound the synchronous path even if the page count is stale."
   def export_csv(socket, contract, id_filters, build_query) do
-    with_session(socket, &start_export(&1, contract, id_filters, build_query))
+    UserAuthHooks.with_fresh_actor(socket, &start_export(&1, contract, id_filters, build_query))
   rescue
     _ -> deliver(socket, :error)
   end
@@ -102,15 +102,10 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
     socket
     |> Phoenix.Component.assign(:pending_csv, nil)
     |> Phoenix.LiveView.clear_flash(:info)
-    |> with_session(&deliver(&1, result))
+    |> UserAuthHooks.with_fresh_actor(&deliver(&1, result))
   end
 
   def export_finished(socket, _, _), do: {:noreply, socket}
-
-  defp with_session(%{assigns: %{user_token: token}} = socket, callback) when is_binary(token),
-    do: UserAuthHooks.with_fresh_actor(socket, callback)
-
-  defp with_session(socket, callback), do: callback.(socket)
 
   defp deliver(socket, {:ok, id, name, count}) do
     url = CsvExportDownloadController.download_url(socket.assigns.tenant.id, id, name)

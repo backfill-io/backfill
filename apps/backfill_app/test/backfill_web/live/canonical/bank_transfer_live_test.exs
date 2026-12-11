@@ -139,7 +139,8 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
 
   test "exports projected transfer columns for both accounts", ctx do
     transfer = create_draft_transfer(ctx)
-    {:ok, view, _} = live(ctx.conn, ~p"/transfers")
+    conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+    {:ok, view, _} = live(conn, ~p"/transfers")
     render_click(element(view, "[phx-click=export_csv]"))
     assert_push_event(view, "download_url", %{url: url})
     id = Path.basename(URI.parse(url).path)

@@ -20,7 +20,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
   alias Ash.Changeset
   alias Backfill.Resources.Finance.CustomerResolver
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   postgres do
     table("finance_quotes")
@@ -254,21 +254,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft quotes, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, DateTime.utc_now())
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "quotes") end)
     end
 
     update :approve do
@@ -291,13 +277,8 @@ defmodule Backfill.Resources.Finance.Quote do
       end)
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
+        |> DocumentTransition.approve()
         |> Changeset.after_action(fn _changeset, quote ->
           create_version_and_enqueue_policies(quote)
           {:ok, quote}
@@ -331,6 +312,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:approval_status, :status])
         |> Changeset.force_change_attribute(:approval_status, :void)
         |> Changeset.force_change_attribute(:status, :void)
       end)
@@ -357,6 +339,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:approval_status, :status])
         |> Changeset.force_change_attribute(:status, :open)
         |> then(fn cs ->
           if changeset.data.approval_status == :draft do
@@ -385,6 +368,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:status])
         |> Changeset.force_change_attribute(:status, :accepted)
         |> Changeset.force_change_attribute(:accepted_at, DateTime.utc_now())
       end)
@@ -406,7 +390,9 @@ defmodule Backfill.Resources.Finance.Quote do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :status, :expired)
+        changeset
+        |> DocumentTransition.guard_status([:status])
+        |> Changeset.force_change_attribute(:status, :expired)
       end)
     end
   end

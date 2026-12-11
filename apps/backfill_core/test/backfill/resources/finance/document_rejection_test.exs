@@ -24,7 +24,7 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
     @attrs extra_attrs
     @documents documents
 
-    test "only pending #{documents} can be rejected" do
+    test "#{documents} can only be rejected while pending and stale drafts cannot resubmit" do
       tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
       now = DateTime.utc_now()
       id = Ecto.UUID.generate()
@@ -36,7 +36,7 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
           source_system: "manual",
           source_id: id,
           currency: "USD",
-          approval_status: :pending_approval,
+          approval_status: :draft,
           inserted_at: now,
           updated_at: now
         })
@@ -46,7 +46,18 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
       reader = Actor.for_api_client(tenant, scopes: ["finance:read"])
       writer = Actor.for_api_client(tenant, scopes: ["finance:write"])
       opts = [tenant: tenant.id, actor: writer, authorize?: true]
-      pending = Ash.get!(@resource, id, tenant: tenant.id, actor: reader, authorize?: true)
+      draft = Ash.get!(@resource, id, tenant: tenant.id, actor: reader, authorize?: true)
+      submit = if @resource == Finance.Expense, do: :submit, else: :submit_for_approval
+      submit_opts = Keyword.put(opts, :action, submit)
+
+      assert {:ok, %{approval_status: :pending_approval} = pending} =
+               Ash.update(draft, %{}, submit_opts)
+
+      assert pending.submitted_at
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+               Ash.update(draft, %{}, submit_opts)
+
       reject_opts = Keyword.put(opts, :action, :reject)
 
       assert {:error, %Ash.Error.Forbidden{}} =
@@ -73,7 +84,13 @@ defmodule Backfill.Resources.Finance.DocumentRejectionTest do
                  Keyword.put(opts, :action, :approve)
                )
 
-      assert TenantRecords.get!(tenant.id, @resource, id).approval_status == :rejected
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+               Ash.update(draft, %{}, submit_opts)
+
+      saved = TenantRecords.get!(tenant.id, @resource, id)
+      assert saved.approval_status == :rejected
+      assert saved.submitted_at == pending.submitted_at
+      assert is_nil(saved.approved_by)
     end
   end
 end

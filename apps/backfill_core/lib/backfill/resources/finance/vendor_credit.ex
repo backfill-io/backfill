@@ -20,7 +20,7 @@ defmodule Backfill.Resources.Finance.VendorCredit do
 
   alias Ash.Changeset
   alias Backfill.Documents.Versioning
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   import Backfill.Resources.Finance.Lookups,
     only: [resolve_vendor_id: 2, map_application_status: 1]
@@ -201,6 +201,8 @@ defmodule Backfill.Resources.Finance.VendorCredit do
         :billing_country_code
       ])
 
+      change(&DocumentTransition.guard_approval_change/2)
+
       change(fn changeset, _ctx ->
         document_date =
           Changeset.get_attribute(changeset, :document_date) ||
@@ -341,24 +343,7 @@ defmodule Backfill.Resources.Finance.VendorCredit do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft vendor credits, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, accepted_at)
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "vendor credits") end)
     end
 
     update :approve do
@@ -384,16 +369,8 @@ defmodule Backfill.Resources.Finance.VendorCredit do
       validate({Backfill.Validations.PostingReadiness, document_type: "vendor_credit"})
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, accepted_at)
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
+        |> DocumentTransition.approve()
         |> Changeset.after_action(fn action_changeset, credit ->
           unless action_changeset.context[:provenance_vendor_credit_writer?] do
             create_version_and_enqueue_policies(credit,
@@ -431,7 +408,9 @@ defmodule Backfill.Resources.Finance.VendorCredit do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :void)
+        changeset
+        |> DocumentTransition.guard_status()
+        |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "finance.vendor_credit"})

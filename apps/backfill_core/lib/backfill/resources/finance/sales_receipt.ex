@@ -24,7 +24,7 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
 
   alias Ash.Changeset
   alias Backfill.Resources.Finance.CustomerResolver
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   @statuses [:draft, :pending_approval, :approved, :rejected, :void]
 
@@ -364,24 +364,7 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
       accept([])
       argument(:provenance_accepted_at, :utc_datetime_usec, public?: false)
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft sales receipts, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, accepted_at)
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "sales receipts") end)
     end
 
     update :approve do
@@ -406,18 +389,7 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
 
       validate({Backfill.Validations.PostingReadiness, document_type: "sales_receipt"})
 
-      change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
-        changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, accepted_at)
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.approve(changeset) end)
     end
 
     update :reject do
@@ -447,7 +419,9 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :void)
+        changeset
+        |> DocumentTransition.guard_status()
+        |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "finance.sales_receipt"})

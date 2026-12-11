@@ -27,6 +27,33 @@ defmodule Backfill.Resources.Finance.QuoteTest do
     create_quote!(Map.merge(defaults, attrs), tenant: tenant.id, authorize?: false)
   end
 
+  test "sending a stale draft cannot override rejection", %{tenant: tenant} do
+    opts = [tenant: tenant.id, authorize?: false]
+    draft = create_test_quote!(tenant)
+    draft |> Procurement.submit_quote!(opts) |> Procurement.reject_quote!(opts)
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+             Procurement.send_quote(draft, opts)
+
+    assert %{approval_status: :rejected, status: :draft} =
+             Procurement.get_canonical_quote!(draft.id, opts)
+  end
+
+  test "stale quote actions cannot overwrite customer acceptance", %{tenant: tenant} do
+    opts = [tenant: tenant.id, authorize?: false]
+    draft = create_test_quote!(tenant)
+    open = Procurement.send_quote!(draft, opts)
+    Procurement.accept_quote!(open, opts)
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+             Procurement.expire_quote(open, opts)
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+             Procurement.void_quote(open, opts)
+
+    assert %{status: :accepted} = Procurement.get_canonical_quote!(draft.id, opts)
+  end
+
   describe "create action" do
     test "creates quote with required attributes", %{tenant: tenant} do
       {:ok, quote} =

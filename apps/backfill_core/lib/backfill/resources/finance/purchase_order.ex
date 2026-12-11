@@ -15,7 +15,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
   use Backfill.ResourceAttachment, record_type: "purchase_order"
 
   alias Ash.Changeset
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   import Backfill.Resources.Finance.Lookups, only: [resolve_vendor_id: 2]
 
@@ -166,6 +166,8 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
         :billing_state,
         :billing_country_code
       ])
+
+      change(&DocumentTransition.guard_approval_change/2)
     end
 
     update :backfill_rollups do
@@ -195,6 +197,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status()
         |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
@@ -207,22 +210,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message:
-             "can only submit draft purchase orders, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, DateTime.utc_now())
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "purchase orders") end)
     end
 
     update :approve do
@@ -245,13 +233,8 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
       end)
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
+        |> DocumentTransition.approve()
         |> Changeset.after_action(fn _changeset, po ->
           create_version_and_enqueue_policies(po)
           {:ok, po}

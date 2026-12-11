@@ -19,7 +19,7 @@ defmodule Backfill.Resources.Finance.Invoice do
   alias Backfill.Canonical.Attributes
   alias Backfill.Documents.Versioning
   alias Backfill.Resources.Finance.CustomerResolver
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
   import Backfill.Resources.CanonicalUtils
 
   @canonical_fields ~w(
@@ -194,6 +194,8 @@ defmodule Backfill.Resources.Finance.Invoice do
         :billing_state,
         :billing_country_code
       ])
+
+      change(&DocumentTransition.guard_approval_change/2)
     end
 
     update :ingest_invoice_update do
@@ -222,7 +224,9 @@ defmodule Backfill.Resources.Finance.Invoice do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :void)
+        changeset
+        |> DocumentTransition.guard_status()
+        |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "finance.invoice"})
@@ -302,21 +306,7 @@ defmodule Backfill.Resources.Finance.Invoice do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft invoices, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, DateTime.utc_now())
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "invoices") end)
     end
 
     update :approve do
@@ -340,13 +330,8 @@ defmodule Backfill.Resources.Finance.Invoice do
       validate({Backfill.Validations.PostingReadiness, document_type: "invoice"})
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
+        |> DocumentTransition.approve()
         |> Changeset.after_action(fn changeset, invoice ->
           unless changeset.context[:provenance_invoice_writer?] do
             create_version_and_enqueue_policies(invoice,

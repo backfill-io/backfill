@@ -18,6 +18,213 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     %{customer: customer(tenant), opts: opts}
   end
 
+  test "Record Payment finds invoice 201 after 200 invoices belonging to someone else", ctx do
+    other = customer(ctx.tenant)
+    for _ <- 1..200, do: invoice(ctx, %{customer_id: other.id})
+    target = invoice(ctx, %{document_date: ~D[2026-05-02], balance_due: Decimal.new(17)})
+
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{target.id}")
+    assert allocated?(view, target, "17")
+    assert has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="17"]))
+    refute has_element?(view, "#payment-invoices-next")
+
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?customer_id=#{ctx.customer.id}")
+    assert has_element?(view, "#payment-invoice-#{target.id}")
+    refute has_element?(view, "#payment-invoices-next")
+  end
+
+  test "only eligible invoices appear and changing customer or currency clears applications",
+       ctx do
+    other = customer(ctx.tenant)
+    other_invoice = invoice(ctx, %{customer_id: other.id})
+    draft = invoice(ctx, %{approval_status: :draft})
+    legacy = invoice(ctx, %{payment_status: nil})
+    open = invoice(ctx, %{payment_status: :partially_paid, balance_due: Decimal.new(12)})
+    foreign = invoice(ctx, %{currency: "EUR"})
+
+    excluded = [
+      foreign,
+      other_invoice,
+      invoice(ctx, %{balance_due: Decimal.new(0)}),
+      invoice(ctx, %{balance_due: Decimal.new(-1)}),
+      invoice(ctx, %{total_amount: Decimal.new(0)}),
+      invoice(ctx, %{payment_status: :paid}),
+      invoice(ctx, %{payment_status: :uncollectible}),
+      invoice(ctx, %{approval_status: :void}),
+      invoice(ctx, %{approval_status: :pending_approval}),
+      invoice(ctx, %{approval_status: :rejected})
+    ]
+
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{open.id}")
+    assert allocated?(view, open, "12")
+    assert has_element?(view, "#payment-invoice-#{draft.id}")
+    assert has_element?(view, "#payment-invoice-#{legacy.id}")
+    for invoice <- excluded, do: refute(has_element?(view, "#payment-invoice-#{invoice.id}"))
+
+    validate(view, ctx.customer.id, "EUR", "12")
+    refute has_element?(view, "#payment-invoices")
+    validate(view, ctx.customer.id, "USD", "12")
+    assert allocated?(view, open, "")
+    toggle(view, draft)
+    assert allocated?(view, draft, "25")
+
+    send(view.pid, {"customer_selected", %{id: other.id}})
+    assert has_element?(view, "#payment-invoice-#{other_invoice.id}")
+    refute has_element?(view, "#payment-invoice-#{draft.id}")
+    toggle(view, other_invoice)
+    assert has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="25"]))
+
+    {:ok, foreign_view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{foreign.id}")
+    refute has_element?(foreign_view, "#payment-invoice-#{foreign.id}")
+    refute has_element?(foreign_view, "#payment-invoices input[checked]")
+  end
+
+  test "the invoice read applies tenant and actor restrictions to exact and paged reads", ctx do
+    invoice = invoice(ctx)
+    {_, other_tenant, _, other_actor} = Backfill.AccountsFixtures.admin_fixture()
+    args = %{customer_id: ctx.customer.id, functional_currency: "USD"}
+    page = [offset: 0, limit: 1]
+
+    assert %{results: [%{id: id}]} =
+             Finance.list_payment_invoices!(args, [page: page] ++ ctx.opts)
+
+    assert id == invoice.id
+
+    assert %{results: []} =
+             Finance.list_payment_invoices!(args,
+               actor: other_actor,
+               tenant: ctx.tenant.id,
+               page: page
+             )
+
+    assert %{results: []} =
+             Finance.list_payment_invoices!(args,
+               actor: other_actor,
+               tenant: other_tenant.id,
+               page: page
+             )
+
+    other_invoice = invoice(%{ctx | tenant: other_tenant, customer: customer(other_tenant)})
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{other_invoice.id}")
+    refute has_element?(view, "#payment-invoices")
+  end
+
+  test "stable pages retain selections and recheck off-page balances before saving", ctx do
+    invoices = for _ <- 1..51, do: invoice(ctx)
+    ordered = Enum.sort_by(invoices, & &1.id)
+    first = hd(ordered)
+    last = List.last(ordered)
+    {:ok, view, _} = live(ctx.conn, ~p"/payments")
+    track_invoice_reads(view.pid)
+    render_patch(view, ~p"/payments/new")
+    refute_received :invoice_read
+    validate(view, ctx.customer.id, "USD", "")
+    assert_received :invoice_read
+    refute_received :invoice_read
+
+    assert invoice_ids(view) == Enum.map(Enum.take(ordered, 50), & &1.id)
+    toggle(view, first)
+    next_page(view)
+    assert invoice_ids(view) == [last.id]
+    assert has_element?(view, "#payment-invoices-next[disabled]")
+    render_hook(view, "toggle_invoice", %{"invoice-id" => first.id})
+    render_hook(view, "toggle_invoice", %{"invoice-id" => last.id, "amount" => "999"})
+    assert allocated?(view, last, "25")
+    assert has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="50"]))
+
+    view |> element("#payment-invoices-previous") |> render_click()
+    assert allocated?(view, first, "25")
+    assert has_element?(view, "#payment-invoices-previous[disabled]")
+    Finance.update_invoice!(last, %{balance_due: Decimal.new(10)}, ctx.opts)
+    send(view.pid, {"deposit_account_selected", %{id: Ecto.UUID.generate()}})
+    view |> form("#payment-form") |> render_submit()
+    assert has_element?(view, "[role=alert]", "only 10 is due")
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+
+    next_page(view)
+    assert allocated?(view, last, "25")
+    validate(view, ctx.customer.id, "EUR", "50")
+    validate(view, ctx.customer.id, "USD", "50")
+    assert allocated?(view, first, "")
+    assert has_element?(view, "#payment-invoices-previous[disabled]")
+  end
+
+  test "auto-apply starts at the oldest date on any page and crosses 200 open invoices", ctx do
+    older =
+      for _ <- 1..200,
+          do: invoice(ctx, %{document_date: ~D[2025-12-31], total_amount: Decimal.new(1)})
+
+    first = Enum.min_by(older, & &1.id)
+    target = invoice(ctx, %{document_date: ~D[2026-01-01]})
+    undated = invoice(ctx, %{document_date: nil})
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{target.id}")
+    assert allocated?(view, target, "25")
+    assert allocated?(view, first, "")
+
+    for _ <- 1..4, do: next_page(view)
+    assert has_element?(view, "#payment-invoice-#{undated.id}")
+    validate(view, ctx.customer.id, "USD", "200.5")
+    view |> element("#payment-auto-apply") |> render_click()
+    assert has_element?(view, "#payment-form nav", "201 selected")
+    assert allocated?(view, undated, "")
+    assert has_element?(view, "#payment-form-totals-panel", "$200.50")
+
+    for _ <- 1..4, do: view |> element("#payment-invoices-previous") |> render_click()
+    assert allocated?(view, first, "1")
+    assert allocated?(view, target, "0.5")
+
+    track_invoice_reads(view.pid)
+    validate(view, ctx.customer.id, "USD", "0.25")
+    view |> element("#payment-auto-apply") |> render_click()
+    assert_received :invoice_read
+    refute_received :invoice_read
+    assert allocated?(view, first, "0.25")
+    assert allocated?(view, target, "")
+    assert has_element?(view, "#payment-form nav", "1 selected")
+  end
+
+  test "editing prioritizes a paid invoice and restores this payment's own balance", ctx do
+    for _ <- 1..51, do: invoice(ctx)
+
+    paid =
+      invoice(ctx, %{
+        document_date: ~D[2026-06-01],
+        payment_status: :paid,
+        balance_due: Decimal.new(0)
+      })
+
+    payment = payment(ctx, %{})
+    edge(ctx, payment, paid, "active")
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    assert allocated?(edit, paid, "5")
+    assert has_element?(edit, ~s(#payment-invoice-#{paid.id} input[max="5"]))
+    toggle(edit, paid)
+    next_page(edit)
+    edit |> element("#payment-invoices-previous") |> render_click()
+    assert allocated?(edit, paid, "")
+    toggle(edit, paid)
+    assert allocated?(edit, paid, "5")
+  end
+
+  test "auto-apply on edit uses only the remaining balance plus this payment's own allocation",
+       ctx do
+    partial = invoice(ctx, %{payment_status: :partially_paid, balance_due: Decimal.new(10)})
+    newer = invoice(ctx, %{document_date: ~D[2026-06-01]})
+
+    payment =
+      payment(ctx, %{
+        "allocations" => [
+          %{"invoice_id" => partial.id, "allocation_id" => "prior", "amount" => "5"}
+        ]
+      })
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    assert allocated?(edit, partial, "5")
+    edit |> element("#payment-auto-apply") |> render_click()
+    assert allocated?(edit, partial, "15")
+    assert allocated?(edit, newer, "10")
+  end
+
   test "detail and edit resolve legacy source IDs in the payment connection and UUIDs exactly",
        ctx do
     connection_id = ConnectionDefaults.ensure_api_connection_id!(ctx.tenant)
@@ -127,6 +334,26 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     assert invoice.id == first.id
   end
 
+  defp validate(view, customer_id, currency, amount) do
+    render_change(view, "validate", %{
+      "payment" => %{"customer_id" => customer_id, "currency" => currency, "amount" => amount}
+    })
+  end
+
+  defp invoice_ids(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#payment-invoices [phx-click=toggle_invoice]")
+    |> LazyHTML.attribute("phx-value-invoice-id")
+  end
+
+  defp toggle(view, invoice) do
+    view |> element("#payment-invoice-#{invoice.id} [phx-click=toggle_invoice]") |> render_click()
+  end
+
+  defp next_page(view), do: view |> element("#payment-invoices-next") |> render_click()
+
   defp linked?(view, invoice),
     do: has_element?(view, ~s(#payment-applied-invoices a[href="/invoices/#{invoice.id}"]))
 
@@ -137,16 +364,21 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
         ~s(#payment-form input[name="allocation_#{invoice.id}"][value="#{amount}"])
       )
 
-  defp track_invoice_reads do
+  defp track_invoice_reads(pid \\ self()) do
     handler = {__MODULE__, make_ref()}
 
     :ok =
-      :telemetry.attach(handler, [:backfill, :repo, :query], &__MODULE__.track_invoices/4, self())
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.track_invoices/4,
+        {self(), pid}
+      )
 
     on_exit(fn -> :telemetry.detach(handler) end)
   end
 
-  def track_invoices(_, _, %{source: "finance_invoices"}, receiver) when receiver == self(),
+  def track_invoices(_, _, %{source: "finance_invoices"}, {receiver, pid}) when pid == self(),
     do: send(receiver, :invoice_read)
 
   def track_invoices(_, _, _, _), do: :ok

@@ -19,6 +19,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Resources.CanonicalVersion
   alias BackfillWeb.Canonical.PaymentLive.Allocations
+  alias BackfillWeb.Canonical.PaymentLive.Invoices
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
@@ -91,65 +92,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         |> assign(:selected_payment, nil)
         |> assign(:payment_detail_calculation, nil)
     end
-  end
-
-  # ============================================================================
-  # Invoice Lookups
-  # ============================================================================
-
-  def find_invoice_by_id(invoice_id, tenant_id, actor) do
-    case Finance.get_canonical_invoice(invoice_id, tenant: tenant_id, actor: actor) do
-      {:ok, invoice} -> invoice
-      _ -> nil
-    end
-  end
-
-  def prefill_from_invoice(socket, nil), do: socket
-  def prefill_from_invoice(socket, ""), do: socket
-
-  def prefill_from_invoice(socket, invoice_id) do
-    tenant_id = socket.assigns.tenant.id
-
-    case find_invoice_by_id(invoice_id, tenant_id, socket.assigns[:actor]) do
-      nil ->
-        socket
-
-      invoice ->
-        balance_due = calculate_invoice_balance(invoice, tenant_id, socket.assigns[:actor])
-        amount_str = Decimal.to_string(balance_due)
-        invoice_key = invoice.id
-
-        socket =
-          socket
-          |> assign(:selected_customer_id, invoice.customer_id || "")
-          |> assign(
-            :form,
-            Phoenix.Component.to_form(%{
-              "amount" => amount_str,
-              "currency" => invoice.currency,
-              "customer_id" => invoice.customer_id || "",
-              "occurred_at" => Date.to_iso8601(Date.utc_today()),
-              "payment_method" => "",
-              "reference_number" => ""
-            })
-          )
-          |> load_customer_invoices(invoice.customer_id || "")
-
-        if Enum.any?(socket.assigns.customer_invoices, &(&1.id == invoice_key)) do
-          socket
-          |> assign(:selected_invoices, MapSet.new([invoice_key]))
-          |> assign(:allocations, %{invoice_key => amount_str})
-        else
-          socket
-        end
-    end
-  end
-
-  def calculate_invoice_balance(invoice, _tenant_id, _actor) do
-    # Use the balance_due maintained by InvoiceBalanceService, which accounts
-    # for both payments and credit memo applications via :settles edges.
-    (invoice.balance_due || invoice.total_amount || Decimal.new(0))
-    |> Decimal.max(Decimal.new(0))
   end
 
   # ============================================================================
@@ -234,53 +176,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
     assign(socket, :deposit_account_options, options)
   end
 
-  def load_all_invoices(socket) do
-    tenant = socket.assigns.tenant
-
-    invoices =
-      Backfill.Resources.Finance.Invoice
-      |> Query.for_read(:read, %{}, actor: socket.assigns[:actor], tenant: tenant.id)
-      |> Query.filter(approval_status in [:draft, :approved])
-      |> Query.sort(document_date: :asc)
-      |> Query.limit(200)
-      |> Ash.read!()
-
-    invoices_with_balance =
-      Enum.map(invoices, fn invoice ->
-        balance = calculate_invoice_balance(invoice, tenant.id, socket.assigns[:actor])
-        Map.put(invoice, :balance_due, balance)
-      end)
-
-    assign(socket, :all_invoices, invoices_with_balance)
-  end
-
-  def load_customer_invoices(socket, "") do
-    assign(socket, :customer_invoices, [])
-  end
-
-  def load_customer_invoices(socket, nil) do
-    assign(socket, :customer_invoices, [])
-  end
-
-  def load_customer_invoices(socket, customer_id) do
-    form_mode = socket.assigns[:form_mode]
-    current_allocations = socket.assigns[:allocations] || %{}
-    currency = socket.assigns.form[:currency].value
-    functional_currency = socket.assigns.tenant.functional_currency
-
-    customer_invoices =
-      socket.assigns.all_invoices
-      |> Enum.filter(fn invoice ->
-        currency == functional_currency and invoice.customer_id == customer_id and
-          invoice.currency == currency and
-          ((invoice.payment_status != :paid and
-              Decimal.gt?(invoice.balance_due, Decimal.new(0))) or
-             (form_mode == :edit and Map.has_key?(current_allocations, invoice.id)))
-      end)
-
-    assign(socket, :customer_invoices, customer_invoices)
-  end
-
   def load_payment_for_edit(socket, payment_id) do
     case Finance.get_canonical_payment(payment_id,
            tenant: socket.assigns.tenant.id,
@@ -310,8 +205,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         |> assign(:original_allocations, allocations)
         |> assign(:allocation_ids, allocation_ids)
         |> assign(:unresolved_allocations?, unresolved?)
-        |> assign(:selected_invoices, MapSet.new(Map.keys(allocations)))
-        |> load_customer_invoices(customer_id)
+        |> assign(:explicit_invoice_id, nil)
+        |> Invoices.load_page()
         |> assign(:deposit_account_id, payment.deposit_account_id)
 
       {:error, _} ->

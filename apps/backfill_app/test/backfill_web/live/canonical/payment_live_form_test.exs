@@ -7,49 +7,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.FormTest do
   """
   use ExUnit.Case, async: true
 
-  alias BackfillWeb.Canonical.PaymentLive.{Data, Form}
-
-  test "invoice choices use the payment and company currency and clear on currency changes" do
-    customer_id = Ecto.UUID.generate()
-
-    invoice = %{
-      id: Ecto.UUID.generate(),
-      customer_id: customer_id,
-      currency: "USD",
-      payment_status: :unpaid,
-      balance_due: Decimal.new("100")
-    }
-
-    foreign = %{invoice | id: Ecto.UUID.generate(), currency: "EUR"}
-    other_customer = %{invoice | id: Ecto.UUID.generate(), customer_id: Ecto.UUID.generate()}
-    params = Form.default_payment_form_data("USD") |> Map.put("customer_id", customer_id)
-
-    socket =
-      %Phoenix.LiveView.Socket{}
-      |> Phoenix.Component.assign(%{
-        tenant: %{functional_currency: "USD"},
-        form_mode: :new,
-        form: Phoenix.Component.to_form(params),
-        selected_customer_id: customer_id,
-        all_invoices: [invoice, foreign, other_customer],
-        allocations: %{invoice.id => "100"},
-        selected_invoices: MapSet.new([invoice.id])
-      })
-      |> Data.load_customer_invoices(customer_id)
-
-    assert Enum.map(socket.assigns.customer_invoices, & &1.id) == [invoice.id]
-
-    assert {:noreply, changed} =
-             Form.handle_validate(%{"payment" => Map.put(params, "currency", "EUR")}, socket)
-
-    assert changed.assigns.allocations == %{}
-    assert changed.assigns.selected_invoices == MapSet.new()
-    assert changed.assigns.customer_invoices == []
-
-    assert {:noreply, restored} = Form.handle_validate(%{"payment" => params}, changed)
-    assert Enum.map(restored.assigns.customer_invoices, & &1.id) == [invoice.id]
-    assert restored.assigns.allocations == %{}
-  end
+  alias BackfillWeb.Canonical.PaymentLive.Form
 
   describe "total_allocated/1" do
     test "returns zero for empty allocations" do

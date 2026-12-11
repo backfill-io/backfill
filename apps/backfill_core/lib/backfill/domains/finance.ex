@@ -24,6 +24,7 @@ defmodule Backfill.Domains.Finance do
     resource Backfill.Resources.Finance.Invoice do
       define(:get_canonical_invoice, action: :read, get_by: [:id])
       define(:list_canonical_invoices, action: :read)
+      define(:list_payment_invoices, action: :eligible_for_payment)
       define(:update_invoice, action: :update)
       define(:mark_invoice_paid, action: :mark_paid)
       define(:attach_invoice_file, action: :attach_file)

@@ -142,6 +142,21 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
         }
       end)
 
+    # The retained earnings section also includes posted balances already in equity_rows.
+    earnings_rows =
+      for {name, amount} <- [
+            {"Prior Period Earnings", report.prior_earnings},
+            {"Net Income", report.net_income}
+          ],
+          not Decimal.eq?(amount, Decimal.new(0)) do
+        %{
+          section: "Equity",
+          account_code: "",
+          account_name: name,
+          balance: decimal_to_string(amount)
+        }
+      end
+
     summary_rows = [
       %{
         section: "Summary",
@@ -163,7 +178,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
       }
     ]
 
-    asset_rows ++ liability_rows ++ equity_rows ++ summary_rows
+    asset_rows ++ liability_rows ++ equity_rows ++ earnings_rows ++ summary_rows
   end
 
   defp decimal_to_string(nil), do: ""

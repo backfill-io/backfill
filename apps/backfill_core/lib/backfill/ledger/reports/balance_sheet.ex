@@ -132,6 +132,7 @@ defmodule Backfill.Ledger.Reports.BalanceSheet do
       total_assets: total_assets,
       total_liabilities: total_liabilities,
       total_equity: total_equity,
+      prior_earnings: prior_earnings,
       net_income: net_income,
       balanced?: balanced?
     }

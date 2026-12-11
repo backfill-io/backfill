@@ -4,6 +4,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
   use BackfillWeb.ConnCase, async: true
 
   import Backfill.ApiClientsFixtures
+  import BackfillWeb.ReconciliationFixtures, only: [gl_account!: 2]
 
   alias Backfill.Domains.{Ledger, Platform}
   alias Backfill.Repo
@@ -244,6 +245,73 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
           assert csv =~ "Summary,,Total Equity,25"
         end
       end
+    end
+
+    test "balance sheet data and export reconcile posted equity and both years of earnings", %{
+      conn: conn
+    } do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      tenant = client.tenant
+
+      gl_account!(tenant, %{code: "1000", name: "Cash"})
+      gl_account!(tenant, %{code: "4000", name: "Sales", type: "revenue", sub_type: "income"})
+
+      gl_account!(tenant, %{
+        code: "3000",
+        name: "Retained Earnings",
+        type: "equity",
+        sub_type: "retained_earnings"
+      })
+
+      for {date, credit, amount} <- [
+            {~D[2025-01-01], "3000", 10},
+            {~D[2025-11-01], "4000", 20},
+            {~D[2026-02-01], "4000", 30}
+          ] do
+        amount = Decimal.new(amount)
+
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: tenant.id,
+            entry_date: date,
+            status: :posted,
+            lines: [
+              %{tenant_id: tenant.id, line_number: 1, account_code: "1000", debit_amount: amount},
+              %{tenant_id: tenant.id, line_number: 2, account_code: credit, credit_amount: amount}
+            ]
+          },
+          tenant: tenant.id
+        )
+      end
+
+      view =
+        saved_view_fixture(tenant, %{
+          scope: :ledger_balance_sheet,
+          filters: %{"as_of_date" => "2026-02-28"}
+        })
+
+      path = "/v1/datasets/#{view.id}"
+      page = conn |> bearer_auth(client) |> get("#{path}/data?format=csv") |> response(200)
+
+      assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => 7}} =
+               build_conn() |> bearer_auth(client) |> post("#{path}/export") |> json_response(201)
+
+      cleanup_export(view, id)
+      assert build_conn() |> get(url) |> response(200) == page
+
+      amounts =
+        for line <- String.split(page, "\n"),
+            [section, _, name, amount] = String.split(line, ","),
+            section == "Equity" or name == "Total Equity" do
+          {name, Decimal.to_integer(Decimal.new(amount))}
+        end
+
+      assert amounts == [
+               {"Retained Earnings", 10},
+               {"Prior Period Earnings", 20},
+               {"Net Income", 30},
+               {"Total Equity", 60}
+             ]
     end
 
     test "invalid statement filters return validation errors and leave no file", %{conn: conn} do

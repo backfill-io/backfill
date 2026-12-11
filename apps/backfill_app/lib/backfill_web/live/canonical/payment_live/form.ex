@@ -62,6 +62,14 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
       )
 
     cond do
+      socket.assigns.unresolved_allocations? ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Cannot save because an existing invoice allocation could not be resolved."
+         )}
+
       is_nil(deposit_account_id) or deposit_account_id == "" ->
         {:noreply, put_flash(socket, :error, "Deposit account is required")}
 

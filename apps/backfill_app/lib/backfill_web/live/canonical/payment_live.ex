@@ -105,6 +105,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:allocations, %{})
      |> assign(:original_allocations, %{})
      |> assign(:allocation_ids, %{})
+     |> assign(:unresolved_allocations?, false)
      # Deposit account state
      |> assign(:deposit_account_id, nil)
      |> assign(:deposit_account_options, [])
@@ -162,6 +163,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           |> assign(:allocations, %{})
           |> assign(:original_allocations, %{})
           |> assign(:allocation_ids, %{})
+          |> assign(:unresolved_allocations?, false)
           |> assign(:return_to, return_to)
           |> Data.load_customer_invoices(customer_id)
           |> Data.prefill_from_invoice(invoice_id)

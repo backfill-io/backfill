@@ -141,7 +141,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       view =
         saved_view_fixture(client.tenant, %{
           scope: :customers,
-          filters: %{"source_filter" => "api"},
+          filters: %{"q" => "ed", "source" => "api"},
           sort: %{"by" => "name", "order" => "desc"}
         })
 
@@ -150,8 +150,8 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
           """
           INSERT INTO finance_customers (tenant_id, source_system, source_id, name)
           SELECT $1, CASE WHEN n = 0 THEN 'manual' ELSE 'api' END,
-                 n::text, CASE WHEN n = 1 THEN 'Zed' ELSE 'Same name' END
-          FROM generate_series(0, 10001) n
+                 n::text, CASE WHEN n = 1 THEN 'Zed' WHEN n = 10002 THEN 'Anna' ELSE 'Fred' END
+          FROM generate_series(0, 10002) n
           """,
           [Ecto.UUID.dump!(view.tenant_id)]
         )

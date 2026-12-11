@@ -923,6 +923,19 @@ defmodule Backfill.SavedViews.DatasetExecutorTest do
       assert {:ok, %{rows: [row], total_count: 1}} =
                DatasetExecutor.execute(view, tenant.id, limit: 10, offset: 0)
 
+      for filters <- [
+            %{"q" => "missing-sku"},
+            %{"active" => "false"},
+            %{"active_filter" => "false"},
+            %{"search" => "missing-sku"}
+          ] do
+        assert {:ok, %{rows: [], total_count: 0}} =
+                 DatasetExecutor.execute(%{view | filters: filters}, tenant.id,
+                   limit: 10,
+                   offset: 0
+                 )
+      end
+
       assert row["product_id"] == "item-dataset-1"
       assert row["name"] == "Dataset Item"
       assert row["sku"] == "ITEM-DATASET"

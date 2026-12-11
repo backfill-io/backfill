@@ -22,8 +22,9 @@ defmodule BackfillWeb.Components.SearchableSelect do
   ## Options format
 
   For customer and vendor directories, pass `party_source` as
-  `{:customer | :vendor, tenant_id, actor}`. The picker resolves the selected
-  label separately and only loads suggestions on open or search.
+  `{:customer | :vendor, tenant_id, actor}`. Use `:bill_vendor` for bill forms
+  that may contain a legacy vendor source reference. The picker resolves the
+  selected label separately and only loads suggestions on open or search.
 
   For local choices, pass `options` as a list of maps with :id and :name keys
   (and optional :secondary):

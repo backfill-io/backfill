@@ -62,7 +62,12 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
       |> assign(:page_title, "Vendor Bill • #{bill.document_number || truncate_id(bill.id)}")
       |> assign(
         :bill_vendor,
-        DirectoryList.selected_party(:vendor, tenant.id, socket.assigns.actor, bill.vendor_id)
+        DirectoryList.selected_party(
+          :bill_vendor,
+          tenant.id,
+          socket.assigns.actor,
+          bill.vendor_id
+        )
       )
       |> assign(:bill_payments, bill_payments)
       |> assign(:bill_line_items, line_items)

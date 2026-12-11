@@ -16,7 +16,7 @@ defmodule BackfillWeb.Canonical.VendorBillFormLiveTest do
         %{
           tenant_id: tenant.id,
           source_system: "manual",
-          source_id: "vendor-#{System.unique_integer([:positive])}",
+          source_id: Ecto.UUID.generate(),
           name: "Vendor Bill Test Vendor"
         },
         tenant: tenant.id
@@ -101,6 +101,25 @@ defmodule BackfillWeb.Canonical.VendorBillFormLiveTest do
       {:ok, _view, html} = live(conn, ~p"/vendor-bills/#{bill.id}/edit")
 
       assert html =~ "Edit Bill"
+    end
+
+    test "a UUID-shaped vendor source ID resolves on the bill and prefills the payment", %{
+      conn: conn,
+      bill: bill,
+      vendor: vendor
+    } do
+      refute vendor.id == vendor.source_id
+      {:ok, editor, _} = live(conn, ~p"/vendor-bills/#{bill.id}/edit")
+      assert has_element?(editor, "#vendor-select-input[value='#{vendor.name}']")
+
+      assert has_element?(
+               editor,
+               "#vendor-select input[type=hidden][value='#{vendor.source_id}']"
+             )
+
+      {:ok, payment, _} = live(conn, ~p"/bill-payments/new?bill_id=#{bill.id}")
+      assert has_element?(payment, "#vendor-select-input[value='#{vendor.name}']")
+      assert has_element?(payment, "#vendor-select input[type=hidden][value='#{vendor.id}']")
     end
 
     test "shows update bill button in edit mode", %{conn: conn, bill: bill} do

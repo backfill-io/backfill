@@ -172,7 +172,7 @@ defmodule Backfill.Finance.DirectoryList do
   end
 
   @picker_limit 50
-  @party_resources %{customer: Customer, vendor: Vendor}
+  @party_resources %{customer: Customer, vendor: Vendor, bill_vendor: Vendor}
 
   @doc "Only the labels referenced by the current page, never the whole directory."
   def page_parties(resource, tenant_id, actor, ids) when resource in [Customer, Vendor] do
@@ -204,15 +204,23 @@ defmodule Backfill.Finance.DirectoryList do
   @doc "Resolve an existing selection independently of the search window."
   def selected_party(_type, _tenant_id, _actor, value) when value in [nil, ""], do: nil
 
-  def selected_party(type, tenant_id, actor, value) do
-    query = picker_query(type, tenant_id, actor)
+  # Legacy bills can reference vendor.source_id, which can itself look like a UUID.
+  # Prefer the canonical ID and keep this fallback out of UUID-only filters and forms.
+  def selected_party(:bill_vendor, tenant_id, actor, value) when is_binary(value) do
+    selected_party(:vendor, tenant_id, actor, value) ||
+      :vendor
+      |> picker_query(tenant_id, actor)
+      |> Query.filter(source_id == ^value)
+      |> selected_option(tenant_id, actor)
+  end
 
+  def selected_party(type, tenant_id, actor, value) do
     case party_id(value) do
       {:ok, id} ->
-        query |> Query.filter(id == ^id) |> selected_option(tenant_id, actor)
-
-      :error when type == :vendor and is_binary(value) ->
-        query |> Query.filter(source_id == ^value) |> selected_option(tenant_id, actor)
+        type
+        |> picker_query(tenant_id, actor)
+        |> Query.filter(id == ^id)
+        |> selected_option(tenant_id, actor)
 
       :error ->
         nil

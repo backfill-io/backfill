@@ -220,12 +220,12 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
 
   defp vendor_uuid(socket, reference) do
     case DirectoryList.selected_party(
-           :vendor,
+           :bill_vendor,
            socket.assigns.tenant.id,
            socket.assigns.actor,
            reference
          ) do
-      nil -> reference || ""
+      nil -> ""
       vendor -> vendor.id
     end
   end

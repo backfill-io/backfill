@@ -33,7 +33,7 @@ defmodule BackfillWeb.Components.SearchableSelectPartyTest do
       id: "vendor",
       name: "bill[vendor_id]",
       value: first.source_id,
-      party_source: {:vendor, tenant.id, actor},
+      party_source: {:bill_vendor, tenant.id, actor},
       on_select: "selected"
     }
 
@@ -71,6 +71,23 @@ defmodule BackfillWeb.Components.SearchableSelectPartyTest do
     assert_received {"selected", %{id: ^id, name: "Second vendor"}}
   end
 
+  test "bill vendor references prefer exact IDs and reject ambiguous source IDs", ctx do
+    id = ctx.first.id
+    tenant_id = ctx.tenant.id
+
+    for reference <- [id, ctx.second.source_id] do
+      Ledger.create_canonical_vendor!(
+        %{tenant_id: tenant_id, name: "Other vendor", source_system: "qbo", source_id: reference},
+        tenant: tenant_id,
+        actor: ctx.actor
+      )
+    end
+
+    assert %{id: ^id} = DirectoryList.selected_party(:bill_vendor, tenant_id, ctx.actor, id)
+    refute DirectoryList.selected_party(:bill_vendor, tenant_id, ctx.actor, ctx.second.source_id)
+    refute DirectoryList.selected_party(:vendor, tenant_id, ctx.actor, ctx.first.source_id)
+  end
+
   test "all directory reads require tenant membership and finance read permission", ctx do
     id = ctx.first.id
     tenant_id = ctx.tenant.id
@@ -93,7 +110,7 @@ defmodule BackfillWeb.Components.SearchableSelectPartyTest do
     opened = event(picker, "search", %{"value" => "Second"})
 
     {:ok, changed} =
-      SearchableSelect.update(%{party_source: {:vendor, second.tenant_id, outsider}}, opened)
+      SearchableSelect.update(%{party_source: {:bill_vendor, second.tenant_id, outsider}}, opened)
 
     assert matches?(changed, "#vendor-input[data-selected-label=''][aria-expanded=false]")
     event(changed, "select", %{"id" => second.id})

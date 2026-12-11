@@ -717,13 +717,10 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   # A status change can move the selection off the list while it is still readable.
   def retain_readable_detail(
         %{assigns: %{selected_id: id, detail_source: source}} = socket,
-        inbox_tasks,
-        transactions
+        items
       )
       when is_binary(id) and source in [:inbox_task, :bank_transaction] do
-    records = if source == :bank_transaction, do: transactions, else: inbox_tasks
-
-    if Enum.any?(records, &(&1.id == id)) or
+    if Enum.any?(items, &(&1.source == source and &1.id == id)) or
          match?(
            {:ok, _},
            read_detail(source, id, socket.assigns.tenant.id, socket.assigns[:actor])
@@ -734,7 +731,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  def retain_readable_detail(socket, _inbox_tasks, _transactions), do: socket
+  def retain_readable_detail(socket, _items), do: socket
 
   defp read_detail(:bank_transaction, id, tenant_id, actor) do
     Banking.get_bank_transaction(id, tenant: tenant_id, actor: actor, authorize?: true)

@@ -116,6 +116,29 @@ defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
     assert Inbox.get_task!(task.id, tenant: tenant.id).status == :resolved
   end
 
+  test "a selected task survives moving off page and is cleared when it disappears", %{
+    task: task,
+    inbox_socket: socket,
+    tenant: tenant
+  } do
+    selected =
+      socket
+      |> TaskActions.select_task(task.id)
+      |> Phoenix.Component.assign(%{per_page: 1, page: 1, sort_field: "title", sort_dir: :asc})
+      |> TaskFiltering.load_tasks()
+
+    assert [%{source: :bank_transaction}] = selected.assigns.tasks
+    assert selected.assigns.detail.id == task.id
+    assert selected.assigns.selected_id == task.id
+    assert selected.assigns.total_pages == 2
+
+    Inbox.delete_task!(task, tenant: tenant.id)
+    refreshed = TaskFiltering.load_tasks(selected)
+    assert refreshed.assigns.selected_id == nil
+    assert refreshed.assigns.detail == nil
+    assert refreshed.assigns.total_pages == 1
+  end
+
   test "filtering a readable transaction out of the list preserves the open detail", %{
     transaction: transaction,
     inbox_socket: socket
@@ -131,6 +154,7 @@ defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
       |> TaskFiltering.load_tasks()
 
     assert filtered.assigns.tasks == []
+    assert filtered.assigns.status_counts == %{open: 2, resolved: 0, dismissed: 0, all: 2}
     assert filtered.assigns.detail.id == transaction.id
     assert filtered.assigns.categorize_form == %{"category" => "edited"}
 

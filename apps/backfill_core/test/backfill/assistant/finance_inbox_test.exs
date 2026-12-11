@@ -111,6 +111,48 @@ defmodule Backfill.Assistant.FinanceInboxTest do
              FinanceInbox.list(ctx.actor, %{"status" => "resolved"})
   end
 
+  test "the list tool caps the newest mixed results and searches the assistant description",
+       ctx do
+    for n <- 1..26 do
+      Inbox.create_task!(
+        %{
+          tenant_id: ctx.actor.tenant.id,
+          title: "Draft #{n}",
+          task_type: :payment_review
+        },
+        Assistant.opts(ctx.actor)
+      )
+    end
+
+    transaction = pending_transaction!(ctx.actor.tenant, "expense")
+
+    assert {:ok, %{inbox_items: [first | rest], total: 28}} =
+             Tools.execute("list_inbox_items", %{}, ctx.actor, ctx.turn, nil)
+
+    assert length(rest) == 24
+
+    assert first == %{
+             type: "bank_transaction",
+             id: transaction.id,
+             date: transaction.posted_at,
+             title: "Coffee supplies",
+             description: "USD -42.00 · needs categorization",
+             transaction_type: "expense",
+             status: :open
+           }
+
+    assert Enum.map(rest, & &1.title) == Enum.map(26..3//-1, &"Draft #{&1}")
+
+    assert {:ok, %{inbox_items: [^first], total: 1}} =
+             FinanceInbox.list(ctx.actor, %{"query" => "SUPPLIES usd -42"})
+
+    assert {:ok, %{inbox_items: drafts, total: 26}} =
+             FinanceInbox.list(ctx.actor, %{"category" => "drafts"})
+
+    assert length(drafts) == 25
+    assert Enum.all?(drafts, &(&1.task_type == :payment_review and &1.type == "inbox_task"))
+  end
+
   test "keeps pending bill payments in the inbox", ctx do
     transaction = pending_transaction!(ctx.actor.tenant, "bill_payment")
 

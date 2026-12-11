@@ -8,46 +8,53 @@ defmodule Backfill.Assistant.FinanceInbox do
   inbox review form. The user still creates the invoice from the inbox.
   """
   import Ecto.Query
-  alias Ash.Resource.Info, as: ResourceInfo
-  alias Backfill.{Assistant, DocumentExtractionEvidence, Repo}
+  alias Backfill.{Actor, Assistant, DocumentExtractionEvidence, Repo}
   alias Backfill.Assistant.{Attachments, RecordContext}
-  alias Backfill.Domains.{Banking, Finance, Import, Inbox, Ledger}
+  alias Backfill.Domains.{Finance, Import, Inbox, Ledger}
+  alias Backfill.Inbox.Query, as: InboxQuery
   alias Backfill.Money.Currency
   alias Backfill.Resources.Inbox.Task
 
-  require Ash.Query
-
   @limit 25
-  @statuses %{
-    "open" => [:open, :in_progress],
-    "resolved" => [:resolved],
-    "dismissed" => [:dismissed]
-  }
-  @task_types %{
-    "transactions" => [],
-    "documents" => [:document_review],
-    "drafts" => [:journal_entry_review, :payment_review],
-    "errors" => [:import_error, :policy_failure]
-  }
   @header_fields ~w(customer_id invoice_number invoice_date due_date terms currency notes)
 
   @doc "Lists inbox items the way the Finance Inbox page does, newest first."
   def list(actor, input) do
-    category = input["category"] || "all"
-    status = input["status"] || "open"
-    text = String.downcase(input["query"] || "")
+    opts = [
+      surface: :assistant,
+      category:
+        if(input["category"] == "documents", do: "document_review", else: input["category"]),
+      status: input["status"] || "open",
+      search: input["query"],
+      sort: {"date", :desc},
+      per_page: @limit
+    ]
 
-    with {:ok, transactions} <- transactions(actor, category, status),
-         {:ok, tasks} <- tasks(actor, category, status) do
-      items =
-        (transactions ++ tasks)
-        |> Enum.filter(
-          &String.contains?(String.downcase("#{&1.title} #{&1[:description]}"), text)
-        )
-        |> Enum.sort_by(& &1.date, {:desc, DateTime})
-
-      {:ok, %{inbox_items: Enum.take(items, @limit), total: length(items)}}
+    with {:ok, page} <- InboxQuery.page(Actor.tenant_id(actor), actor, opts) do
+      {:ok, %{inbox_items: Enum.map(page.items, &summary/1), total: page.total_count}}
     end
+  end
+
+  defp summary(%{source: :bank_transaction} = item) do
+    item
+    |> Map.take([:id, :title, :description, :transaction_type, :status, :date])
+    |> Map.put(:type, "bank_transaction")
+  end
+
+  defp summary(%{source: :inbox_task} = item) do
+    item
+    |> Map.take([
+      :id,
+      :task_type,
+      :document_type,
+      :title,
+      :description,
+      :status,
+      :priority,
+      :date
+    ])
+    |> Map.put(:type, "inbox_task")
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
   @doc "Reads one inbox task or bank transaction, optionally with the task's source file."
@@ -118,63 +125,6 @@ defmodule Backfill.Assistant.FinanceInbox do
         _ -> total
       end
     end)
-  end
-
-  defp transactions(actor, category, status)
-       when category in ["all", "transactions"] and status in ["open", "all"] do
-    with {:ok, transactions} <-
-           Banking.list_bank_transactions_needing_attention(Assistant.opts(actor)) do
-      {:ok,
-       Enum.map(transactions, fn transaction ->
-         %{
-           id: transaction.id,
-           type: "bank_transaction",
-           title: transaction.merchant_name || transaction.description || "Bank transaction",
-           description: "#{transaction.currency} #{transaction.amount} · needs categorization",
-           transaction_type: transaction.transaction_type,
-           status: :open,
-           date: transaction.posted_at
-         }
-       end)}
-    end
-  end
-
-  defp transactions(_actor, _category, _status), do: {:ok, []}
-
-  defp tasks(actor, category, status) do
-    statuses =
-      @statuses[status] || ResourceInfo.attribute(Task, :status).constraints[:one_of]
-
-    types =
-      @task_types[category] ||
-        ResourceInfo.attribute(Task, :task_type).constraints[:one_of] --
-          [:uncategorized_transaction]
-
-    Task
-    |> Ash.Query.for_read(:read, %{}, Assistant.opts(actor))
-    |> Ash.Query.filter(status in ^statuses and task_type in ^types)
-    |> Ash.read()
-    |> case do
-      {:ok, tasks} ->
-        {:ok,
-         Enum.map(tasks, fn task ->
-           %{
-             id: task.id,
-             type: "inbox_task",
-             task_type: task.task_type,
-             document_type: task.metadata["document_type"],
-             title: task.title,
-             description: task.description,
-             status: task.status,
-             priority: task.priority,
-             date: task.inserted_at
-           }
-           |> Map.reject(fn {_key, value} -> is_nil(value) end)
-         end)}
-
-      error ->
-        error
-    end
   end
 
   defp source_file(actor, %{source_type: "upload", source_id: upload_id})

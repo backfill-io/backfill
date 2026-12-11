@@ -102,6 +102,97 @@ defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
     end
   end
 
+  test "an inbox link opens an eligible off-page transaction and clears it after exclusion", %{
+    inbox_socket: socket,
+    transaction: transaction,
+    tenant: tenant
+  } do
+    socket =
+      Phoenix.Component.assign(socket, %{per_page: 1, sort_field: "title", sort_dir: :desc})
+
+    params = %{"id" => transaction.id}
+
+    assert {:noreply, selected} = BackfillWeb.InboxLive.handle_params(params, "", socket)
+    assert [%{source: :inbox_task}] = selected.assigns.tasks
+    assert selected.assigns.detail_source == :bank_transaction
+    assert selected.assigns.detail.id == transaction.id
+
+    Banking.exclude_bank_transaction!(transaction, %{}, tenant: tenant.id)
+
+    for cleared <- [
+          TaskFiltering.load_tasks(selected),
+          TaskActions.select_task(socket, transaction.id)
+        ] do
+      assert cleared.assigns.selected_id == nil
+      assert cleared.assigns.detail == nil
+      assert cleared.assigns.detail_source == nil
+      assert cleared.assigns.categorize_form == %{}
+    end
+  end
+
+  test "off-page links cannot open transactions outside the status or actor scope", %{
+    inbox_socket: socket,
+    tenant: tenant,
+    task: task,
+    transaction: transaction
+  } do
+    selected = TaskActions.select_task(socket, task.id)
+
+    for attrs <- [
+          %{status_filter: "resolved"},
+          %{actor: Actor.for_api_client(tenant, scopes: ["banking:read"])}
+        ] do
+      cleared =
+        selected
+        |> Phoenix.Component.assign(attrs)
+        |> TaskFiltering.load_tasks()
+        |> TaskActions.select_task(transaction.id)
+
+      assert cleared.assigns.detail == nil
+      assert cleared.assigns.selected_id == nil
+      assert cleared.assigns.detail_source == nil
+    end
+  end
+
+  test "select all follows the visible IDs across equal-size pages", %{
+    inbox_socket: socket,
+    tenant: tenant,
+    task: task
+  } do
+    blocked =
+      Inbox.create_task!(
+        %{
+          tenant_id: tenant.id,
+          task_type: :import_error,
+          title: "Unavailable retry",
+          metadata: %{"workflow" => "document_extraction.invoice"}
+        },
+        tenant: tenant.id
+      )
+
+    socket =
+      socket
+      |> Phoenix.Component.assign(%{
+        selected_ids: MapSet.new(),
+        per_page: 1,
+        sort_field: "title",
+        sort_dir: :desc
+      })
+      |> TaskFiltering.load_tasks()
+
+    assert {:noreply, first} = TaskActions.handle_select_all(socket)
+    assert first.assigns.selected_ids == MapSet.new([blocked.id])
+    assert first.assigns.selected_retry_blocked_ids == first.assigns.selected_ids
+
+    assert {:noreply, next} = TaskActions.handle_next_page(first)
+    assert {:noreply, second} = TaskActions.handle_select_all(next)
+    assert second.assigns.selected_ids == MapSet.new([task.id])
+    assert second.assigns.selected_retry_blocked_ids == MapSet.new()
+
+    assert {:noreply, cleared} = TaskActions.handle_select_all(second)
+    assert cleared.assigns.selected_ids == MapSet.new()
+  end
+
   test "an action by id requires permission to read the task", %{
     tenant: tenant,
     task: task,

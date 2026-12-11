@@ -25,6 +25,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   alias Backfill.Inbox.TaskResolution
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
+  alias Backfill.Resources.Finance.BankTransaction
   alias BackfillWeb.InboxKeyboard
   alias BackfillWeb.InboxLive.CategorizationHandlers
   alias BackfillWeb.InboxLive.DocumentReviewHandlers
@@ -128,7 +129,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     current = socket.assigns.selected_ids
 
     selected_ids =
-      if MapSet.size(current) == MapSet.size(all_ids) do
+      if MapSet.subset?(all_ids, current) do
         MapSet.new()
       else
         all_ids
@@ -643,17 +644,8 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     actor = socket.assigns[:actor]
     old_id = socket.assigns.selected_id
 
-    display_item = Enum.find(socket.assigns.tasks, &(&1.id == id))
-
-    source =
-      case display_item do
-        %{source: source} -> source
-        nil when id == old_id -> socket.assigns[:detail_source] || :inbox_task
-        nil -> :inbox_task
-      end
-
-    case read_detail(source, id, tenant_id, actor) do
-      {:ok, transaction} when source == :bank_transaction ->
+    case read_detail(detail_source(socket.assigns, id), id, tenant_id, actor) do
+      {:ok, %BankTransaction{} = transaction} ->
         socket
         |> unsubscribe_from_task(old_id)
         |> assign(:selected_id, id)
@@ -702,8 +694,37 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
   def retain_readable_detail(socket, _items), do: socket
 
-  defp read_detail(:bank_transaction, id, tenant_id, actor) do
-    Banking.get_bank_transaction(id, tenant: tenant_id, actor: actor, authorize?: true)
+  # Inbox links carry only an ID. A search result may be outside the current page.
+  defp detail_source(assigns, id) do
+    case Enum.find(assigns.tasks, &(&1.id == id)) do
+      %{source: source} ->
+        source
+
+      nil when id == assigns.selected_id and not is_nil(assigns.detail_source) ->
+        assigns.detail_source
+
+      nil
+      when assigns.status_filter in ["open", "all"] and
+             assigns.type_filter in ["all", "transactions"] ->
+        :off_page
+
+      nil ->
+        :inbox_task
+    end
+  end
+
+  defp read_detail(source, id, tenant_id, actor) when source in [:bank_transaction, :off_page] do
+    case Banking.list_bank_transactions_needing_attention(
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true,
+           query: [filter: [id: id], limit: 1]
+         ) do
+      {:ok, [transaction]} -> {:ok, transaction}
+      {:ok, []} when source == :off_page -> get_task(id, tenant_id, actor)
+      {:ok, []} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
   end
 
   defp read_detail(:inbox_task, id, tenant_id, actor), do: get_task(id, tenant_id, actor)

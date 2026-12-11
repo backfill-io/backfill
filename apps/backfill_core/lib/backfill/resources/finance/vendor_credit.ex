@@ -19,7 +19,7 @@ defmodule Backfill.Resources.Finance.VendorCredit do
   use Backfill.ResourceAttachment, record_type: "vendor_credit"
 
   alias Ash.Changeset
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   import Backfill.Resources.Finance.Lookups,
@@ -371,15 +371,10 @@ defmodule Backfill.Resources.Finance.VendorCredit do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn action_changeset, credit ->
-          unless action_changeset.context[:provenance_vendor_credit_writer?] do
-            create_version_and_enqueue_policies(credit,
-              actor: action_changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, credit}
-        end)
+        |> VersionAfterMutation.correction(
+          "finance.vendor_credit",
+          :provenance_vendor_credit_writer?
+        )
       end)
     end
 
@@ -488,17 +483,6 @@ defmodule Backfill.Resources.Finance.VendorCredit do
   defp map_approval_status("rejected"), do: :rejected
   defp map_approval_status("void"), do: :void
   defp map_approval_status(_), do: :approved
-
-  defp create_version_and_enqueue_policies(credit, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      credit,
-      "finance.vendor_credit",
-      credit.tenant_id,
-      opts
-    )
-  end
 
   defp snapshot_address(%{vendor_id: nil}), do: :ok
 

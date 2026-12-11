@@ -19,6 +19,7 @@ defmodule Backfill.Resources.Finance.Quote do
   use Backfill.ResourceAttachment, record_type: "quote"
 
   alias Ash.Changeset
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.CustomerResolver
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
@@ -279,10 +280,7 @@ defmodule Backfill.Resources.Finance.Quote do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn _changeset, quote ->
-          create_version_and_enqueue_policies(quote)
-          {:ok, quote}
-        end)
+        |> VersionAfterMutation.order("finance.quote", &approval_payload/1)
       end)
     end
 
@@ -420,10 +418,8 @@ defmodule Backfill.Resources.Finance.Quote do
   defp map_approval_status("void"), do: :void
   defp map_approval_status(_), do: :approved
 
-  defp create_version_and_enqueue_policies(quote) do
-    alias Backfill.Documents.{LinesPersistence, Versioning}
-
-    payload_map = %{
+  defp approval_payload(quote) do
+    %{
       "id" => quote.source_id,
       "source_id" => quote.source_id,
       "source_system" => quote.source_system,
@@ -438,17 +434,6 @@ defmodule Backfill.Resources.Finance.Quote do
       "expires_at" => quote.expires_at && DateTime.to_iso8601(quote.expires_at),
       "metadata" => quote.metadata || %{}
     }
-
-    case Versioning.create_version_and_enqueue(quote, "finance.quote", quote.tenant_id,
-           payload_map: payload_map
-         ) do
-      {:ok, version} ->
-        LinesPersistence.copy_lines_to_version(quote.id, version.id, quote.tenant_id)
-        {:ok, version}
-
-      error ->
-        error
-    end
   end
 
   defp snapshot_address(%{customer_id: nil}), do: :ok

@@ -161,7 +161,7 @@ defmodule Backfill.Inbound.Finance.VendorBillWorkflow do
 
   def approve(vendor_bill, opts \\ []) do
     attrs = %{approved_by: ReactorHelpers.approval_actor_label(opts)}
-    ReactorHelpers.mutate_and_version(vendor_bill, attrs, :approve, @document_type, opts)
+    ReactorHelpers.mutate_document(vendor_bill, attrs, :approve, opts)
   end
 
   def reject(vendor_bill, opts \\ []) do

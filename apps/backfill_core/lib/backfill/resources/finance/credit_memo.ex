@@ -15,7 +15,7 @@ defmodule Backfill.Resources.Finance.CreditMemo do
   use Backfill.ResourceAttachment, record_type: "credit_memo"
 
   alias Ash.Changeset
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.CustomerResolver
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
@@ -213,15 +213,7 @@ defmodule Backfill.Resources.Finance.CreditMemo do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn changeset, memo ->
-          unless changeset.context[:provenance_credit_memo_writer?] do
-            create_version_and_enqueue_policies(memo,
-              actor: changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, memo}
-        end)
+        |> VersionAfterMutation.correction("finance.credit_memo", :provenance_credit_memo_writer?)
       end)
     end
 
@@ -430,15 +422,4 @@ defmodule Backfill.Resources.Finance.CreditMemo do
   defp map_approval_status("rejected"), do: :rejected
   defp map_approval_status("void"), do: :void
   defp map_approval_status(_), do: :approved
-
-  defp create_version_and_enqueue_policies(memo, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      memo,
-      "finance.credit_memo",
-      memo.tenant_id,
-      opts
-    )
-  end
 end

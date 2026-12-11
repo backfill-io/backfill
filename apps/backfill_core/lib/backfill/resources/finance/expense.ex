@@ -25,7 +25,7 @@ defmodule Backfill.Resources.Finance.Expense do
   alias Ash.Changeset
   alias Backfill.Canonical.Attributes
   alias Backfill.Canonical.PaymentMethodType
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
   alias Backfill.Resources.Finance.Validations.ExpenseReceiptOwnership
 
@@ -375,19 +375,7 @@ defmodule Backfill.Resources.Finance.Expense do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn changeset, expense ->
-          unless changeset.context[:provenance_expense_writer?] do
-            Versioning.create_correction_version_and_enqueue(
-              expense,
-              "finance.expense",
-              expense.tenant_id,
-              actor: changeset.context[:private][:actor],
-              version_type: :correction
-            )
-          end
-
-          {:ok, expense}
-        end)
+        |> VersionAfterMutation.correction("finance.expense", :provenance_expense_writer?)
       end)
     end
 

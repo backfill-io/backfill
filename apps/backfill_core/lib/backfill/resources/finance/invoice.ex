@@ -17,7 +17,7 @@ defmodule Backfill.Resources.Finance.Invoice do
   alias Ash.Changeset
   alias Backfill.Addresses.Snapshot
   alias Backfill.Canonical.Attributes
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.CustomerResolver
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
   import Backfill.Resources.CanonicalUtils
@@ -332,15 +332,7 @@ defmodule Backfill.Resources.Finance.Invoice do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn changeset, invoice ->
-          unless changeset.context[:provenance_invoice_writer?] do
-            create_version_and_enqueue_policies(invoice,
-              actor: changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, invoice}
-        end)
+        |> VersionAfterMutation.correction("finance.invoice", :provenance_invoice_writer?)
       end)
     end
 
@@ -554,17 +546,6 @@ defmodule Backfill.Resources.Finance.Invoice do
       "unpaid" -> :unpaid
       _ -> nil
     end
-  end
-
-  defp create_version_and_enqueue_policies(invoice, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      invoice,
-      "finance.invoice",
-      invoice.tenant_id,
-      opts
-    )
   end
 
   defp snapshot_address(invoice, provenance_writer?) do

@@ -2,60 +2,67 @@
 
 defmodule Backfill.Changes.VersionAfterMutation do
   @moduledoc """
-  Ash change that creates a `CanonicalVersion` and enqueues
-  `RunPoliciesWorker` after a successful mutation.
-
-  Attach to update actions where a generic payload (all struct fields)
-  is sufficient. For documents with line items that come from form state,
-  call `Versioning.create_version_and_enqueue/4` directly with a
-  pre-built `:payload_map` instead.
-
-  ## Options
-
-    * `:document_type` (required) — e.g. `"finance.bank_transfer"`
+  Records a canonical version and enqueues policies inside the action transaction.
+  Registered GL writers own both steps when their provenance flag is set.
   """
+
   use Ash.Resource.Change
 
-  require Logger
-
+  alias Ash.Changeset
   alias Backfill.Documents.Versioning
 
   @impl true
-  def change(changeset, opts, context) do
+  def change(changeset, opts, _context) do
     document_type = Keyword.fetch!(opts, :document_type)
-    actor = Map.get(context, :actor)
+    writer = Keyword.fetch!(opts, :provenance_writer)
 
-    Ash.Changeset.after_action(changeset, fn action_changeset, record ->
-      handle_after_action(action_changeset, record, document_type, actor)
+    after_mutation(changeset, writer, fn record, opts ->
+      Versioning.create_version_and_enqueue(record, document_type, record.tenant_id, opts)
     end)
   end
 
-  defp handle_after_action(
-         %{context: %{provenance_bank_transfer_writer?: true}},
-         record,
-         "finance.bank_transfer",
-         _actor
-       ),
-       do: {:ok, record}
+  @doc "Preserve the prior canonical payload and lines for a direct approval."
+  def correction(changeset, document_type, writer) do
+    after_mutation(changeset, writer, fn record, opts ->
+      Versioning.create_correction_version_and_enqueue(
+        record,
+        document_type,
+        record.tenant_id,
+        Keyword.put(opts, :version_type, :correction)
+      )
+    end)
+  end
 
-  defp handle_after_action(_action_changeset, record, document_type, actor) do
-    case Versioning.create_version_and_enqueue(
-           record,
-           document_type,
-           record.tenant_id,
-           actor: actor
-         ) do
-      {:ok, _version} ->
+  @doc "Copy order lines with the order's own payload and inferred version type."
+  def order(changeset, document_type, payload) do
+    after_mutation(changeset, nil, fn record, opts ->
+      Versioning.create_correction_version_and_enqueue(
+        record,
+        document_type,
+        record.tenant_id,
+        Keyword.put(opts, :payload_map, payload.(record))
+      )
+    end)
+  end
+
+  defp after_mutation(changeset, writer, persist) do
+    # Some adapters set their writer flag after building the changeset.
+    Changeset.after_action(changeset, fn %{context: context}, record ->
+      if writer && context[writer] do
         {:ok, record}
+      else
+        persist_version(context, record, persist)
+      end
+    end)
+  end
 
-      {:error, reason} ->
-        Logger.error("VersionAfterMutation failed",
-          document_id: record.id,
-          document_type: document_type,
-          reason: inspect(reason)
-        )
+  defp persist_version(context, record, persist) do
+    opts =
+      context
+      |> Map.take([:policy_enqueue_fun])
+      |> Keyword.new()
+      |> Keyword.put(:actor, context[:private][:actor])
 
-        {:ok, record}
-    end
+    with {:ok, _version} <- persist.(record, opts), do: {:ok, record}
   end
 end

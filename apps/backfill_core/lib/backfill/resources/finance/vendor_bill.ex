@@ -15,7 +15,7 @@ defmodule Backfill.Resources.Finance.VendorBill do
   use Backfill.ResourceAttachment, record_type: "vendor_bill"
 
   alias Ash.Changeset
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   postgres do
@@ -256,15 +256,7 @@ defmodule Backfill.Resources.Finance.VendorBill do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn changeset, bill ->
-          unless changeset.context[:provenance_vendor_bill_writer?] do
-            create_version_and_enqueue_policies(bill,
-              actor: changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, bill}
-        end)
+        |> VersionAfterMutation.correction("finance.vendor_bill", :provenance_vendor_bill_writer?)
       end)
     end
 
@@ -325,17 +317,6 @@ defmodule Backfill.Resources.Finance.VendorBill do
         |> Changeset.force_change_attribute(:payment_status, payment_status)
       end)
     end
-  end
-
-  defp create_version_and_enqueue_policies(bill, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      bill,
-      "finance.vendor_bill",
-      bill.tenant_id,
-      opts
-    )
   end
 
   defp snapshot_address(_bill) do

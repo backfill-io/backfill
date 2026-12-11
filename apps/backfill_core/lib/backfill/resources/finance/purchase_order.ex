@@ -15,6 +15,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
   use Backfill.ResourceAttachment, record_type: "purchase_order"
 
   alias Ash.Changeset
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   import Backfill.Resources.Finance.Lookups, only: [resolve_vendor_id: 2]
@@ -235,10 +236,7 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
       change(fn changeset, _ctx ->
         changeset
         |> DocumentTransition.approve()
-        |> Changeset.after_action(fn _changeset, po ->
-          create_version_and_enqueue_policies(po)
-          {:ok, po}
-        end)
+        |> VersionAfterMutation.order("finance.purchase_order", &approval_payload/1)
       end)
     end
 
@@ -339,10 +337,8 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
   defp map_approval_status("closed"), do: :approved
   defp map_approval_status(_), do: :approved
 
-  defp create_version_and_enqueue_policies(po) do
-    alias Backfill.Documents.{LinesPersistence, Versioning}
-
-    payload_map = %{
+  defp approval_payload(po) do
+    %{
       "id" => po.source_id,
       "source_id" => po.source_id,
       "source_system" => po.source_system,
@@ -356,16 +352,5 @@ defmodule Backfill.Resources.Finance.PurchaseOrder do
       "expected_date" => po.expected_date && Date.to_iso8601(po.expected_date),
       "metadata" => po.metadata || %{}
     }
-
-    case Versioning.create_version_and_enqueue(po, "finance.purchase_order", po.tenant_id,
-           payload_map: payload_map
-         ) do
-      {:ok, version} ->
-        LinesPersistence.copy_lines_to_version(po.id, version.id, po.tenant_id)
-        {:ok, version}
-
-      error ->
-        error
-    end
   end
 end

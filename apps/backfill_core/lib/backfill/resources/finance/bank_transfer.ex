@@ -267,7 +267,11 @@ defmodule Backfill.Resources.Finance.BankTransfer do
         end
       end)
 
-      change({Backfill.Changes.VersionAfterMutation, document_type: "finance.bank_transfer"})
+      change(
+        {Backfill.Changes.VersionAfterMutation,
+         document_type: "finance.bank_transfer",
+         provenance_writer: :provenance_bank_transfer_writer?}
+      )
     end
 
     update :approve do
@@ -290,7 +294,11 @@ defmodule Backfill.Resources.Finance.BankTransfer do
 
       change(fn changeset, _ctx -> DocumentTransition.approve(changeset, :status) end)
 
-      change({Backfill.Changes.VersionAfterMutation, document_type: "finance.bank_transfer"})
+      change(
+        {Backfill.Changes.VersionAfterMutation,
+         document_type: "finance.bank_transfer",
+         provenance_writer: :provenance_bank_transfer_writer?}
+      )
     end
 
     update :void do

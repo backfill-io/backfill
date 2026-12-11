@@ -80,7 +80,7 @@ defmodule Backfill.Inbound.Finance.BankTransferWorkflow do
 
   def approve(bank_transfer, opts \\ []) do
     attrs = %{approved_by: ReactorHelpers.approval_actor_label(opts)}
-    ReactorHelpers.mutate_and_version(bank_transfer, attrs, :approve, @document_type, opts)
+    ReactorHelpers.mutate_document(bank_transfer, attrs, :approve, opts)
   end
 
   def void(bank_transfer, opts \\ []) do

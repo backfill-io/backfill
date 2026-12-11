@@ -6,8 +6,121 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
   import Backfill.ApiClientsFixtures
 
   alias Backfill.Domains.Ledger
+  alias Backfill.TenantsFixtures
 
   describe "GET /v1/accounts" do
+    test "reads only page balances with fixed account and ledger query counts" do
+      tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant, scopes: ["finance:read"]})
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backfill, :repo, :query],
+          &__MODULE__.track_account_reads/4,
+          self()
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      for limit <- [1, 22] do
+        response = list_accounts(client, "limit=#{limit}")
+        assert length(response["data"]) == limit
+        assert response["pagination"]["total_count"] == 22
+        assert response["pagination"]["has_more"] == (limit == 1)
+        assert Enum.all?(response["data"], &(&1["data"]["balance"] == "0"))
+
+        assert_received {:accounts, count}
+        assert count =~ ~r/count\(/i
+        assert_received {:accounts, page}
+        assert page =~ "LIMIT"
+        refute_received {:accounts, _}
+
+        assert_received {:ledger, params}
+        page_ids = MapSet.new(response["data"], & &1["id"])
+        assert Enum.any?(params, &(is_list(&1) and MapSet.new(&1) == page_ids))
+        refute_received {:ledger, _}
+      end
+
+      assert %{"data" => [], "pagination" => %{"total_count" => 22, "has_more" => false}} =
+               list_accounts(client, "limit=1&page=23")
+
+      refute_received {:ledger, _}
+    end
+
+    test "pages filtered accounts by type, name and optional code with stable ties" do
+      client = api_client_fixture()
+      attrs = %{source_system: "csv_upload", code: nil, active: false}
+      first = account_fixture(client.tenant, attrs)
+      second = account_fixture(client.tenant, attrs)
+      coded = account_fixture(client.tenant, %{active: false, code: "1000"})
+
+      revenue =
+        account_fixture(client.tenant, %{
+          type: "revenue",
+          sub_type: "income",
+          name: "Sales",
+          active: false,
+          code: "4000"
+        })
+
+      account_fixture(client.tenant)
+      account_fixture(TenantsFixtures.tenant_fixture(), attrs)
+
+      expected = Enum.sort([first.id, second.id]) ++ [coded.id]
+      response = list_accounts(client, "active=false&type=asset")
+      assert Enum.map(response["data"], & &1["id"]) == expected
+      assert response["pagination"]["total_count"] == 3
+
+      assert %{
+               "data" => [%{"id" => id, "data" => %{"code" => nil, "is_active" => false}}],
+               "pagination" => %{"total_count" => 3, "page" => 2, "has_more" => true}
+             } =
+               list_accounts(client, "active=false&type=asset&sort=name,code&limit=1&page=2")
+
+      assert id == Enum.at(expected, 1)
+
+      assert %{"data" => [%{"id" => revenue_id}]} =
+               list_accounts(client, "active=false&sort=-type,name&limit=1")
+
+      assert revenue_id == revenue.id
+
+      assert %{"data" => [%{"id" => coded_id}]} =
+               list_accounts(client, "active=false&type=asset&sort=-code&limit=1")
+
+      assert coded_id == coded.id
+    end
+
+    test "uses book statuses and dates, leaving only unresolved balances unavailable" do
+      client = api_client_fixture()
+      cash = account_fixture(client.tenant, %{source_system: "csv_upload", code: nil})
+      revenue = account_fixture(client.tenant, %{type: "revenue", sub_type: "income"})
+      expense = account_fixture(client.tenant, %{type: "expense", sub_type: "expense"})
+
+      for {status, amount} <- [posted: 40, pending_reversal: 10, reversed: 5, draft: 100] do
+        entry(cash, revenue, amount, ~D[2025-01-31], %{status: status})
+      end
+
+      entry(expense, cash, 7, ~D[2025-01-01])
+      entry(cash, revenue, 200, ~D[2025-02-01])
+      entry(expense, revenue, 10, ~D[2025-02-01], %{currency: "EUR"})
+
+      january = balances_by_id(client, "2025-01-31")
+      assert january[cash.id]["code"] == nil
+      assert january[cash.id]["normal_balance"] == "debit"
+      assert january[revenue.id]["normal_balance"] == "credit"
+      assert january[expense.id]["normal_balance"] == "debit"
+      assert Decimal.eq?(january[cash.id]["balance"], 48)
+      assert Decimal.eq?(january[revenue.id]["balance"], 55)
+      assert Decimal.eq?(january[expense.id]["balance"], 7)
+
+      february = balances_by_id(client, "2025-02-01")
+      assert Decimal.eq?(february[cash.id]["balance"], 248)
+      assert february[revenue.id]["balance"] == nil
+      assert february[expense.id]["balance"] == nil
+    end
+
     test "returns accounts list", %{conn: conn} do
       client = api_client_fixture()
 
@@ -364,6 +477,52 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
       assert %{"status" => "error", "code" => "validation_error"} =
                json_response(conn, 422)
     end
+  end
+
+  def track_account_reads(_event, _measurements, %{query: sql} = metadata, caller) do
+    if self() == caller or caller in Process.get(:"$callers", []) do
+      cond do
+        sql =~ ~r/^SELECT.*finance_journal_entry_lines/is ->
+          send(caller, {:ledger, metadata.cast_params})
+
+        sql =~ ~r/^SELECT.*finance_accounts/is ->
+          send(caller, {:accounts, sql})
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  defp list_accounts(client, query) do
+    build_conn()
+    |> bearer_auth(client)
+    |> get("/v1/accounts?" <> query)
+    |> json_response(200)
+  end
+
+  defp balances_by_id(client, date) do
+    response = list_accounts(client, "as_of_date=#{date}")
+    Map.new(response["data"], &{&1["id"], &1["data"]})
+  end
+
+  defp entry(debit, credit, amount, date, attrs \\ %{}) do
+    Ledger.create_journal_entry!(
+      Map.merge(
+        %{
+          tenant_id: debit.tenant_id,
+          entry_date: date,
+          status: :posted,
+          lines: [
+            %{line_number: 1, account_id: debit.id, debit_amount: amount},
+            %{line_number: 2, account_id: credit.id, credit_amount: amount}
+          ]
+        },
+        attrs
+      ),
+      tenant: debit.tenant_id,
+      authorize?: false
+    )
   end
 
   defp account_fixture(tenant, attrs \\ %{}) do

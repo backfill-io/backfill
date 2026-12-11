@@ -24,6 +24,7 @@ defmodule Backfill.Dashboard.DashboardData do
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.{ApAging, ArAging, BalanceSheet, IncomeStatement}
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Permissions
@@ -295,13 +296,13 @@ defmodule Backfill.Dashboard.DashboardData do
 
     gl_accounts = Ledger.list_canonical_accounts!(tenant: tenant_id, actor: actor, query: query)
 
-    balances = batch_gl_balances(tenant_id, gl_accounts, today)
+    balances = AccountBalance.balances_as_of(tenant_id, gl_accounts, today)
 
     enriched_feeds =
       Enum.map(feeds, fn feed ->
-        case Map.fetch(balances, feed.gl_account_id) do
-          {:ok, balance} -> %{feed | current_balance: balance, currency: functional_currency}
-          :error -> feed
+        case Map.get(balances, feed.gl_account_id) do
+          nil -> feed
+          balance -> %{feed | current_balance: balance, currency: functional_currency}
         end
       end)
 
@@ -329,45 +330,6 @@ defmodule Backfill.Dashboard.DashboardData do
     enriched_feeds ++ manual
   rescue
     UnresolvedCurrencyError -> feeds
-  end
-
-  defp batch_gl_balances(_tenant_id, [], _as_of_date), do: %{}
-
-  defp batch_gl_balances(tenant_id, gl_accounts, as_of_date) do
-    type_map = Map.new(gl_accounts, &{&1.id, &1.type})
-    gl_account_ids = Map.keys(type_map)
-
-    query =
-      from(l in JournalEntryLine,
-        join: e in JournalEntry,
-        on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-        where: l.tenant_id == ^tenant_id,
-        where: l.account_id in ^gl_account_ids,
-        where: e.status in ^@gl_statuses,
-        where: e.entry_date <= ^as_of_date,
-        group_by: l.account_id,
-        select: %{
-          account_id: l.account_id,
-          debit_total: coalesce(sum(l.functional_debit_amount), 0),
-          credit_total: coalesce(sum(l.functional_credit_amount), 0)
-        }
-      )
-
-    Repo.all(query)
-    |> Map.new(fn %{account_id: id, debit_total: debit, credit_total: credit} ->
-      debit = ensure_decimal(debit)
-      credit = ensure_decimal(credit)
-      account_type = Map.get(type_map, id)
-
-      balance =
-        if account_type in ["asset", "expense"] do
-          Decimal.sub(debit, credit)
-        else
-          Decimal.sub(credit, debit)
-        end
-
-      {id, balance}
-    end)
   end
 
   # ============================================================================

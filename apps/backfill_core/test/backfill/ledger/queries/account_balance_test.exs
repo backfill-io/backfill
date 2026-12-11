@@ -88,6 +88,49 @@ defmodule Backfill.Ledger.Queries.AccountBalanceTest do
     end
   end
 
+  test "batch balances use functional amounts and distinguish missing valuation from no activity",
+       ctx do
+    tenant_id = ctx.tenant.id
+    accounts = Ledger.list_canonical_accounts!(tenant: tenant_id)
+    date = ~D[2025-01-31]
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant_id,
+        entry_date: date,
+        status: :posted,
+        currency: "EUR",
+        functional_currency: "USD",
+        currency_schema_version: 1,
+        currency_conversion_status: :complete,
+        lines: [
+          %{
+            line_number: 1,
+            account_id: ctx.cash_id,
+            debit_amount: 10,
+            functional_currency: "USD",
+            functional_debit_amount: 12
+          },
+          %{
+            line_number: 2,
+            account_id: ctx.revenue_id,
+            credit_amount: 10,
+            functional_currency: "USD"
+          }
+        ]
+      },
+      tenant: tenant_id
+    )
+
+    balances = AccountBalance.balances_as_of(tenant_id, accounts, date)
+    assert Decimal.eq?(Map.fetch!(balances, ctx.cash_id), 12)
+    assert Map.fetch!(balances, ctx.revenue_id) == nil
+    refute Map.has_key?(balances, ctx.expense_id)
+
+    assert AccountBalance.balances_as_of(TenantsFixtures.tenant_fixture().id, accounts, date) ==
+             %{}
+  end
+
   describe "balance_as_of/4" do
     test "returns zero balance when no transactions", %{tenant: tenant, cash_id: cash_id} do
       result = AccountBalance.balance_as_of(tenant.id, cash_id, ~D[2025-12-31])

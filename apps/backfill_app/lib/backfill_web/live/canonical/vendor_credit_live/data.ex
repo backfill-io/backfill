@@ -47,9 +47,9 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(credit.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(credit.id, tenant.id, actor: socket.assigns.actor) do
       vendor = load_vendor(credit.vendor_id, tenant.id, socket.assigns[:actor])
-      applications = CreditList.applications(credit, tenant.id)
+      applications = CreditList.applications_from_edges(credit, detail.related_documents)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_vendor_credit, credit)
@@ -60,7 +60,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
       |> assign(:credit_vendor, vendor)
       |> DocumentDetail.assign_lines(
         detail,
-        credit,
         :credit_line_items,
         :credit_detail_calculation
       )

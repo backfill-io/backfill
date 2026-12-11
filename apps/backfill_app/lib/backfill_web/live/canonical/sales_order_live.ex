@@ -637,35 +637,30 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     tenant_id = socket.assigns.tenant.id
     actor = socket.assigns[:actor]
 
-    case SalesOrder
-         |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-         |> Query.load(customer: Query.select(Backfill.Resources.Finance.Customer, [:name]))
-         |> Query.filter(id == ^id)
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
+    query =
+      SalesOrder
+      |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
+      |> Query.load(customer: Query.select(Backfill.Resources.Finance.Customer, [:name]))
+      |> Query.filter(id == ^id)
+
+    with {:ok, %SalesOrder{} = sales_order} <- Ash.read_one(query),
+         {:ok, detail} <- DocumentDetail.load(sales_order.id, tenant_id, actor: actor) do
+      line_items = DocumentLineItems.for_detail(detail)
+
+      socket
+      |> DocumentDetail.assign_detail(detail, :sales_order, sales_order)
+      |> assign(
+        :page_title,
+        "Sales Order • #{sales_order.document_number || sales_order.source_id || Formatting.truncate_id(sales_order.id)}"
+      )
+      |> assign(:sales_order_line_items, line_items)
+    else
       {:ok, nil} ->
         socket
         |> put_flash(:error, "Sales order not found")
         |> assign(:page_title, "Sales Orders")
         |> assign(:sales_order, nil)
         |> assign(:sales_order_line_items, [])
-
-      {:ok, sales_order} ->
-        detail =
-          case DocumentDetail.load(sales_order.id, tenant_id) do
-            {:ok, detail} -> detail
-            {:error, _reason} -> %DocumentDetail{versions: [], payload: %{}}
-          end
-
-        line_items =
-          DocumentLineItems.load_for_detail(sales_order.id, tenant_id, detail.payload || %{})
-
-        socket
-        |> DocumentDetail.assign_detail(detail, :sales_order, sales_order)
-        |> assign(
-          :page_title,
-          "Sales Order • #{sales_order.document_number || sales_order.source_id || Formatting.truncate_id(sales_order.id)}"
-        )
-        |> assign(:sales_order_line_items, line_items)
 
       {:error, _error} ->
         socket

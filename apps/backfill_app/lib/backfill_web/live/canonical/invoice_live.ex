@@ -614,25 +614,20 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(invoice.id, tenant.id) do
-      customer = load_customer(detail.payload["customer_id"], tenant.id, socket.assigns[:actor])
+         {:ok, detail} <- DocumentDetail.load(invoice.id, tenant.id, actor: socket.assigns.actor) do
+      customer =
+        load_customer(
+          detail.payload["customer_id"] || invoice.customer_id,
+          tenant.id,
+          socket.assigns.actor
+        )
 
       metadata = detail.payload["metadata"] || %{}
       terms = metadata["terms"] || detail.payload["terms"]
 
-      version_due_date =
-        case detail.latest_version do
-          %{effective_date: due_date} -> due_date
-          _ -> nil
-        end
-
-      due_date =
-        CanonicalUtils.to_date(detail.payload["due_at"]) || version_due_date ||
-          invoice.effective_date
-
       line_items =
-        invoice.id
-        |> DocumentLineItems.load_for_detail(tenant.id, detail.payload)
+        detail
+        |> DocumentLineItems.for_detail()
         |> Views.detail_line_items()
 
       items_map = load_line_item_products(line_items, tenant.id, socket.assigns[:actor])
@@ -643,7 +638,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       |> DocumentDetail.assign_detail(detail, :selected_invoice, invoice)
       |> assign(:page_title, "Invoice • #{invoice.document_number || truncate_id(invoice.id)}")
       |> assign(:invoice_customer, customer)
-      |> assign(:invoice_due_date, due_date)
+      |> assign(:invoice_due_date, invoice_due_date(detail, invoice))
       |> assign(:invoice_terms, terms)
       |> assign(:invoice_line_items, line_items)
       |> assign(:invoice_items_map, items_map)
@@ -661,23 +656,29 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
     end
   end
 
+  defp invoice_due_date(detail, invoice) do
+    version_date = detail.latest_version && detail.latest_version.effective_date
+    CanonicalUtils.to_date(detail.payload["due_at"]) || version_date || invoice.effective_date
+  end
+
   defp load_line_item_products(line_items, tenant_id, actor) do
     item_ids =
-      line_items
-      |> Enum.map(fn line ->
-        line["product_id"] || get_in(line, ["metadata", "item_id"]) || line["item_id"]
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
+      for line <- line_items,
+          ref = line["product_id"] || get_in(line, ["metadata", "item_id"]) || line["item_id"],
+          {:ok, id} <- [Ecto.UUID.cast(ref)],
+          uniq: true,
+          do: id
 
     case item_ids do
       [] ->
         %{}
 
       ids ->
-        Backfill.Resources.Finance.Item
-        |> Ash.Query.filter(id in ^ids)
-        |> Ash.read!(tenant: tenant_id, actor: actor)
+        Finance.list_canonical_items!(
+          tenant: tenant_id,
+          actor: actor,
+          query: [filter: [id: [in: ids]], select: [:id, :name]]
+        )
         |> Map.new(fn item -> {item.id, item} end)
     end
   end

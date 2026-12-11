@@ -761,7 +761,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id, actor: socket.assigns.actor) do
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
       |> assign(

@@ -21,6 +21,7 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
   """
 
   alias BackfillWeb.CsvExportDownloadController
+  alias BackfillWeb.Helpers.JournalEntries
   alias BackfillWeb.Helpers.ListPage.{Parsing, Sorting}
   alias BackfillWeb.ListViewConfig
 
@@ -67,7 +68,13 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
   end
 
   def change_tab(socket, %{"tab" => tab}) do
-    {:noreply, Phoenix.Component.assign(socket, :active_tab, tab)}
+    socket = Phoenix.Component.assign(socket, :active_tab, tab)
+    record = socket.assigns[socket.assigns[:detail_record_key]]
+
+    case {tab, record} do
+      {"ledger", %{id: id}} -> {:noreply, JournalEntries.load_for_document(socket, id)}
+      _ -> {:noreply, socket}
+    end
   end
 
   def toggle_group_sort_popover(socket) do

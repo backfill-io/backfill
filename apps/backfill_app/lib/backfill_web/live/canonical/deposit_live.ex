@@ -475,14 +475,12 @@ defmodule BackfillWeb.Canonical.DepositLive do
   # Form Helpers
   # ============================================================================
 
-  # When a line's type changes, reset document reference fields so the new
-  # SearchableSelect starts fresh (payments vs sales receipts).
   defp deposit_form_lines(deposit_id, tenant_id, actor) do
-    with {:ok, versions} <-
-           Document.list_document_versions(deposit_id, tenant: tenant_id, actor: actor),
-         version when not is_nil(version) <-
-           Enum.find(versions, & &1.latest) || List.first(versions),
-         payload = version.payload || %{},
+    with {:ok, %{payload: payload}} <-
+           Document.load_document_detail(deposit_id, %{include_related?: false},
+             tenant: tenant_id,
+             actor: actor
+           ),
          [_ | _] = lines <- payload["lines"] || payload["line_items"] || [] do
       Enum.map(lines, &deposit_form_line/1)
     else
@@ -504,6 +502,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
     }
   end
 
+  # Reset document references when switching between payments and sales receipts.
   defp reset_lines_on_type_change(new_lines, old_lines) do
     Enum.with_index(new_lines)
     |> Enum.map(fn {new_line, idx} ->

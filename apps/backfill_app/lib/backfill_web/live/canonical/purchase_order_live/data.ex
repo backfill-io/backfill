@@ -59,14 +59,14 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(po.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(po.id, tenant.id, actor: socket.assigns.actor) do
       vendor = load_vendor(po.vendor_id, tenant.id, socket.assigns[:actor])
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_po, po)
       |> assign(:page_title, "Purchase Order • #{po.document_number || truncate_id(po.id)}")
       |> assign(:po_vendor, vendor)
-      |> DocumentDetail.assign_lines(detail, po, :po_line_items, :po_detail_calculation)
+      |> DocumentDetail.assign_lines(detail, :po_line_items, :po_detail_calculation)
     else
       {:error, _} ->
         socket

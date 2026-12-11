@@ -62,14 +62,19 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(quote.id, tenant.id) do
-      customer = load_customer(detail.payload["customer_id"], tenant.id, socket.assigns[:actor])
+         {:ok, detail} <- DocumentDetail.load(quote.id, tenant.id, actor: socket.assigns.actor) do
+      customer =
+        load_customer(
+          detail.payload["customer_id"] || quote.customer_id,
+          tenant.id,
+          socket.assigns.actor
+        )
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_quote, quote)
       |> assign(:page_title, "Quote • #{quote.document_number || truncate_id(quote.id)}")
       |> assign(:quote_customer, customer)
-      |> DocumentDetail.assign_lines(detail, quote, :quote_line_items, :quote_detail_calculation)
+      |> DocumentDetail.assign_lines(detail, :quote_line_items, :quote_detail_calculation)
     else
       {:error, _} ->
         socket

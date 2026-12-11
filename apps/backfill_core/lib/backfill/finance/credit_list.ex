@@ -6,8 +6,8 @@ defmodule Backfill.Finance.CreditList do
   alias Ash.Query
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
-  alias Backfill.Domains.{Finance, Ledger, Procurement}
-  alias Backfill.Finance.{CreditMemoApplicationService, VendorCreditApplicationService}
+  alias Backfill.Domains.{Document, Finance, Ledger, Procurement}
+  alias Backfill.Resources.CanonicalUtils
 
   alias Backfill.Resources.Finance.{
     CreditMemo,
@@ -53,11 +53,25 @@ defmodule Backfill.Finance.CreditList do
   def party(%VendorCredit{vendor_id: id}, opts),
     do: party(id, opts, &Ledger.get_canonical_vendor/2)
 
-  def applications(%CreditMemo{id: id}, tenant_id),
-    do: CreditMemoApplicationService.get_applications(tenant_id, id)
+  def applications(credit, opts) do
+    edges = Document.get_edges_from_document!(credit.id, Keyword.put(opts, :authorize?, true))
+    applications_from_edges(credit, edges)
+  end
 
-  def applications(%VendorCredit{id: id}, tenant_id),
-    do: VendorCreditApplicationService.get_applications(tenant_id, id)
+  @doc "Reuse a detail's authorized edges, ignoring incoming links and withdrawn settlements."
+  def applications_from_edges(%CreditMemo{id: id}, edges) do
+    for %{source_document_id: ^id, edge_type: :settles} = edge <- edges,
+        edge.metadata["application_status"] != "withdrawn",
+        do: %{invoice_id: edge.target_document_id, amount: application_amount(edge)}
+  end
+
+  def applications_from_edges(%VendorCredit{id: id}, edges) do
+    for %{source_document_id: ^id, edge_type: :refunds} = edge <- edges,
+        do: %{bill_id: edge.target_document_id, amount: application_amount(edge)}
+  end
+
+  defp application_amount(edge),
+    do: CanonicalUtils.to_decimal(edge.metadata["amount"]) || Decimal.new(0)
 
   def open_documents(%CreditMemo{customer_id: id}, opts),
     do: open_documents(Invoice, :customer_id, id, :document_date, opts)

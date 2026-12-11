@@ -12,7 +12,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
   require Ash.Query
 
-  alias Backfill.Documents.LinesPersistence
   alias Backfill.Domains.Finance
   alias Backfill.Finance.PurchasingList
   alias Backfill.Inbound.Finance.ExpenseWorkflow
@@ -51,12 +50,16 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
   def load_expense_detail(socket, expense_id) do
     tenant = socket.assigns.tenant
-    actor = socket.assigns[:actor]
+    actor = socket.assigns.actor
 
-    with {:ok, expense} <- Finance.get_expense(expense_id, tenant: tenant.id, actor: actor),
-         {:ok, expense} <- Ash.load(expense, [:payment_account], tenant: tenant.id, actor: actor),
-         {:ok, detail} <- DocumentDetail.load(expense.id, tenant.id) do
-      detail_line_items = load_detail_line_items(expense, tenant.id)
+    with {:ok, expense} <-
+           Finance.get_expense(expense_id,
+             tenant: tenant.id,
+             actor: actor,
+             load: [:payment_account]
+           ),
+         {:ok, detail} <- DocumentDetail.load(expense.id, tenant.id, actor: actor) do
+      detail_line_items = load_detail_line_items(expense, detail)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_expense, expense)
@@ -79,43 +82,29 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
     end
   end
 
-  defp load_detail_line_items(expense, tenant_id) do
-    case LinesPersistence.load_lines_for_document(expense.id, tenant_id) do
-      {:ok, [_ | _] = doc_lines} ->
-        Enum.map(doc_lines, fn dl ->
-          dims = dl.dimensions || %{}
+  defp load_detail_line_items(%{amount: nil}, %{lines: []}), do: []
 
-          account_code =
-            dims["expense_account_code"] ||
-              resolve_account_name(dims["expense_account_id"], tenant_id)
-
-          dl
-          |> DocumentLineItems.to_detail_line_from_document_line()
-          |> Map.put("expense_account_code", account_code)
-        end)
-
-      _ ->
-        if expense.amount do
-          [
-            %{
-              "description" => expense.description || "",
-              "amount" => Decimal.to_string(expense.amount),
-              "expense_account_code" => expense.expense_account_code
-            }
-          ]
-        else
-          []
-        end
-    end
+  defp load_detail_line_items(expense, %{lines: []}) do
+    [
+      %{
+        "description" => expense.description || "",
+        "amount" => Decimal.to_string(expense.amount),
+        "expense_account_code" => expense.expense_account_code
+      }
+    ]
   end
 
-  defp resolve_account_name(nil, _tenant_id), do: nil
+  defp load_detail_line_items(_expense, detail) do
+    Enum.map(detail.lines, fn line ->
+      dims = line.dimensions || %{}
 
-  defp resolve_account_name(account_id, tenant_id) do
-    case Ash.get(Backfill.Resources.Finance.Account, account_id, tenant: tenant_id) do
-      {:ok, account} -> account.name
-      _ -> nil
-    end
+      account_code =
+        dims["expense_account_code"] || detail.expense_account_names[dims["expense_account_id"]]
+
+      line
+      |> DocumentLineItems.to_detail_line_from_document_line()
+      |> Map.put("expense_account_code", account_code)
+    end)
   end
 
   # ============================================================================

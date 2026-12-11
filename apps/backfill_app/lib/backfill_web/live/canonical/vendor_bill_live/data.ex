@@ -53,9 +53,9 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(bill.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(bill.id, tenant.id, actor: socket.assigns.actor) do
       bill_payments = load_bill_payments(bill.id, tenant.id, socket.assigns[:actor])
-      line_items = DocumentLineItems.load_for_detail(bill.id, tenant.id, detail.payload)
+      line_items = DocumentLineItems.for_detail(detail)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_bill, bill)
@@ -117,6 +117,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
 
         lines =
           DocumentLineItems.load_for_edit(bill.id, socket.assigns.tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: fn -> LineItemsEditor.initial_line_item(0) end
           )
           |> DocumentLineItems.identify_lines()

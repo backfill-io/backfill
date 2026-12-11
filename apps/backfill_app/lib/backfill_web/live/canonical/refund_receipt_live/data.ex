@@ -56,7 +56,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id, actor: socket.assigns.actor) do
       customer = load_customer(receipt.customer_id, tenant.id, socket.assigns[:actor])
 
       socket
@@ -68,7 +68,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
       |> assign(:refund_customer, customer)
       |> DocumentDetail.assign_lines(
         detail,
-        receipt,
         :detail_line_items,
         :refund_receipt_detail_calculation
       )
@@ -107,6 +106,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
 
         line_items =
           DocumentLineItems.load_for_edit(receipt.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: &new_refund_line/0
           )
           |> ensure_form_line_identities()

@@ -5,6 +5,7 @@ defmodule BackfillWeb.ListPageStateTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Documents.Versioning
   alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.FinanceFixtures
   alias Backfill.Inbound.Finance.QuoteWorkflow
@@ -146,9 +147,13 @@ defmodule BackfillWeb.ListPageStateTest do
 
   test "a large directory stays off the invoice page until searched, including on reconnect",
        ctx do
-    seed_directory(ctx.tenant)
+    seed_directory(ctx.tenant, 9_999)
     customer = customer!(ctx.tenant, "Zebra Trading")
+    recurring = customer!(ctx.tenant, "Recurring Customer")
     invoice = invoice!(ctx.tenant, "SMALL-PAGE", customer.id)
+
+    for n <- 1..49, do: invoice!(ctx.tenant, "REPEAT-#{n}", recurring.id)
+
     handler = make_ref()
 
     :ok =
@@ -168,14 +173,21 @@ defmodule BackfillWeb.ListPageStateTest do
            |> LazyHTML.query_by_id("invoice-#{invoice.id}-customer")
            |> LazyHTML.text() =~ customer.name
 
-    assert_received {:directory, 1, query}
+    assert_received {:directory, 2, query}
     refute query =~ "metadata"
     refute_received {:directory, _, _}
 
     {:ok, view, _} = live(conn)
     assert has_element?(view, "#invoice-#{invoice.id}-customer", customer.name)
-    assert assigns(view).customers == [%{id: customer.id, name: customer.name}]
-    assert_received {:directory, 1, _}
+    assert length(assigns(view).invoices) == 50
+
+    assert Enum.sort(assigns(view).customers) ==
+             Enum.sort([
+               %{id: customer.id, name: customer.name},
+               %{id: recurring.id, name: recurring.name}
+             ])
+
+    assert_received {:directory, 2, _}
     refute_received {:directory, _, _}
 
     input = element(view, "#filter-customer-select-input")
@@ -201,12 +213,77 @@ defmodule BackfillWeb.ListPageStateTest do
            )
 
     assert assigns(view).customer_filter == customer.id
+    assert_received {:directory, 1, _}
+    assert_received {:directory, 1, _}
+    refute_received {:directory, _, _}
 
     render_patch(view, "/invoices?customer_id=#{customer.id}&q=no-matches")
     refute has_element?(view, "#invoice-#{invoice.id}-customer")
     assert has_element?(view, "#filter-customer-select-input[value='Zebra Trading']")
-    refute_received {:directory, 10_001, _}
+    refute_received {:directory, _, _}
   end
+
+  test "off-page invoice resolves its customer and defers ledger and history in both phases",
+       ctx do
+    customer = customer!(ctx.tenant, "Off-page customer")
+    invoice = invoice!(ctx.tenant, "OFF-PAGE", customer.id)
+    second = invoice!(ctx.tenant, "NEXT")
+
+    for description <- ["Original", "Corrected"] do
+      assert {:ok, _} =
+               Versioning.create_version(invoice, "finance.invoice", ctx.tenant.id,
+                 payload_map: %{
+                   "total_amount" => "100.00",
+                   "lines" => [
+                     %{"description" => description, "amount" => "100.00", "item_id" => "legacy"}
+                   ]
+                 }
+               )
+    end
+
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(handler, [:backfill, :repo, :query], &__MODULE__.capture_detail/4, self())
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    conn = get(ctx.conn, "/invoices/#{invoice.id}?q=no-matches")
+    assert html_response(conn, 200) =~ "Corrected"
+    assert_overview_reads()
+
+    {:ok, view, _} = live(conn)
+    assert assigns(view).customers == []
+    assert assigns(view).invoice_customer.id == customer.id
+    assert [%{"description" => "Corrected"}] = assigns(view).invoice_line_items
+    assert_overview_reads()
+
+    render_click(view, "change_tab", %{"tab" => "ledger"})
+    assert_received {:details, "finance_journal_entries", 0}
+    refute_received {:details, _, _}
+
+    render_click(view, "change_tab", %{"tab" => "activity"})
+    assert_received {:details, "canonical_versions", 2}
+    assert_received {:details, "audit_logs", _}
+    assert Enum.count(assigns(view).activity_timeline, &(&1.type == :version)) == 2
+
+    render_patch(view, "/invoices/#{second.id}?q=no-matches")
+    assert assigns(view).selected_invoice.id == second.id
+    refute Enum.any?(assigns(view).activity_timeline, &(&1.type == :version))
+  end
+
+  defp assert_overview_reads do
+    assert_received {:details, "canonical_versions", 1}
+    assert_received {:details, "document_lines", 0}
+    refute_received {:details, _, _}
+  end
+
+  def capture_detail(_, _, %{source: source, result: {:ok, %{num_rows: rows}}}, receiver)
+      when source in ~w(canonical_versions document_lines finance_journal_entries audit_logs) do
+    send(receiver, {:details, source, rows})
+  end
+
+  def capture_detail(_, _, _, _), do: :ok
 
   test "invoice editor resolves deep links and only loads the chosen customer's addresses", ctx do
     seed_directory(ctx.tenant)
@@ -236,16 +313,16 @@ defmodule BackfillWeb.ListPageStateTest do
 
   def capture_directory(_, _, _, _), do: :ok
 
-  defp seed_directory(tenant) do
+  defp seed_directory(tenant, count \\ 10_000) do
     Backfill.Repo.with_tenant(tenant.id, fn ->
       Backfill.Repo.query!(
         """
         INSERT INTO finance_customers (id, tenant_id, source_system, source_id, name, company_name, inserted_at, updated_at)
         SELECT gen_random_uuid(), $1::text::uuid, 'test', 'directory-' || n, 'Directory ' || n,
                CASE WHEN n = 9999 THEN 'special_100%' ELSE 'specialx1000' END, now(), now()
-        FROM generate_series(1, 10000) AS n
+        FROM generate_series(1, $2::integer) AS n
         """,
-        [tenant.id]
+        [tenant.id, count]
       )
     end)
   end

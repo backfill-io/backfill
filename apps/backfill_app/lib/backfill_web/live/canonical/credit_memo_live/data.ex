@@ -50,15 +50,21 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(memo.id, tenant.id) do
-      customer = load_customer(detail.payload["customer_id"], tenant.id, socket.assigns[:actor])
-      applications = CreditList.applications(memo, tenant.id)
+         {:ok, detail} <- DocumentDetail.load(memo.id, tenant.id, actor: socket.assigns.actor) do
+      customer =
+        load_customer(
+          detail.payload["customer_id"] || memo.customer_id,
+          tenant.id,
+          socket.assigns.actor
+        )
+
+      applications = CreditList.applications_from_edges(memo, detail.related_documents)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_credit_memo, memo)
       |> assign(:page_title, "Credit Memo • #{memo.document_number || truncate_id(memo.id)}")
       |> assign(:memo_customer, customer)
-      |> DocumentDetail.assign_lines(detail, memo, :memo_line_items, :memo_detail_calculation)
+      |> DocumentDetail.assign_lines(detail, :memo_line_items, :memo_detail_calculation)
       |> assign(:credit_applications, applications)
     else
       {:error, _} ->

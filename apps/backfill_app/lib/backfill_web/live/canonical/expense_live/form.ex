@@ -22,10 +22,11 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
-  alias Backfill.{Documents.LinesPersistence, Uploads}
+  alias Backfill.Domains.Document
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.ExpenseWorkflow
   alias Backfill.Resources.CanonicalUtils
+  alias Backfill.Uploads
   alias BackfillWeb.Canonical.ExpenseLive.Data
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.ListPage.Parsing
@@ -461,7 +462,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
           "payment_method" => expense.payment_method
         }
 
-        line_items = load_line_items_for_edit(expense)
+        line_items = load_line_items_for_edit(expense, actor)
 
         socket
         |> DocumentEditor.edit_form(:selected_expense, expense, form_data)
@@ -487,9 +488,15 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
 
   # Existing line normalization handles persisted and legacy fallback shapes in one boundary.
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
-  defp load_line_items_for_edit(expense) do
-    case LinesPersistence.load_lines_for_document(expense.id, expense.tenant_id) do
-      {:ok, [_ | _] = doc_lines} ->
+  defp load_line_items_for_edit(expense, actor) do
+    detail =
+      Document.load_document_detail!(expense.id, %{include_related?: false},
+        tenant: expense.tenant_id,
+        actor: actor
+      )
+
+    case detail.lines do
+      [_ | _] = doc_lines ->
         Enum.map(doc_lines, fn dl ->
           dims = dl.dimensions || %{}
 

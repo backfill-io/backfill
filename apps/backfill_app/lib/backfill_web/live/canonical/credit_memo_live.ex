@@ -340,6 +340,7 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
       {:ok, invoice} ->
         line_items =
           DocumentLineItems.load_for_edit(invoice.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: &LineItemsEditor.initial_line_item/0
           )
           |> DocumentLineItems.identify_lines()

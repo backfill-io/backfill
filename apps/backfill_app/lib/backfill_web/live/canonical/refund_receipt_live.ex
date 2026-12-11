@@ -262,11 +262,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
         socket.assigns.selected_refund_receipt.id
       )
 
-  @impl true
-  def handle_event("change_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, :active_tab, tab)}
-  end
-
   # ============================================================================
   # Handle Info (from LiveComponents)
   # ============================================================================
@@ -525,6 +520,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
       {:ok, sr} ->
         line_items =
           DocumentLineItems.load_for_edit(sr.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: fn ->
               %{
                 "line_ref" => Ecto.UUID.generate(),

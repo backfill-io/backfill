@@ -41,7 +41,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
     end
   end
 
-  defp uuid(value) do
+  @doc "Parse a text UUID without reinterpreting a 16-byte legacy source ID as a binary UUID."
+  def uuid(value) do
     case Ecto.UUID.dump(value) do
       {:ok, _} -> String.downcase(value)
       :error -> nil

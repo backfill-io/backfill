@@ -7,6 +7,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
   """
 
   alias Backfill.Domains.Finance
+  alias BackfillWeb.Canonical.PaymentLive.Invoices
 
   def load(payment, payload, edges, opts) do
     settlements =
@@ -21,10 +22,11 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
         edges -> edge_references(edges)
       end
 
-    invoices = invoices_by_reference(references, payment, opts)
+    ids = Map.new(references, fn {ref, _, _} -> {ref, Invoices.uuid(ref)} end)
+    invoices = invoices_by_reference(ids, payment, opts)
 
     Enum.map(references, fn {reference, amount, allocation_id} ->
-      invoice = Map.get(invoices, normalize(reference))
+      invoice = Map.get(invoices, ids[reference] || reference)
 
       %{
         invoice_source_id: reference,
@@ -70,10 +72,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
   defp legacy_references(_payment, _allocations), do: []
 
   defp invoices_by_reference(references, payment, opts) do
-    {ids, source_ids} =
-      references
-      |> Enum.map(fn {ref, _, _} -> normalize(ref) end)
-      |> Enum.split_with(&match?({:ok, _}, Ecto.UUID.dump(&1)))
+    ids = for {_, id} when not is_nil(id) <- references, do: id
+    source_ids = for {ref, nil} <- references, do: ref
 
     by_id =
       case ids do
@@ -107,13 +107,5 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
       {reference, [invoice]} -> {reference, invoice}
       {reference, _ambiguous} -> {reference, nil}
     end)
-  end
-
-  # UUID.cast/1 also accepts arbitrary 16-byte legacy source IDs as binary UUIDs.
-  defp normalize(reference) do
-    case Ecto.UUID.dump(reference) do
-      {:ok, _} -> String.downcase(reference)
-      :error -> reference
-    end
   end
 end

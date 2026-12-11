@@ -204,7 +204,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
        payloads =
          payments
          |> Enum.map(& &1.id)
-         |> latest_payloads(tenant_id, "payment")
+         |> latest_payloads(tenant_id, ["payment", "finance.payment"])
 
        Enum.map(payments, fn payment ->
          PaymentProjectionData.list_row(payment, payload: Map.get(payloads, payment.id, %{}))
@@ -514,9 +514,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   defp latest_payloads([], _tenant_id, _document_type), do: %{}
 
   defp latest_payloads(document_ids, tenant_id, document_type) do
+    document_types = List.wrap(document_type)
+
     from(version in CanonicalVersion,
       where:
-        version.tenant_id == ^tenant_id and version.document_type == ^document_type and
+        version.tenant_id == ^tenant_id and version.document_type in ^document_types and
           version.latest == true and version.document_id in ^document_ids,
       select: {version.document_id, version.payload}
     )

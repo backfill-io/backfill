@@ -11,6 +11,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.{Finance, Platform}
   alias Backfill.Repo
+  alias Backfill.SavedViews.DatasetExecutor
   alias Backfill.Workers.CsvExportWorker
   alias BackfillWeb.ExportPath
 
@@ -145,7 +146,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
         )
         INSERT INTO canonical_versions (tenant_id, document_id, document_type, currency, total_amount,
           document_date, payload_hash, payload, inserted_at, updated_at)
-        SELECT $1, id, 'payment', 'USD', 10, '2026-02-01', id::text, '{"reference_number":"REF-001"}', now(), now()
+        SELECT $1, id, 'finance.payment', 'USD', 10, '2026-02-01', id::text, '{"reference_number":"REF-001"}', now(), now()
         FROM payment
         """,
         [Ecto.UUID.dump!(tenant.id), Ecto.UUID.dump!(customer.id)]
@@ -161,6 +162,9 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     assert header == Backfill.Csv.encode_row(PaymentProjectionMetadata.csv_headers())
     assert row =~ "REF-001"
     assert row =~ customer.source_id
+
+    assert {:ok, %{rows: [%{"reference_number" => "REF-001"}]}} =
+             DatasetExecutor.execute(%{scope: :payments, filters: %{}}, tenant.id)
   end
 
   defp export_path(tenant_id, table, id) do

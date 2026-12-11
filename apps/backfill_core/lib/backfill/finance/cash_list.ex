@@ -67,7 +67,8 @@ defmodule Backfill.Finance.CashList do
     CanonicalVersion
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
     |> Query.filter(
-      document_id in ^document_ids and latest == true and document_type == "payment"
+      document_id in ^document_ids and latest == true and
+        document_type in ["payment", "finance.payment"]
     )
     |> Ash.read!()
     |> Map.new(fn version -> {version.document_id, version.payload || %{}} end)

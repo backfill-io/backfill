@@ -16,8 +16,11 @@ defmodule Backfill.Platform.TotalsReconciliation do
   measure drift uniformly across the read surface.
   """
 
-  import Ash.Query
+  import Ecto.Query
 
+  require Ash.Query
+
+  alias Backfill.Repo
   alias Backfill.Resources.{CanonicalVersion, DocumentLine}
 
   alias Backfill.Resources.Finance.{
@@ -54,6 +57,7 @@ defmodule Backfill.Platform.TotalsReconciliation do
   @extra_calc_keys [:shipping, :fee, :duty, :withholding, :rounding]
   @default_tolerance D.new("0.01")
   @default_batch_size 500
+  @document_fields ~w(id updated_at source_id currency subtotal tax_amount discount_amount total_amount)a
 
   @type classification ::
           :match | :within_tolerance | :mismatch | :needs_review | :identity_broken
@@ -65,7 +69,7 @@ defmodule Backfill.Platform.TotalsReconciliation do
   @spec report(String.t(), keyword()) :: map()
   def report(tenant_id, opts \\ []) when is_binary(tenant_id) do
     scan = scan(tenant_id, opts)
-    rows = Enum.to_list(scan.rows)
+    rows = Enum.map(scan.entries, fn {row, _snapshot} -> row end)
 
     %{
       classified_at: scan.classified_at,
@@ -77,7 +81,8 @@ defmodule Backfill.Platform.TotalsReconciliation do
 
   @doc """
   Prepares a lazy scan in document type and ID order. Each page is classified
-  before the next is fetched so callers can process candidates as they arrive.
+  before the next is fetched. Entries pair a report row with the source
+  snapshot needed to detect concurrent edits. Only the row belongs in reports.
   """
   @spec scan(String.t(), keyword()) :: map()
   def scan(tenant_id, opts) do
@@ -95,7 +100,17 @@ defmodule Backfill.Platform.TotalsReconciliation do
       batch_size: batch_size
     }
 
-    Map.put(scan, :rows, Stream.flat_map(scan.document_types, &stream_rows(&1, scan)))
+    Map.put(scan, :entries, Stream.flat_map(scan.document_types, &stream_rows(&1, scan)))
+  end
+
+  @doc """
+  Reclassifies one locked document, locking its current version and any
+  receipt lines through the caller's transaction. The caller must already
+  hold the document version advisory lock, including for unversioned rows.
+  """
+  def recheck(document, document_type, scan) do
+    [entry] = classify_batch([document], document_type, scan, :recheck)
+    entry
   end
 
   @doc "Normalizes and compares the available totals for one document."
@@ -154,25 +169,37 @@ defmodule Backfill.Platform.TotalsReconciliation do
     })
   end
 
-  defp stream_rows(document_type, scan) do
-    case Map.fetch(@doctype_resources, document_type) do
-      {:ok, resource} ->
-        resource
-        |> stream_batches(scan.tenant_id, scan.batch_size)
-        |> Stream.flat_map(&classify_batch(&1, document_type, scan))
-
-      :error ->
-        []
-    end
+  defp stream_rows(document_type, scan) when is_map_key(@doctype_resources, document_type) do
+    @doctype_resources
+    |> Map.fetch!(document_type)
+    |> stream_batches(scan.tenant_id, scan.batch_size)
+    |> Stream.flat_map(fn batch ->
+      Repo.with_tenant(scan.tenant_id, fn ->
+        classify_batch(batch, document_type, scan, :scan)
+      end)
+    end)
   end
 
-  defp classify_batch(batch, document_type, scan) do
-    versions = latest_versions_by_document(scan.tenant_id, Enum.map(batch, & &1.id))
-    lines = receipt_lines(batch, versions, scan.tenant_id)
+  defp stream_rows(_document_type, _scan), do: []
+
+  defp classify_batch(batch, document_type, scan, mode) do
+    versions = latest_versions_by_document(scan.tenant_id, Enum.map(batch, & &1.id), mode)
+    lines = receipt_lines(batch, versions, scan.tenant_id, mode)
 
     Enum.map(batch, fn document ->
       version = Map.get(versions, document.id)
-      classify_document(document_type, document, version, Map.get(lines, document.id, []), scan)
+      receipt_lines = Map.get(lines, {document.id, version && version.id}, [])
+      row = classify_document(document_type, document, version, receipt_lines, scan)
+
+      # The normalized report alone cannot distinguish two versions with
+      # equal totals, or a change to amount masked by an expense's total_amount.
+      snapshot = %{
+        updated_at: document.updated_at,
+        amount: Map.get(document, :amount),
+        version: version
+      }
+
+      {row, snapshot}
     end)
   end
 
@@ -200,7 +227,7 @@ defmodule Backfill.Platform.TotalsReconciliation do
 
   # Only receipts missing persisted rollups use lines. Read the same version
   # that supplied each payload, even if a new version appears during the scan.
-  defp receipt_lines([%SalesReceipt{} | _] = batch, versions, tenant_id) do
+  defp receipt_lines([%SalesReceipt{} | _] = batch, versions, tenant_id, mode) do
     version_ids =
       for receipt <- batch,
           not sales_receipt_rollups_persisted?(receipt),
@@ -210,15 +237,36 @@ defmodule Backfill.Platform.TotalsReconciliation do
     if version_ids == [] do
       %{}
     else
-      DocumentLine
-      |> filter(version_id in ^version_ids)
-      |> Ash.Query.select([:document_id, :line_type, :amount])
-      |> Ash.read!(tenant: tenant_id, authorize?: false)
-      |> Enum.group_by(& &1.document_id)
+      from(line in DocumentLine,
+        where: line.tenant_id == ^tenant_id and line.version_id in ^version_ids,
+        select: map(line, [:document_id, :version_id, :line_type, :amount])
+      )
+      |> read_sources(mode)
+      |> Enum.group_by(&{&1.document_id, &1.version_id})
     end
   end
 
-  defp receipt_lines(_batch, _versions, _tenant_id), do: %{}
+  defp receipt_lines(_batch, _versions, _tenant_id, _mode), do: %{}
+
+  defp latest_versions_by_document(tenant_id, document_ids, mode) do
+    from(version in CanonicalVersion,
+      where:
+        version.tenant_id == ^tenant_id and version.document_id in ^document_ids and
+          version.latest,
+      select: map(version, [:id, :document_id, :payload_hash, :updated_at, :payload])
+    )
+    |> read_sources(mode)
+    |> Map.new(&{&1.document_id, &1})
+  end
+
+  defp read_sources(query, :scan), do: Repo.all(query)
+
+  # Lock the version first so a new line's foreign key check waits for us.
+  # A line replacement may hold a line and need the version. NOWAIT avoids
+  # a deadlock and the savepoint keeps the caller's transaction usable.
+  defp read_sources(query, :recheck) do
+    query |> lock("FOR UPDATE NOWAIT") |> Repo.all(mode: :savepoint)
+  end
 
   defp trusted_resource_totals(%SalesReceipt{} = receipt, [_ | _] = lines) do
     derive_sales_receipt_totals_from_lines(receipt, lines)
@@ -281,6 +329,11 @@ defmodule Backfill.Platform.TotalsReconciliation do
   end
 
   defp stream_batches(resource, tenant_id, batch_size) do
+    fields =
+      if resource in [Expense, SalesReceipt],
+        do: [:amount | @document_fields],
+        else: @document_fields
+
     Stream.unfold(:start, fn
       :done ->
         nil
@@ -288,6 +341,7 @@ defmodule Backfill.Platform.TotalsReconciliation do
       cursor ->
         query =
           resource
+          |> Ash.Query.select(fields)
           |> Ash.Query.sort(id: :asc)
           |> Ash.Query.limit(batch_size)
           |> maybe_after_cursor(cursor)
@@ -308,7 +362,7 @@ defmodule Backfill.Platform.TotalsReconciliation do
   defp maybe_after_cursor(query, :start), do: query
 
   defp maybe_after_cursor(query, last_id) do
-    filter(query, id > ^last_id)
+    Ash.Query.filter(query, id > ^last_id)
   end
 
   defp derive_sales_receipt_totals_from_lines(sales_receipt, lines) do
@@ -336,16 +390,6 @@ defmodule Backfill.Platform.TotalsReconciliation do
       "discounts" => discounts,
       "total" => total
     }
-  end
-
-  defp latest_versions_by_document(_tenant_id, []), do: %{}
-
-  defp latest_versions_by_document(tenant_id, document_ids) do
-    CanonicalVersion
-    |> filter(document_id in ^document_ids and latest == true)
-    |> Ash.Query.select([:document_id, :payload])
-    |> Ash.read!(tenant: tenant_id, authorize?: false)
-    |> Map.new(&{&1.document_id, &1})
   end
 
   defp normalize_compatibility_totals(nil), do: nil

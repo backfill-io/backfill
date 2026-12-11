@@ -8,9 +8,18 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
   Rewriting latest canonical versions would move the `latest` pointer and can
   trigger policy dispatch/journal reprocessing. This module only fills
   first-class document row rollups and leaves canonical payload history alone.
+
+  Apply rechecks each candidate in a short tenant transaction. A busy row
+  or a changed source is blocked until a new scan. A document whose rollups
+  were filled by another writer is a noop. The limit counts candidates in
+  scan order, including those skipped during the recheck.
   """
 
+  import Ecto.Query
+
+  alias Backfill.Audit
   alias Backfill.Platform.TotalsReconciliation
+  alias Backfill.Repo
 
   alias Backfill.Resources.Finance.{
     CreditMemo,
@@ -51,10 +60,11 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
 
   @spec run(String.t(), keyword()) :: map()
   def run(tenant_id, opts \\ []) when is_binary(tenant_id) do
+    opts = Keyword.put_new(opts, :document_types, @default_document_types)
     scan = TotalsReconciliation.scan(tenant_id, opts)
     apply? = Keyword.get(opts, :apply, false)
     limit = Keyword.get(opts, :limit)
-    rows = process_rows(scan, apply?, limit)
+    {rows, legacy_payload_rows} = process_rows(scan, apply?, limit)
 
     result = %{
       tenant_id: tenant_id,
@@ -62,7 +72,7 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
       tolerance: D.to_string(scan.tolerance),
       requested_document_types: scan.document_types,
       apply?: apply?,
-      counts: counts(rows),
+      counts: counts(rows, legacy_payload_rows),
       rows: rows
     }
 
@@ -78,31 +88,35 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
       raise ArgumentError, "limit must be a non-negative integer"
     end
 
-    {_, candidates, others} =
-      Enum.reduce(scan.rows, {limit, [], []}, fn entry, acc ->
-        process_row(analyze_row(entry), acc, scan, apply?)
+    initial = %{remaining: limit, candidates: [], others: [], legacy: 0}
+
+    result =
+      Enum.reduce(scan.entries, initial, fn {row, snapshot}, acc ->
+        # Count legacy payloads as scanned, even if the latest version changes.
+        acc = if row.compatibility_totals, do: %{acc | legacy: acc.legacy + 1}, else: acc
+        process_row(analyze_row(row), snapshot, acc, scan, apply?)
       end)
 
-    Enum.reverse(candidates, Enum.reverse(others))
+    {Enum.reverse(result.candidates, Enum.reverse(result.others)), result.legacy}
   end
 
-  defp process_row(%{status: :candidate} = row, {0, candidates, others}, _scan, _apply?) do
+  defp process_row(%{status: :candidate} = row, _snapshot, %{remaining: 0} = acc, _scan, _apply?) do
     deferred = annotate(row, :deferred, reason: :limit_reached)
-    {0, [deferred | candidates], others}
+    %{acc | candidates: [deferred | acc.candidates]}
   end
 
-  defp process_row(%{status: :candidate} = row, {remaining, candidates, others}, scan, apply?) do
-    processed = if apply?, do: apply_candidate(row, scan.tenant_id), else: row
+  defp process_row(%{status: :candidate} = row, snapshot, acc, scan, apply?) do
+    processed = if apply?, do: apply_candidate(row, snapshot, scan), else: row
 
-    if is_nil(remaining) do
-      {nil, candidates, [processed | others]}
+    if is_nil(acc.remaining) do
+      %{acc | others: [processed | acc.others]}
     else
-      {remaining - 1, [processed | candidates], others}
+      %{acc | remaining: acc.remaining - 1, candidates: [processed | acc.candidates]}
     end
   end
 
-  defp process_row(row, {remaining, candidates, others}, _scan, _apply?) do
-    {remaining, candidates, [row | others]}
+  defp process_row(row, _snapshot, acc, _scan, _apply?) do
+    %{acc | others: [row | acc.others]}
   end
 
   defp analyze_row(row) do
@@ -157,45 +171,82 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
     end
   end
 
-  defp apply_candidate(%{status: :candidate, document_type: document_type} = row, tenant_id) do
-    case Map.fetch(@doctype_resources, document_type) do
-      {:ok, resource} -> apply_candidate_for_resource(row, tenant_id, resource)
-      :error -> row
-    end
-  end
+  defp apply_candidate(row, snapshot, scan) do
+    Repo.with_tenant(scan.tenant_id, fn ->
+      Repo.document_version_xact_lock(scan.tenant_id, row.document_id)
+      apply_locked(row, snapshot, scan)
+    end)
+    |> case do
+      {:ok, updated, notifications} ->
+        Ash.Notifier.notify(notifications)
 
-  defp apply_candidate_for_resource(row, tenant_id, resource) do
-    case Ash.get(resource, row.document_id, tenant: tenant_id, authorize?: false) do
-      {:ok, nil} ->
-        annotate(row, :failed, reason: :document_not_found)
+        row
+        |> annotate(:applied, reason: :backfilled)
+        |> Map.put(:updated_rollups, updated_rollups(row.document_type, updated))
 
-      {:ok, document} ->
-        attrs = backfill_attrs(row.document_type, row.backfill_totals)
-
-        if row_rollups_match?(row.document_type, document, row.backfill_totals) do
-          annotate(row, :noop, reason: :rollups_already_populated)
-        else
-          document
-          |> Ash.Changeset.for_update(:backfill_rollups, attrs)
-          |> Ash.Changeset.set_context(%{skip_hooks: true})
-          |> Ash.update(tenant: tenant_id, authorize?: false)
-          |> case do
-            {:ok, updated} ->
-              row
-              |> annotate(:applied, reason: :backfilled)
-              |> Map.put(:updated_rollups, updated_rollups(row.document_type, updated))
-
-            {:error, reason} ->
-              annotate(row, :failed, reason: {:update_failed, inspect(reason)})
-          end
-        end
+      {:skipped, skipped} ->
+        skipped
 
       {:error, reason} ->
-        annotate(row, :failed, reason: {:document_lookup_failed, inspect(reason)})
+        annotate(row, :failed, reason: {:update_failed, inspect(reason)})
     end
   end
 
-  defp counts(rows) do
+  defp apply_locked(row, snapshot, scan) do
+    resource = Map.fetch!(@doctype_resources, row.document_type)
+
+    query =
+      from(document in resource,
+        where: document.tenant_id == ^scan.tenant_id and document.id == ^row.document_id
+      )
+
+    # Settlement writers may already hold the row while waiting for the
+    # version lock. Never wait on the row with that lock held.
+    case Repo.one(lock(query, "FOR UPDATE NOWAIT"), mode: :savepoint) do
+      nil -> skip_changed(row, :document_not_found)
+      document -> recheck_and_update(document, row, snapshot, scan)
+    end
+  rescue
+    error in Postgrex.Error ->
+      if error.postgres[:code] == :lock_not_available,
+        do: skip_changed(row, :document_busy),
+        else: reraise(error, __STACKTRACE__)
+  end
+
+  defp recheck_and_update(document, row, snapshot, scan) do
+    {current, current_snapshot} = TotalsReconciliation.recheck(document, row.document_type, scan)
+    current = analyze_row(current)
+
+    cond do
+      current.status == :noop ->
+        {:skipped, current}
+
+      current_snapshot.version != snapshot.version ->
+        skip_changed(current, :canonical_version_changed)
+
+      current_snapshot != snapshot or current != row ->
+        skip_changed(current, :document_changed)
+
+      true ->
+        update_rollups(document, current, scan.tenant_id)
+    end
+  end
+
+  defp skip_changed(row, reason) do
+    {:skipped,
+     annotate(row, :blocked, reason: reason, replacement_source: nil, backfill_totals: nil)}
+  end
+
+  defp update_rollups(document, row, tenant_id) do
+    attrs = backfill_attrs(row.document_type, row.backfill_totals)
+
+    document
+    |> Ash.Changeset.for_update(:backfill_rollups, attrs, tenant: tenant_id, authorize?: false)
+    |> Ash.Changeset.set_context(%{skip_hooks: true})
+    |> Ash.update(return_notifications?: true)
+  end
+
+  defp counts(rows, legacy_payload_rows) do
     processed =
       rows
       |> Enum.frequencies_by(&Atom.to_string(&1.status))
@@ -206,7 +257,7 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
 
     %{
       "scanned" => length(rows),
-      "legacy_payload_rows" => Enum.count(rows, &(not is_nil(&1.compatibility_totals))),
+      "legacy_payload_rows" => legacy_payload_rows,
       "by_document_type" => by_document_type,
       "candidates" => Map.get(processed, "candidate", 0),
       "applied" => Map.get(processed, "applied", 0),
@@ -218,7 +269,7 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
   end
 
   defp emit_batch_audit_event(result) do
-    Backfill.Audit.log(result.tenant_id, %{
+    Audit.log(result.tenant_id, %{
       actor_type: "system",
       actor_label: "Totals Rollup Backfill",
       action: "totals_rollup_backfill.run",
@@ -262,19 +313,6 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
     Map.take(totals, @legacy_keys)
   end
 
-  defp row_rollups_match?(:expense, row_like, rollups) do
-    decimal_equal?(Map.get(row_like, :subtotal), rollups.subtotal) and
-      decimal_equal?(Map.get(row_like, :tax_amount), rollups.tax) and
-      decimal_equal?(Map.get(row_like, :discount_amount), rollups.discounts) and
-      decimal_equal?(Map.get(row_like, :total_amount), rollups.total)
-  end
-
-  defp row_rollups_match?(_document_type, row_like, rollups) do
-    decimal_equal?(Map.get(row_like, :subtotal), rollups.subtotal) and
-      decimal_equal?(Map.get(row_like, :tax_amount), rollups.tax) and
-      decimal_equal?(Map.get(row_like, :discount_amount), rollups.discounts)
-  end
-
   defp backfill_attrs(:expense, rollups) do
     %{
       subtotal: rollups.subtotal,
@@ -308,8 +346,4 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
       discounts: updated.discount_amount
     }
   end
-
-  defp decimal_equal?(nil, nil), do: true
-  defp decimal_equal?(%D{} = left, %D{} = right), do: D.equal?(left, right)
-  defp decimal_equal?(_, _), do: false
 end

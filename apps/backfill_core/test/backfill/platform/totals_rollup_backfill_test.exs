@@ -96,6 +96,45 @@ defmodule Backfill.Platform.TotalsRollupBackfillTest do
     assert second.counts["deferred"] == 0
   end
 
+  test "a partial row can only be completed when its existing values agree" do
+    tenant = TenantsFixtures.tenant_fixture()
+    conflict = create_invoice_candidate!(tenant.id, "conflicting-subtotal")
+    wrong_total = create_invoice_candidate!(tenant.id, "conflicting-total")
+    matching = create_invoice_candidate!(tenant.id, "matching-subtotal")
+
+    Repo.with_tenant(tenant.id, fn ->
+      Repo.update_all(from(i in Invoice, where: i.id == ^conflict.id),
+        set: [subtotal: Decimal.new("90.00")]
+      )
+
+      Repo.update_all(from(i in Invoice, where: i.id == ^wrong_total.id),
+        set: [total_amount: Decimal.new("99.00")]
+      )
+
+      Repo.update_all(from(i in Invoice, where: i.id == ^matching.id),
+        set: [subtotal: Decimal.new("100")]
+      )
+    end)
+
+    for apply? <- [false, true] do
+      result =
+        TotalsRollupBackfill.run(tenant.id, document_types: [:invoice], apply: apply?, limit: 1)
+
+      by_id = Map.new(result.rows, &{&1.document_id, &1})
+      assert result.counts["blocked"] == 2
+      assert by_id[conflict.id].reason == {:conflicting_rollup, :subtotal}
+      assert by_id[wrong_total.id].reason == {:conflicting_rollup, :total}
+      assert by_id[matching.id].status == if(apply?, do: :applied, else: :candidate)
+    end
+
+    unchanged = Ash.get!(Invoice, conflict.id, tenant: tenant.id, authorize?: false)
+    assert Decimal.equal?(unchanged.subtotal, Decimal.new("90"))
+    assert is_nil(unchanged.tax_amount)
+    completed = Ash.get!(Invoice, matching.id, tenant: tenant.id, authorize?: false)
+    assert Decimal.equal?(completed.subtotal, Decimal.new("100"))
+    assert Decimal.equal?(completed.tax_amount, Decimal.new("10"))
+  end
+
   test "apply backfills invoice rollups without creating a new canonical version" do
     tenant = TenantsFixtures.tenant_fixture()
 

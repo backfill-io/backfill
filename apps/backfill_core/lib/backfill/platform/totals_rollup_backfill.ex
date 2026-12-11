@@ -136,11 +136,7 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
         )
 
       replacement = preferred_replacement(row) ->
-        annotate(row, :candidate,
-          reason: :ready,
-          replacement_source: replacement.source,
-          backfill_totals: replacement.totals
-        )
+        check_existing_rollups(row, replacement)
 
       true ->
         annotate(row, :blocked,
@@ -153,6 +149,30 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
 
   defp annotate(row, status, attrs) do
     Map.merge(row, Map.merge(%{status: status}, Map.new(attrs)))
+  end
+
+  # A partially populated row can have no comparable resource totals.
+  # Reconcile its individual values before filling any of the gaps.
+  defp check_existing_rollups(row, replacement) do
+    conflict =
+      Enum.find(@legacy_keys, fn key ->
+        existing = row.persisted_rollups[key]
+        not is_nil(existing) and not D.equal?(existing, replacement.totals[key])
+      end)
+
+    if conflict do
+      annotate(row, :blocked,
+        reason: {:conflicting_rollup, conflict},
+        replacement_source: nil,
+        backfill_totals: nil
+      )
+    else
+      annotate(row, :candidate,
+        reason: :ready,
+        replacement_source: replacement.source,
+        backfill_totals: replacement.totals
+      )
+    end
   end
 
   defp preferred_replacement(row) do
@@ -238,7 +258,10 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
   end
 
   defp update_rollups(document, row, tenant_id) do
-    attrs = backfill_attrs(row.document_type, row.backfill_totals)
+    attrs =
+      row.document_type
+      |> backfill_attrs(row.backfill_totals)
+      |> Map.filter(fn {field, _} -> is_nil(Map.fetch!(document, field)) end)
 
     document
     |> Ash.Changeset.for_update(:backfill_rollups, attrs, tenant: tenant_id, authorize?: false)

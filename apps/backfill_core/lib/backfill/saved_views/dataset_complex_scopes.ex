@@ -10,9 +10,9 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   alias Backfill.Contracts.Surface.ExpenseProjectionData
   alias Backfill.Contracts.Surface.InvoiceProjectionData
   alias Backfill.Contracts.Surface.PaymentProjectionData
+  alias Backfill.Contracts.Surface.RefundReceiptProjectionData
   alias Backfill.Contracts.Surface.SalesReceiptProjectionData
   alias Backfill.Contracts.Surface.VendorBillProjectionData
-  alias Backfill.Contracts.Surface.RefundReceiptProjectionData
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.Account
@@ -31,7 +31,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
 
   import Ecto.Query
 
-  def execute_documents(filters, tenant_id, limit, offset) do
+  def documents(filters, tenant_id) do
     doc_type = Map.get(filters, "doc_type", "invoice")
 
     query =
@@ -54,19 +54,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_document_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&serialize_document/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &serialize_document/1) end}
   end
 
-  def execute_ledger_entries(filters, tenant_id, limit, offset) do
+  def ledger_entries(filters, tenant_id) do
     query =
       from(je in JournalEntry,
         where: je.tenant_id == ^tenant_id,
@@ -123,23 +115,15 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_ledger_entry_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&serialize_ledger_entry/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &serialize_ledger_entry/1) end}
   end
 
-  def execute_invoices(filters, tenant_id, limit, offset) do
+  def invoices(filters, tenant_id) do
     query =
       from(inv in Invoice,
         left_join: customer in Customer,
-        on: customer.id == inv.customer_id,
+        on: customer.id == inv.customer_id and customer.tenant_id == inv.tenant_id,
         where: inv.tenant_id == ^tenant_id,
         order_by: [desc: inv.document_date, desc: inv.inserted_at],
         select: %{
@@ -167,32 +151,25 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_invoice_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn invoices ->
-        payloads =
-          invoices
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id, "finance.invoice")
+    {query,
+     fn invoices ->
+       payloads =
+         invoices
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id, "finance.invoice")
 
-        Enum.map(invoices, fn invoice ->
-          InvoiceProjectionData.list_row(invoice, payload: Map.get(payloads, invoice.id, %{}))
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(invoices, fn invoice ->
+         InvoiceProjectionData.list_row(invoice, payload: Map.get(payloads, invoice.id, %{}))
+       end)
+     end}
   end
 
-  def execute_payments(filters, tenant_id, limit, offset) do
+  def payments(filters, tenant_id) do
     query =
       from(payment in Payment,
         left_join: customer in Customer,
-        on: customer.id == payment.customer_id,
+        on: customer.id == payment.customer_id and customer.tenant_id == payment.tenant_id,
         where: payment.tenant_id == ^tenant_id,
         order_by: [desc: payment.occurred_at, desc: payment.inserted_at],
         select: %{
@@ -221,28 +198,21 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_payment_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn payments ->
-        payloads =
-          payments
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id, "payment")
+    {query,
+     fn payments ->
+       payloads =
+         payments
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id, "payment")
 
-        Enum.map(payments, fn payment ->
-          PaymentProjectionData.list_row(payment, payload: Map.get(payloads, payment.id, %{}))
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(payments, fn payment ->
+         PaymentProjectionData.list_row(payment, payload: Map.get(payloads, payment.id, %{}))
+       end)
+     end}
   end
 
-  def execute_bill_payments(filters, tenant_id, limit, offset) do
+  def bill_payments(filters, tenant_id) do
     query =
       from(bp in BillPayment,
         where: bp.tenant_id == ^tenant_id,
@@ -268,19 +238,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_bill_payment_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&BillPaymentProjectionData.list_row/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &BillPaymentProjectionData.list_row/1) end}
   end
 
-  def execute_refund_receipts(filters, tenant_id, limit, offset) do
+  def refund_receipts(filters, tenant_id) do
     query =
       from(r in RefundReceipt,
         where: r.tenant_id == ^tenant_id,
@@ -303,19 +265,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_refund_receipt_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&RefundReceiptProjectionData.list_row/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &RefundReceiptProjectionData.list_row/1) end}
   end
 
-  def execute_transfers(filters, tenant_id, limit, offset) do
+  def transfers(filters, tenant_id) do
     alias Backfill.Resources.Finance.BankTransfer
 
     query =
@@ -353,30 +307,23 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_transfer_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn transfers ->
-        payloads =
-          transfers
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id, "finance.bank_transfer")
+    {query,
+     fn transfers ->
+       payloads =
+         transfers
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id, "finance.bank_transfer")
 
-        Enum.map(transfers, fn transfer ->
-          BankTransferProjectionData.list_row(transfer,
-            payload: Map.get(payloads, transfer.id, %{})
-          )
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(transfers, fn transfer ->
+         BankTransferProjectionData.list_row(transfer,
+           payload: Map.get(payloads, transfer.id, %{})
+         )
+       end)
+     end}
   end
 
-  def execute_deposits(filters, tenant_id, limit, offset) do
+  def deposits(filters, tenant_id) do
     query =
       from(d in Deposit,
         where: d.tenant_id == ^tenant_id,
@@ -400,28 +347,21 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_deposit_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn deposits ->
-        payloads =
-          deposits
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id, "finance.deposit")
+    {query,
+     fn deposits ->
+       payloads =
+         deposits
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id, "finance.deposit")
 
-        Enum.map(deposits, fn deposit ->
-          DepositProjectionData.list_row(deposit, payload: Map.get(payloads, deposit.id, %{}))
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(deposits, fn deposit ->
+         DepositProjectionData.list_row(deposit, payload: Map.get(payloads, deposit.id, %{}))
+       end)
+     end}
   end
 
-  def execute_credit_memos(filters, tenant_id, limit, offset) do
+  def credit_memos(filters, tenant_id) do
     query =
       from(cm in CreditMemo,
         left_join: customer in Customer,
@@ -449,19 +389,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_credit_memo_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&CreditMemoProjectionData.list_row/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &CreditMemoProjectionData.list_row/1) end}
   end
 
-  def execute_sales_receipts(filters, tenant_id, limit, offset) do
+  def sales_receipts(filters, tenant_id) do
     query =
       from(sr in SalesReceipt,
         where: sr.tenant_id == ^tenant_id,
@@ -487,31 +419,24 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_sales_receipt_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn sales_receipts ->
-        payloads =
-          sales_receipts
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id)
+    {query,
+     fn sales_receipts ->
+       payloads =
+         sales_receipts
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id)
 
-        Enum.map(sales_receipts, fn sales_receipt ->
-          SalesReceiptProjectionData.list_row(
-            sales_receipt,
-            payload: Map.get(payloads, sales_receipt.id, %{})
-          )
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(sales_receipts, fn sales_receipt ->
+         SalesReceiptProjectionData.list_row(
+           sales_receipt,
+           payload: Map.get(payloads, sales_receipt.id, %{})
+         )
+       end)
+     end}
   end
 
-  def execute_vendor_bills(filters, tenant_id, limit, offset) do
+  def vendor_bills(filters, tenant_id) do
     query =
       from(vb in VendorBill,
         where: vb.tenant_id == ^tenant_id,
@@ -534,19 +459,11 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_vendor_bill_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> Enum.map(&VendorBillProjectionData.list_row/1)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+    {query, fn rows -> Enum.map(rows, &VendorBillProjectionData.list_row/1) end}
   end
 
-  def execute_expenses(filters, tenant_id, limit, offset) do
+  def expenses(filters, tenant_id) do
     query =
       from(e in Expense,
         left_join: pa in Account,
@@ -580,25 +497,18 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
       )
 
     query = DatasetCanonicalFilters.apply_expense_filters(query, filters)
-    total_count = Repo.aggregate(query, :count)
 
-    rows =
-      query
-      |> limit(^limit)
-      |> offset(^offset)
-      |> Repo.all()
-      |> then(fn expenses ->
-        payloads =
-          expenses
-          |> Enum.map(& &1.id)
-          |> latest_payloads(tenant_id, "finance.expense")
+    {query,
+     fn expenses ->
+       payloads =
+         expenses
+         |> Enum.map(& &1.id)
+         |> latest_payloads(tenant_id, "finance.expense")
 
-        Enum.map(expenses, fn expense ->
-          ExpenseProjectionData.list_row(expense, payload: Map.get(payloads, expense.id, %{}))
-        end)
-      end)
-
-    {:ok, %{rows: rows, total_count: total_count}}
+       Enum.map(expenses, fn expense ->
+         ExpenseProjectionData.list_row(expense, payload: Map.get(payloads, expense.id, %{}))
+       end)
+     end}
   end
 
   defp latest_payloads([], _tenant_id, _document_type), do: %{}

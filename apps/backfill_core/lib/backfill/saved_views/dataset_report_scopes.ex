@@ -8,16 +8,17 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   alias Backfill.Ledger.Reports.TrialBalance
 
   def execute_trial_balance(filters, tenant_id) do
-    with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required),
-         {:ok, report} <- TrialBalance.generate(tenant_id, as_of_date) do
+    with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required) do
+      report = TrialBalance.generate(tenant_id, as_of_date)
+
       rows =
-        Enum.map(report.accounts, fn acct ->
+        Enum.map(report.rows, fn acct ->
           %{
             account_code: acct.account_code,
             account_name: acct.account_name,
-            account_type: to_string(acct.type),
-            debit_balance: decimal_to_string(acct.debit_balance),
-            credit_balance: decimal_to_string(acct.credit_balance)
+            account_type: to_string(acct.account_type),
+            debit_balance: decimal_to_string(acct.net_debit),
+            credit_balance: decimal_to_string(acct.net_credit)
           }
         end)
 
@@ -33,15 +34,16 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
 
   def execute_income_statement(filters, tenant_id) do
     with {:ok, start_date, end_date} <- parse_required_date_range(filters),
-         {:ok, report} <- IncomeStatement.generate(tenant_id, start_date, end_date) do
+         :ok <- IncomeStatement.validate_range(start_date, end_date) do
+      report = IncomeStatement.generate(tenant_id, start_date, end_date)
       rows = flatten_income_statement_report(report)
       {:ok, %{rows: rows, total_count: length(rows)}}
     end
   end
 
   def execute_balance_sheet(filters, tenant_id) do
-    with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required),
-         {:ok, report} <- BalanceSheet.generate(tenant_id, as_of_date) do
+    with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required) do
+      report = BalanceSheet.generate(tenant_id, as_of_date)
       rows = flatten_balance_sheet_report(report)
       {:ok, %{rows: rows, total_count: length(rows)}}
     end
@@ -73,53 +75,46 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   end
 
   defp flatten_income_statement_report(report) do
-    revenue_rows =
-      Enum.map(report.revenue_accounts || [], fn acct ->
-        %{
-          section: "Revenue",
-          account_code: acct.account_code,
-          account_name: acct.account_name,
-          amount: decimal_to_string(acct.amount)
-        }
-      end)
+    rows =
+      [
+        {"Revenue", report.income},
+        {"Cost of Goods Sold", report.cogs},
+        {"Expenses", report.expenses},
+        {"Other Income", report.other_income},
+        {"Other Expenses", report.other_expenses}
+      ]
+      |> Enum.flat_map(fn {section, group} -> income_rows(section, group.rows) end)
 
-    expense_rows =
-      Enum.map(report.expense_accounts || [], fn acct ->
-        %{
-          section: "Expenses",
-          account_code: acct.account_code,
-          account_name: acct.account_name,
-          amount: decimal_to_string(acct.amount)
-        }
-      end)
+    revenue = Decimal.add(report.income.total, report.other_income.total)
+
+    expenses =
+      report.expenses.total
+      |> Decimal.add(report.cogs.total)
+      |> Decimal.add(report.other_expenses.total)
 
     summary_rows = [
-      %{
-        section: "Summary",
-        account_code: "",
-        account_name: "Total Revenue",
-        amount: decimal_to_string(report.total_revenue)
-      },
-      %{
-        section: "Summary",
-        account_code: "",
-        account_name: "Total Expenses",
-        amount: decimal_to_string(report.total_expenses)
-      },
-      %{
-        section: "Summary",
-        account_code: "",
-        account_name: "Net Income",
-        amount: decimal_to_string(report.net_income)
-      }
+      income_row("Summary", "", "Total Revenue", revenue),
+      income_row("Summary", "", "Total Expenses", expenses),
+      income_row("Summary", "", "Net Income", report.net_income)
     ]
 
-    revenue_rows ++ expense_rows ++ summary_rows
+    rows ++ summary_rows
+  end
+
+  defp income_rows(section, accounts) do
+    Enum.flat_map(accounts, fn account ->
+      row = income_row(section, account.account_code, account.account_name, account.amount)
+      [row | income_rows(section, account.children)]
+    end)
+  end
+
+  defp income_row(section, code, name, amount) do
+    %{section: section, account_code: code, account_name: name, amount: decimal_to_string(amount)}
   end
 
   defp flatten_balance_sheet_report(report) do
     asset_rows =
-      Enum.map(report.asset_accounts || [], fn acct ->
+      Enum.map(report.assets, fn acct ->
         %{
           section: "Assets",
           account_code: acct.account_code,
@@ -129,7 +124,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
       end)
 
     liability_rows =
-      Enum.map(report.liability_accounts || [], fn acct ->
+      Enum.map(report.liabilities, fn acct ->
         %{
           section: "Liabilities",
           account_code: acct.account_code,
@@ -139,7 +134,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
       end)
 
     equity_rows =
-      Enum.map(report.equity_accounts || [], fn acct ->
+      Enum.map(report.equity, fn acct ->
         %{
           section: "Equity",
           account_code: acct.account_code,

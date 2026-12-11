@@ -15,7 +15,7 @@ defmodule BackfillWeb.Api.DatasetController do
     - `GET /v1/datasets` - List all saved views as datasets
     - `GET /v1/datasets/:id` - Get dataset metadata and JSON Schema
     - `GET /v1/datasets/:id/data` - Get paginated data (JSON or CSV)
-    - `POST /v1/datasets/:id/export` - Trigger async CSV export
+    - `POST /v1/datasets/:id/export` - Create a CSV export
 
   ## Query Parameters for /data
 
@@ -34,7 +34,6 @@ defmodule BackfillWeb.Api.DatasetController do
   alias Backfill.Domains.Platform
   alias Backfill.SavedViews.DatasetExecutor
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
-  alias BackfillWeb.ExportPath
 
   action_fallback(BackfillWeb.Api.FallbackController)
 
@@ -191,16 +190,14 @@ defmodule BackfillWeb.Api.DatasetController do
   @doc """
   POST /v1/datasets/:id/export
 
-  Triggers an async CSV export for the dataset.
+  Creates a complete CSV export for the dataset.
   Returns export_id and download_url.
   """
   def export(conn, %{"id" => id}) do
     tenant = conn.assigns.current_tenant
 
     with {:ok, view} <- Platform.get_saved_view(id, tenant: tenant.id),
-         {:ok, result} <-
-           DatasetExecutor.execute(view, tenant.id, limit: 10_000, for_export: true),
-         {:ok, export_id, file_name} <- create_csv_export(tenant, view, result) do
+         {:ok, export_id, file_name, count} <- create_csv_export(view, conn.assigns.actor) do
       download_url = ExportDownloads.download_url(tenant.id, export_id, file_name)
 
       conn
@@ -212,7 +209,7 @@ defmodule BackfillWeb.Api.DatasetController do
           "download_url" => download_url,
           "dataset_id" => view.id,
           "dataset_name" => view.name,
-          "row_count" => result.total_count
+          "row_count" => count
         }
       })
     else
@@ -316,17 +313,11 @@ defmodule BackfillWeb.Api.DatasetController do
 
   defp slugify(_), do: "dataset"
 
-  defp create_csv_export(tenant, view, result) do
-    csv_content = DatasetExecutor.to_csv(view.scope, result.rows)
-    export_id = Ecto.UUID.generate()
-    file_name = "dataset_#{slugify(view.name)}_#{export_id}.csv"
-
-    ExportPath.write_export_file!(tenant.id, file_name, csv_content)
-
-    {:ok, export_id, file_name}
+  defp create_csv_export(view, actor) do
+    DatasetExecutor.export(view, actor, "dataset_#{slugify(view.name)}")
   rescue
     error ->
-      Logger.error(Exception.format(:error, error, __STACKTRACE__))
+      Logger.error("Dataset CSV export failed: #{inspect(error.__struct__)}")
       {:error, {:server_error, "Unable to export dataset"}}
   end
 end

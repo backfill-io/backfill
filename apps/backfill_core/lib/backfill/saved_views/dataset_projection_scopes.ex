@@ -11,7 +11,6 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   alias Backfill.Contracts.Surface.SalesOrderProjectionData
   alias Backfill.Contracts.Surface.VendorCreditProjectionData
   alias Backfill.Contracts.Surface.VendorProjectionData
-  alias Backfill.Repo
   alias Backfill.Resources.Finance.Account
   alias Backfill.Resources.Finance.Customer
   alias Backfill.Resources.Finance.Item
@@ -23,24 +22,9 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
 
   import Ecto.Query
 
-  def execute(scope, tenant_id, filters, limit, offset, filter_fun) do
-    case scope_definition(scope, tenant_id) do
-      nil ->
-        {:error, :unsupported_scope}
-
-      %{query: query, row_mapper: row_mapper} ->
-        query = filter_fun.(query, filters)
-        total_count = Repo.aggregate(query, :count)
-
-        rows =
-          query
-          |> limit(^limit)
-          |> offset(^offset)
-          |> Repo.all()
-          |> Enum.map(row_mapper)
-
-        {:ok, %{rows: rows, total_count: total_count}}
-    end
+  def query(scope, tenant_id, filters, filter_fun) do
+    %{query: query, row_mapper: row_mapper} = scope_definition(scope, tenant_id)
+    {filter_fun.(query, filters), fn rows -> Enum.map(rows, row_mapper) end}
   end
 
   defp scope_definition(:quotes, tenant_id) do

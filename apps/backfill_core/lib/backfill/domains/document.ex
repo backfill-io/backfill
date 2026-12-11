@@ -16,6 +16,7 @@ defmodule Backfill.Domains.Document do
   resources do
     resource Backfill.Resources.CanonicalVersion do
       define(:get_canonical_document_version, action: :read, get_by: [:id])
+      define(:load_document_detail, action: :load_document_detail, args: [:document_id])
       define(:list_document_versions, action: :list_for_document, args: [:document_id])
       define(:get_latest_document_version, action: :get_latest_for_document, args: [:document_id])
       define(:get_document_version_at, action: :get_at_time, args: [:document_id, :as_of])

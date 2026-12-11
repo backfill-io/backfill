@@ -5,7 +5,7 @@ defmodule Backfill.Assistant.Commands do
   import Ecto.Query
   alias Ash.Resource.Info, as: ResourceInfo
   alias Backfill.{Assistant, Permissions, Repo}
-  alias Backfill.Assistant.{FinanceInbox, Runtime}
+  alias Backfill.Assistant.{BankCategorization, FinanceInbox, Runtime}
   alias Backfill.Domains.Assistant, as: Store
   alias Backfill.Domains.{Banking, Finance, Inbox, Ledger}
   alias Backfill.Inbound.Finance.{InvoiceWorkflow, JournalEntryWorkflow, PaymentWorkflow}
@@ -22,27 +22,46 @@ defmodule Backfill.Assistant.Commands do
     with {:ok, actor} <- Assistant.enabled_actor(actor),
          :ok <- can_write(actor),
          {:ok, _} <- Store.get_conversation(turn.conversation_id, Assistant.opts(actor)) do
-      result = transaction(actor, fn -> prepare_once(actor, kind, input, turn, selection) end)
-
-      # After commit, refresh an inbox review that is open on the corrected task.
-      case result do
-        {:ok, %{result: %{"task_id" => id, "fields" => fields}}} ->
-          Phoenix.PubSub.broadcast(
-            Backfill.PubSub,
-            "inbox_task:#{id}",
-            {:inbox_task_updated, id, fields}
-          )
-
-        _ ->
-          :ok
-      end
-
-      result
+      actor
+      |> transaction(fn -> prepare_once(actor, kind, input, turn, selection) end)
+      |> tap(&notify_saved(&1, actor))
     end
   end
 
+  # Refresh open reviews and registers only after the receipt and its edits commit.
+  defp notify_saved({:ok, %{result: %{"task_id" => id, "fields" => fields}}}, _actor) do
+    Phoenix.PubSub.broadcast(
+      Backfill.PubSub,
+      "inbox_task:#{id}",
+      {:inbox_task_updated, id, fields}
+    )
+  end
+
+  defp notify_saved(
+         {:ok,
+          %{
+            result: %{
+              "bank_account_id" => bank_id,
+              "categorized_count" => count,
+              "transactions" => rows
+            }
+          }},
+         actor
+       )
+       when count > 0 do
+    ids = for %{"status" => "categorized", "transaction_id" => id} <- rows, do: id
+
+    Phoenix.PubSub.broadcast(
+      Backfill.PubSub,
+      "bank_register:#{actor.tenant.id}",
+      {:categories_saved, bank_id, ids}
+    )
+  end
+
+  defp notify_saved(_result, _actor), do: :ok
+
   defp prepare_once(actor, kind, input, turn, selection) do
-    key = "#{turn.id}:#{turn.tool_index}"
+    key = command_key(kind, input, turn)
 
     with {:ok, existing} <- recover_command(actor, kind, input, turn, key) do
       if existing do
@@ -52,6 +71,13 @@ defmodule Backfill.Assistant.Commands do
       end
     end
   end
+
+  # An interrupted register pass may resume with different tool ordering or batch boundaries.
+  # Keep its completed batches addressable independently of the model's tool index.
+  defp command_key(:bank_categorization, input, turn),
+    do: "#{turn.id}:bank:#{digest(input)}"
+
+  defp command_key(_kind, _input, turn), do: "#{turn.id}:#{turn.tool_index}"
 
   def approve(actor, id, expected_digest) do
     with {:ok, actor} <- Assistant.refresh_actor(actor), :ok <- can_write(actor) do
@@ -165,6 +191,9 @@ defmodule Backfill.Assistant.Commands do
       {nil, true, []} ->
         {:ok, nil}
 
+      {nil, true, prior} when kind == :bank_categorization ->
+        resume_bank_account(prior, input["bank_account_id"])
+
       {^matching, _, _} when not is_nil(matching) ->
         {:ok, matching}
 
@@ -172,6 +201,15 @@ defmodule Backfill.Assistant.Commands do
         {:error,
          "This turn already saved a draft. Review it or send a new request for additional work."}
     end
+  end
+
+  defp resume_bank_account(prior, bank_account_id) do
+    if Enum.all?(
+         prior,
+         &(&1.kind == :bank_categorization and &1.payload["bank_account_id"] == bank_account_id)
+       ),
+       do: {:ok, nil},
+       else: {:error, "Send a new request to categorize another account."}
   end
 
   defp save_proposal(actor, kind, input, turn, key, selection) do
@@ -184,6 +222,7 @@ defmodule Backfill.Assistant.Commands do
                message_id: turn.id,
                command_key: key,
                kind: kind,
+               status: if(kind == :bank_categorization, do: :complete, else: :draft),
                payload: payload,
                digest: digest(payload),
                result: result,
@@ -301,6 +340,9 @@ defmodule Backfill.Assistant.Commands do
 
   defp build(:invoice_extraction, input, actor, _key, _selection),
     do: FinanceInbox.revise_invoice(actor, input)
+
+  defp build(:bank_categorization, input, actor, _key, _selection),
+    do: BankCategorization.apply(actor, input)
 
   defp build(:payment, input, actor, _key, _selection) do
     with {:ok, invoice} <- valid_payment(actor, input) do

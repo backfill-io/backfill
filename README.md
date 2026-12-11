@@ -11,7 +11,7 @@ Most accounting software is slow, dated, and locks your financial history behind
 - **Built for speed & clarity:** Real-time Phoenix LiveView UI with dark and light themes, a `⌘K` command palette, inline line-item editors, saved views, and instant ledger exploration.
 - **Complete bookkeeping & reporting:** Invoices, expenses, bills, payments, credit memos, vendor credits, bank transfers, deposits, journal entries, chart of accounts, reconciliation, trial balance, P&L, balance sheet, cash flow, and full audit history.
 - **Bank feeds & reconciliation:** Import transactions with Stripe Financial Connections, match them to existing entries, and reconcile against bank statements.
-- **Optional AI review, never silent posting:** Upload receipts and bills for optional Anthropic extraction — everything lands in a review inbox before anything touches the ledger.
+- **Optional AI assistance** lets you extract receipts and bills for inbox review or ask chat to categorize pending transactions for a bank account. Chat saves the categories in the register and shows which transactions changed. Posting to the ledger is a separate action.
 - **Truly self-hosted:** Local email/password + TOTP auth with offline owner recovery, encrypted whole-instance backups, and no hosted Backfill account, subscription, or mandatory external providers.
 
 ## Try It Locally

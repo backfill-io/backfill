@@ -511,9 +511,15 @@ defmodule Backfill.Resources.Finance.BankTransaction do
         expr(
           status == :pending and
             (is_nil(transaction_type) or transaction_type in ["", "other", "bill_payment"] or
-               (transaction_type in ["expense", "credit_card_charge", "bank_fee"] and
+               (transaction_type in [
+                  "expense",
+                  "credit_card_charge",
+                  "bank_fee",
+                  "refund",
+                  "credit_card_credit"
+                ] and
                   is_nil(expense_account_id)) or
-               (transaction_type in ["deposit", "refund", "invoice_payment", "credit_card_credit"] and
+               (transaction_type in ["deposit", "invoice_payment"] and
                   is_nil(revenue_account_id)) or
                (transaction_type in ["transfer_in", "transfer_out", "credit_card_payment"] and
                   is_nil(transfer_account_id)))
@@ -543,6 +549,7 @@ defmodule Backfill.Resources.Finance.BankTransaction do
     read :for_bank_account do
       argument(:bank_account_id, :uuid, allow_nil?: false)
       filter(expr(bank_account_id == ^arg(:bank_account_id)))
+      pagination(keyset?: true, required?: false)
     end
 
     read :in_date_range do

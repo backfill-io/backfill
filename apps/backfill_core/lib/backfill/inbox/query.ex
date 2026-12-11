@@ -117,8 +117,8 @@ defmodule Backfill.Inbox.Query do
     dynamic([t], fragment("concat(?, ' ', ?, ' · needs categorization')", t.currency, t.amount))
   end
 
-  # Search exactly the description shown by the UI, including its USD sign,
-  # thousands separators and half-even rounding at a half cent.
+  # Keep the existing USD label and half-even rounding for searches. For
+  # other currencies preserve the amount and identify its actual unit.
   defp transaction_description(:web) do
     digits = Currency.exponent!(display_currency())
     scale = Integer.pow(10, digits)
@@ -128,10 +128,11 @@ defmodule Backfill.Inbox.Query do
       [t],
       fragment(
         """
-        (CASE WHEN ? < 0 THEN '-$' ELSE '$' END) ||
+        (CASE WHEN ? <> ? THEN concat(?, ' ', trim_scale(?))
+         ELSE (CASE WHEN ? < 0 THEN '-$' ELSE '$' END) ||
         to_char(CASE WHEN mod(abs(?) * ?::int, 2) = 0.5 THEN trunc(abs(?), ?::int)
                      ELSE round(abs(?), ?::int) END,
-                'FM' || repeat('999,', length(trunc(abs(?))::text) / 3) || ?) ||
+                'FM' || repeat('999,', length(trunc(abs(?))::text) / 3) || ?) END) ||
         (CASE coalesce(?, '')
            WHEN '' THEN '' WHEN 'other' THEN ''
            WHEN 'credit_card_payment' THEN ' · CC Payment'
@@ -139,6 +140,10 @@ defmodule Backfill.Inbox.Query do
            ELSE ' · ' || initcap(replace(?, '_', ' '))
          END) || ' · Needs categorization'
         """,
+        t.currency,
+        ^display_currency(),
+        t.currency,
+        t.amount,
         t.amount,
         t.amount,
         ^scale,
@@ -164,21 +169,44 @@ defmodule Backfill.Inbox.Query do
       |> filter_by(:task_type, types(opts[:category]))
 
     per_page = Keyword.get(opts, :per_page, 50)
-    counts = counts(rows, statuses, matches)
-    total_pages = max(1, div(counts.total_count + per_page - 1, per_page))
-    page = opts |> Keyword.get(:page, 1) |> max(1) |> min(total_pages)
 
-    items =
+    query =
       from(i in rows)
       |> where(^matches)
       |> sort(opts[:sort], status)
       |> order_by([i], asc: i.source, asc: i.id)
       |> limit(^per_page)
-      |> offset(^((page - 1) * per_page))
-      |> Repo.all()
-      |> Enum.map(&add_source/1)
 
-    %{counts | items: items, page: page, total_pages: total_pages}
+    if surface == :assistant and Keyword.get(opts, :page, 1) == 1 do
+      assistant_results(query, per_page)
+    else
+      counts = counts(rows, statuses, matches)
+      total_pages = max(1, div(counts.total_count + per_page - 1, per_page))
+      page = opts |> Keyword.get(:page, 1) |> max(1) |> min(total_pages)
+      items = query |> offset(^((page - 1) * per_page)) |> Repo.all() |> Enum.map(&add_source/1)
+      %{counts | items: items, page: page, total_pages: total_pages}
+    end
+  end
+
+  # Chat only uses the matching total and first page. Count over the
+  # filtered rows before LIMIT and avoid computing badges for every category.
+  defp assistant_results(query, per_page) do
+    rows = query |> select([i], {i, over(count())}) |> Repo.all()
+
+    case rows do
+      [] ->
+        empty_page()
+
+      [{_, total} | _] ->
+        items = Enum.map(rows, fn {item, _} -> add_source(item) end)
+
+        %{
+          empty_page()
+          | items: items,
+            total_count: total,
+            total_pages: div(total + per_page - 1, per_page)
+        }
+    end
   end
 
   defp add_source(%{source: "bank_transaction"} = row), do: %{row | source: :bank_transaction}

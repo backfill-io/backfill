@@ -84,6 +84,13 @@ defmodule Backfill.Inbox.QueryTest do
     assert %{items: [%{status: :dismissed}]} = page!(ctx, status: "dismissed", category: "errors")
   end
 
+  test "foreign transaction labels remain searchable in the recorded currency", ctx do
+    transaction!(ctx, %{currency: "JPY", amount: Decimal.new("1250.000")})
+    assert %{items: [item]} = page!(ctx, search: "jpy 1250")
+    assert item.description == "JPY 1250 · Needs categorization"
+    assert %{items: []} = page!(ctx, search: "$1,250.00")
+  end
+
   test "bank filters use the displayed title, transaction type and formatted USD amount", ctx do
     transaction!(ctx, %{
       merchant_name: "Grocer",
@@ -168,6 +175,12 @@ defmodule Backfill.Inbox.QueryTest do
     assert page.total_count == 24
     assert length(page.items) == 5
     assert_received {:inbox_read, 2}
+    assert_received {:inbox_read, 5}
+    refute_received {:inbox_read, _}
+
+    result = page!(ctx, surface: :assistant, category: "transactions", per_page: 5)
+    assert %{total_count: 12, total_pages: 3} = result
+    assert length(result.items) == 5
     assert_received {:inbox_read, 5}
     refute_received {:inbox_read, _}
   end

@@ -38,7 +38,7 @@
         filter_config={PaymentListConfig.filter_config()}
         party="customer"
         value={@customer_filter}
-        options={@filter_customers}
+        party_source={{:customer, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -96,7 +96,7 @@
           <.payment_form
             form={@form}
             form_mode={@form_mode}
-            customers={@customers}
+            party_source={{:customer, @tenant.id, @actor}}
             selected_customer_id={@selected_customer_id}
             customer_invoices={@customer_invoices}
             invoice_page={@invoice_page}

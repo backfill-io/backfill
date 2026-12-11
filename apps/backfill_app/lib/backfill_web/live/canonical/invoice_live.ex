@@ -96,7 +96,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       |> assign(:invoice_dimensions, %{})
       |> assign(:invoice_detail_calculation, nil)
       |> assign(:customer_filter, nil)
-      |> assign(:filter_customers, [])
 
     socket =
       if connected?(socket) do
@@ -527,11 +526,10 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   end
 
   defp project_invoice_rows_map(invoices, tenant_id, actor) do
-    payloads = latest_invoice_payloads(invoices, tenant_id, actor)
+    dates = SalesList.invoice_dates(invoices, tenant_id, actor)
 
     Map.new(invoices, fn invoice ->
-      {invoice.id,
-       InvoiceProjectionData.list_row(invoice, payload: Map.get(payloads, invoice.id, %{}))}
+      {invoice.id, %{"due_date" => dates[invoice.id] || invoice.effective_date}}
     end)
   end
 
@@ -571,13 +569,12 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       build_export_query(socket),
       [invoices: [], invoice_rows: %{}, grouped_invoices: nil, customers: []],
       fn socket, invoices ->
-        {customers, options} =
+        customers =
           DirectoryList.page_parties(
             Customer,
             tenant.id,
             socket.assigns[:actor],
-            Enum.map(invoices, & &1.customer_id),
-            socket.assigns.filter_customers
+            Enum.map(invoices, & &1.customer_id)
           )
 
         invoice_rows = project_invoice_rows_map(invoices, tenant.id, socket.assigns[:actor])
@@ -592,7 +589,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
         |> assign(:invoice_rows, invoice_rows)
         |> assign(:grouped_invoices, grouped)
         |> assign(:customers, customers)
-        |> assign(:filter_customers, options)
       end
     )
   end

@@ -87,8 +87,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
      |> assign(:po_vendor, nil)
      |> assign(:po_line_items, [])
      |> assign(:vendor_filter, nil)
-     |> assign(:filter_vendors, [])
-     |> assign(:form_vendors, [])
      |> assign(:account_options, [])
      |> assign(:saved_views, [])
      |> DocumentEditor.init(:purchase_order)
@@ -127,7 +125,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
           |> assign(:line_items, [LineItemsEditor.initial_line_item()])
           |> assign(:po_vendor, nil)
           |> DocumentFormTotals.reset()
-          |> Data.load_form_vendors()
 
         :edit ->
           socket
@@ -295,7 +292,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   def handle_info({:party_created, %{party: vendor, party_type: :vendor}}, socket) do
     {:noreply,
      socket
-     |> Data.load_form_vendors()
      |> DocumentFormHelpers.put_form_field("vendor_id", vendor.id)}
   end
 
@@ -319,9 +315,10 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
     params = (socket.assigns[:form] && socket.assigns.form.params) || %{}
 
     vendor =
-      find_form_vendor(
+      DocumentFormHelpers.load_vendor(
         params["vendor_id"],
-        socket.assigns[:form_vendors] || socket.assigns[:vendors] || []
+        socket.assigns.tenant.id,
+        socket.assigns.actor
       )
 
     DocumentFormTotals.vendor_draft(
@@ -331,13 +328,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
       params["currency"],
       params["issued_at"]
     )
-  end
-
-  defp find_form_vendor(nil, _vendors), do: nil
-  defp find_form_vendor("", _vendors), do: nil
-
-  defp find_form_vendor(id, vendors) do
-    Enum.find(vendors, fn v -> v.id == id end)
   end
 
   defp create_po(tenant, params, lines, actor, socket_assigns) do

@@ -8,9 +8,10 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   use BackfillWeb, :verified_routes
   require Ash.Query
   alias Ash.Query
-  alias Backfill.Domains.Ledger
   alias Backfill.Domains.Procurement
+  alias Backfill.Finance.DirectoryList
   alias Backfill.Finance.PurchasingList
+  alias Backfill.Resources.Finance.Vendor
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
@@ -30,7 +31,18 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   end
 
   def load_bills(socket) do
-    Pagination.load(socket, build_export_query(socket), :bills)
+    Pagination.load(socket, build_export_query(socket), [bills: [], vendors: []], fn socket,
+                                                                                     bills ->
+      vendors =
+        DirectoryList.page_parties(
+          Vendor,
+          socket.assigns.tenant.id,
+          socket.assigns.actor,
+          Enum.map(bills, & &1.vendor_id)
+        )
+
+      socket |> assign(:bills, bills) |> assign(:vendors, vendors)
+    end)
   end
 
   def load_bill_detail(socket, bill_id) do
@@ -48,6 +60,10 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
       socket
       |> DocumentDetail.assign_detail(detail, :selected_bill, bill)
       |> assign(:page_title, "Vendor Bill • #{bill.document_number || truncate_id(bill.id)}")
+      |> assign(
+        :bill_vendor,
+        DirectoryList.selected_party(:vendor, tenant.id, socket.assigns.actor, bill.vendor_id)
+      )
       |> assign(:bill_payments, bill_payments)
       |> assign(:bill_line_items, line_items)
       |> assign(
@@ -61,21 +77,6 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
         |> assign(:selected_bill, nil)
         |> assign(:bill_line_items, [])
         |> assign(:bill_detail_calculation, nil)
-    end
-  end
-
-  def load_vendors(socket) do
-    case Ledger.list_canonical_vendors(
-           tenant: socket.assigns.tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
-      {:ok, vendors} ->
-        socket
-        |> assign(:vendors, vendors)
-        |> assign(:filter_vendors, Enum.map(vendors, &%{id: to_string(&1.id), name: &1.name}))
-
-      _ ->
-        assign(socket, :vendors, [])
     end
   end
 

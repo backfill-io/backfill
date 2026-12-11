@@ -99,7 +99,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
         |> DocumentEditor.edit_document_lines(:selected_vendor_credit, credit, form_data,
           identify: &DocumentLineItems.identify_lines/1
         )
-        |> load_form_vendors()
 
       {:error, _} ->
         socket
@@ -107,8 +106,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
         |> push_navigate(to: ~p"/vendor-credits")
     end
   end
-
-  defdelegate load_form_vendors(socket), to: DocumentFormHelpers
 
   defdelegate load_vendor(id, tenant, actor), to: DocumentFormHelpers
 end

@@ -68,7 +68,7 @@ defmodule BackfillWeb.Helpers.ListPage.State do
   end
 
   defp query_key(socket) do
-    {socket.assigns.tenant.id, Map.take(socket.assigns, @query_assigns),
+    {socket.assigns.tenant.id, socket.assigns[:actor], Map.take(socket.assigns, @query_assigns),
      socket.assigns[:list_extra_params] || %{}}
   end
 end

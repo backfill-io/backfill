@@ -90,7 +90,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
         |> DocumentEditor.edit_document_lines(:selected_po, po, form_data,
           dimension_keys: :accounting
         )
-        |> load_form_vendors()
 
       {:error, _} ->
         socket
@@ -98,8 +97,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
         |> push_navigate(to: ~p"/purchase-orders")
     end
   end
-
-  defdelegate load_form_vendors(socket), to: DocumentFormHelpers
 
   defdelegate load_vendor(id, tenant, actor), to: DocumentFormHelpers
 

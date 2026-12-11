@@ -8,13 +8,10 @@ defmodule Backfill.Finance.CreditList do
   alias Backfill.Documents.ListPage
   alias Backfill.Domains.{Finance, Ledger, Procurement}
   alias Backfill.Finance.{CreditMemoApplicationService, VendorCreditApplicationService}
-  alias Backfill.Finance.DirectoryList
 
   alias Backfill.Resources.Finance.{
     CreditMemo,
-    Customer,
     Invoice,
-    Vendor,
     VendorBill,
     VendorCredit
   }
@@ -101,10 +98,6 @@ defmodule Backfill.Finance.CreditList do
     do: ListPage.group_by_month(credits, &date/1)
 
   def group(credits, _other, _party_key, _party_name), do: %{"All" => credits}
-
-  def customers(tenant_id, actor), do: DirectoryList.parties(Customer, tenant_id, actor)
-  def vendors(tenant_id, actor), do: DirectoryList.parties(Vendor, tenant_id, actor)
-  defdelegate page_parties(resource, tenant_id, actor, ids, cached_options), to: DirectoryList
 
   defp filter_common(query, filters) do
     query

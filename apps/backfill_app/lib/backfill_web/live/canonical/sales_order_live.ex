@@ -82,7 +82,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
           SalesOrderForm.default_form_data(socket.assigns.selected_tenant.functional_currency)
         )
       )
-      |> assign(:customers, [])
       |> assign(:items, [])
       |> assign(:line_items, [LineItemsEditor.initial_line_item()])
       |> assign(:sales_order_line_items, [])
@@ -94,7 +93,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     socket =
       if connected?(socket) do
         socket
-        |> SalesOrderForm.load_customers()
         |> load_items()
         |> load_saved_views()
       else
@@ -235,7 +233,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
             >
               <.sales_order_form
                 form={@form}
-                customers={@customers}
+                party_source={{:customer, @tenant.id, @actor}}
                 line_items={@line_items}
                 items={@items}
                 line_visible_columns={@line_visible_columns}
@@ -288,7 +286,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   end
 
   attr(:form, :any, required: true)
-  attr(:customers, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:line_items, :list, default: [])
   attr(:items, :list, default: [])
   attr(:line_visible_columns, :list, required: true)
@@ -317,15 +315,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
                   id="sales-order-customer-select"
                   name="sales_order[customer_id]"
                   value={@form[:customer_id].value}
-                  options={
-                    Enum.map(@customers, fn customer ->
-                      %{
-                        id: to_string(customer.id),
-                        name: customer.name || customer.email || Formatting.truncate_id(customer.id),
-                        secondary: customer.email
-                      }
-                    end)
-                  }
+                  party_source={@party_source}
                   placeholder="Search customers..."
                   on_select="customer_selected"
                 />
@@ -621,7 +611,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     query =
       SalesOrder
       |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-      |> Query.load(:customer)
+      |> Query.load(customer: Query.select(Backfill.Resources.Finance.Customer, [:name]))
       |> apply_filters(socket.assigns.filters)
       |> apply_sort(socket.assigns.sort_field, socket.assigns.sort_dir)
 
@@ -649,7 +639,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
     case SalesOrder
          |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-         |> Query.load(:customer)
+         |> Query.load(customer: Query.select(Backfill.Resources.Finance.Customer, [:name]))
          |> Query.filter(id == ^id)
          |> Ash.read_one(actor: actor, tenant: tenant_id) do
       {:ok, nil} ->

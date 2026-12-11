@@ -13,7 +13,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.EditorForm do
 
   attr(:form, :any, required: true)
   attr(:form_mode, :atom, required: true)
-  attr(:form_customers, :list, required: true)
+  attr(:party_source, :any, required: true)
   attr(:line_items, :list, default: [])
   attr(:items, :list, default: [])
   attr(:classes, :list, default: [])
@@ -66,7 +66,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.EditorForm do
             id="form-customer-select"
             name="refund_receipt[customer_id]"
             value={@form[:customer_id].value}
-            options={@form_customers}
+            party_source={@party_source}
             on_select="form_customer_selected"
             target={:refund_receipt_customer}
             allow_clear={true}

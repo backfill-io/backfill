@@ -88,8 +88,6 @@ defmodule BackfillWeb.Canonical.QuoteLive do
      |> assign(:quote_customer, nil)
      |> assign(:quote_line_items, [])
      |> assign(:customer_filter, nil)
-     |> assign(:filter_customers, [])
-     |> assign(:form_customers, [])
      |> DocumentEditor.init(:quote)
      |> then(fn socket ->
        if connected?(socket) do
@@ -122,7 +120,6 @@ defmodule BackfillWeb.Canonical.QuoteLive do
           |> assign(:line_items, [LineItemsEditor.initial_line_item()])
           |> assign(:quote_customer, nil)
           |> DocumentFormTotals.reset()
-          |> Data.load_form_customers()
 
         :edit ->
           Data.load_quote_for_edit(socket, params["id"])
@@ -289,7 +286,6 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
     {:noreply,
      socket
-     |> Data.load_form_customers()
      |> DocumentFormHelpers.put_form_field("customer_id", customer.id)}
   end
 
@@ -315,7 +311,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
 
     DocumentFormTotals.customer_draft(
       assigns,
-      assigns[:quote_customer],
+      DocumentFormHelpers.load_customer(params["customer_id"], assigns.tenant.id, assigns.actor),
       params["customer_id"],
       "issued_at"
     )

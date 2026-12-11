@@ -42,7 +42,7 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
   attr(:filter_config, :list, required: true)
   attr(:party, :string, values: ~w(customer vendor), required: true)
   attr(:value, :string, default: nil)
-  attr(:options, :list, required: true)
+  attr(:party_source, :any, required: true)
 
   def party_table_filters(assigns) do
     ~H"""
@@ -55,7 +55,7 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
             id={"filter-#{@party}-select"}
             name={"#{@party}_filter"}
             value={@value}
-            options={@options}
+            party_source={@party_source}
             placeholder={"All #{@party}s"}
             on_select={"filter_#{@party}_selected"}
             allow_clear={true}

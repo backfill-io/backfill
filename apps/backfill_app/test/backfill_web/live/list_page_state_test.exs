@@ -144,7 +144,113 @@ defmodule BackfillWeb.ListPageStateTest do
     end
   end
 
-  test "a populated quote list reads customers once per render for rows and filter choices",
+  test "a large directory stays off the invoice page until searched, including on reconnect",
+       ctx do
+    seed_directory(ctx.tenant)
+    customer = customer!(ctx.tenant, "Zebra Trading")
+    invoice = invoice!(ctx.tenant, "SMALL-PAGE", customer.id)
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.capture_directory/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    conn = get(ctx.conn, "/invoices")
+
+    assert html_response(conn, 200)
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query_by_id("invoice-#{invoice.id}-customer")
+           |> LazyHTML.text() =~ customer.name
+
+    assert_received {:directory, 1, query}
+    refute query =~ "metadata"
+    refute_received {:directory, _, _}
+
+    {:ok, view, _} = live(conn)
+    assert has_element?(view, "#invoice-#{invoice.id}-customer", customer.name)
+    assert assigns(view).customers == [%{id: customer.id, name: customer.name}]
+    assert_received {:directory, 1, _}
+    refute_received {:directory, _, _}
+
+    input = element(view, "#filter-customer-select-input")
+    render_focus(input)
+    assert_received {:directory, 50, query}
+    assert query =~ "LIMIT"
+    refute query =~ "metadata"
+    refute has_element?(view, "#filter-customer-select-dropdown [phx-value-id='#{customer.id}']")
+
+    render_hook(input, "search", %{"value" => "zEBRa"})
+    assert_received {:directory, 1, _}
+
+    assert has_element?(
+             view,
+             "#filter-customer-select-input[aria-activedescendant=filter-customer-select-dropdown-option-0]"
+           )
+
+    render_hook(input, "keydown", %{"key" => "Enter"})
+
+    assert has_element?(
+             view,
+             "#filter-customer-select-input[data-selected-label='Zebra Trading']"
+           )
+
+    assert assigns(view).customer_filter == customer.id
+
+    render_patch(view, "/invoices?customer_id=#{customer.id}&q=no-matches")
+    refute has_element?(view, "#invoice-#{invoice.id}-customer")
+    assert has_element?(view, "#filter-customer-select-input[value='Zebra Trading']")
+    refute_received {:directory, 10_001, _}
+  end
+
+  test "invoice editor resolves deep links and only loads the chosen customer's addresses", ctx do
+    seed_directory(ctx.tenant)
+    customer = customer!(ctx.tenant, "Zebra Editor")
+    {:ok, view, _} = live(ctx.conn, "/invoices/new?customer_id=#{customer.id}")
+    assert has_element?(view, "#customer-select-input[data-selected-label='Zebra Editor']")
+    assert assigns(view).selected_customer.id == customer.id
+    assert is_list(assigns(view).selected_customer.addresses)
+    refute Map.has_key?(assigns(view), :customers)
+
+    input = element(view, "#customer-select-input")
+    render_hook(input, "search", %{"value" => "special_100%"})
+    render_hook(input, "keydown", %{"key" => "Enter"})
+    assert has_element?(view, "#customer-select-input[data-selected-label='Directory 9999']")
+    assert assigns(view).selected_customer.name == "Directory 9999"
+    assert is_list(assigns(view).selected_customer.addresses)
+  end
+
+  def capture_directory(
+        _,
+        _,
+        %{source: "finance_customers", query: query, result: {:ok, %{num_rows: count}}},
+        receiver
+      ) do
+    send(receiver, {:directory, count, query})
+  end
+
+  def capture_directory(_, _, _, _), do: :ok
+
+  defp seed_directory(tenant) do
+    Backfill.Repo.with_tenant(tenant.id, fn ->
+      Backfill.Repo.query!(
+        """
+        INSERT INTO finance_customers (id, tenant_id, source_system, source_id, name, company_name, inserted_at, updated_at)
+        SELECT gen_random_uuid(), $1::text::uuid, 'test', 'directory-' || n, 'Directory ' || n,
+               CASE WHEN n = 9999 THEN 'special_100%' ELSE 'specialx1000' END, now(), now()
+        FROM generate_series(1, 10000) AS n
+        """,
+        [tenant.id]
+      )
+    end)
+  end
+
+  test "a populated quote list batches customer labels once per render",
        ctx do
     customer = customer!(ctx.tenant)
     actor = Backfill.Actor.new(ctx.user, ctx.tenant, ctx.tenant_user)

@@ -19,7 +19,7 @@ defmodule BackfillWeb.Components.CreditEditorForm do
   attr(:line_items, :list, default: [])
   attr(:items, :list, default: [])
   attr(:account_options, :list, default: [])
-  attr(:party_options, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:classes, :list, default: [])
   attr(:locations, :list, default: [])
   attr(:dimension_class, :string, default: nil)
@@ -78,7 +78,7 @@ defmodule BackfillWeb.Components.CreditEditorForm do
               id={"form-#{@party_type}-select"}
               name={"#{@kind}[#{@party_field}]"}
               value={@form[@party_field].value}
-              options={@party_options}
+              party_source={@party_source}
               on_select={"form_#{@party_type}_selected"}
               target={@party_target}
               required

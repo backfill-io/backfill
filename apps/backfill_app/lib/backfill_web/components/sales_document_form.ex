@@ -24,7 +24,7 @@ defmodule BackfillWeb.Components.SalesDocumentForm do
   attr(:name, :string, required: true)
   attr(:form, :any, required: true)
   attr(:customer_id, :string, default: nil)
-  attr(:customer_options, :list, required: true)
+  attr(:party_source, :any, required: true)
   attr(:customer_required, :boolean, default: false)
   attr(:customer_target, :atom, required: true)
   attr(:recover, :string, default: nil)
@@ -72,7 +72,7 @@ defmodule BackfillWeb.Components.SalesDocumentForm do
             id="form-customer-select"
             name={"#{@name}[customer_id]"}
             value={@customer_id}
-            options={@customer_options}
+            party_source={@party_source}
             on_select="form_customer_selected"
             target={@customer_target}
             required={@customer_required}

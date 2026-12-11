@@ -14,7 +14,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
 
   alias Backfill.Canonical.SalesOrder, as: CanonicalSalesOrder
   alias Backfill.Documents.VersionedLineItems
-  alias Backfill.Domains.{Finance, Procurement}
+  alias Backfill.Domains.Procurement
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
@@ -39,19 +39,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
     |> assign(:line_items, [LineItemsEditor.initial_line_item()])
     |> assign(:submitting, false)
     |> DocumentFormTotals.reset()
-  end
-
-  def load_customers(socket) do
-    case Finance.list_canonical_customers(
-           tenant: socket.assigns.tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
-      {:ok, customers} ->
-        assign(socket, :customers, customers)
-
-      _ ->
-        assign(socket, :customers, [])
-    end
   end
 
   def handle_save(%{"sales_order" => params} = all_params, lines, socket) do

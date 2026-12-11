@@ -92,12 +92,9 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
      |> assign(:activity_timeline, [])
      |> assign(:related_documents, [])
      |> assign(:sales_receipt_rows, %{})
-     |> assign(:customers, [])
-     |> assign(:form_customers, [])
      |> assign(:revenue_account_options, [])
      |> assign(:deposit_account_options, [])
      |> assign(:customer_filter, nil)
-     |> assign(:filter_customers, [])
      |> assign(:sales_receipt_form_command_key, form_command_key)
      |> assign(
        :sales_receipt_form_command_token,
@@ -113,9 +110,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
      |> DocumentEditor.init(:sales_receipt)
      |> then(fn socket ->
        if connected?(socket) do
-         socket
-         |> Data.load_customers()
-         |> load_saved_views()
+         load_saved_views(socket)
        else
          socket
        end
@@ -384,7 +379,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
     {:noreply,
      socket
-     |> Data.load_customers()
      |> assign(:customer_id, customer.id)}
   end
 
@@ -420,13 +414,12 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
 
   defp build_calculation_draft(socket) do
     assigns = socket.assigns
-    customer = find_customer(assigns[:customers], assigns[:customer_id])
+
+    customer =
+      DocumentFormHelpers.load_customer(assigns.customer_id, assigns.tenant.id, assigns.actor)
+
     DocumentFormTotals.customer_draft(assigns, customer, assigns[:customer_id], "receipt_date")
   end
-
-  defp find_customer(_customers, nil), do: nil
-  defp find_customer(nil, _id), do: nil
-  defp find_customer(customers, id), do: Enum.find(customers, &(&1.id == id))
 
   defp save_receipt(assigns, params, calculation) do
     {action, identity, target} =
@@ -435,7 +428,10 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
     command_key = assigns.sales_receipt_form_command_key
     receipt_date = parse_date(params["receipt_date"])
     date = if receipt_date, do: Date.to_iso8601(receipt_date)
-    customer = find_customer(assigns.customers, assigns.customer_id)
+
+    customer =
+      DocumentFormHelpers.load_customer(assigns.customer_id, assigns.tenant.id, assigns.actor)
+
     total = LineItemsEditor.calculate_total(assigns.line_items)
 
     payload =

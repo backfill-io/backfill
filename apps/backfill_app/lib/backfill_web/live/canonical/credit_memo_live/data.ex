@@ -4,7 +4,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
   @moduledoc false
 
   alias BackfillWeb.Live.Canonical.DocumentEditor
-  alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
@@ -93,7 +92,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
         |> DocumentEditor.edit_document_lines(:selected_credit_memo, memo, form_data,
           identify: &DocumentLineItems.identify_lines/1
         )
-        |> load_form_customers()
 
       {:error, _} ->
         socket
@@ -101,6 +99,4 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
         |> push_navigate(to: ~p"/credit-memos")
     end
   end
-
-  defdelegate load_form_customers(socket), to: DocumentFormHelpers
 end

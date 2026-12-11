@@ -71,7 +71,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
      |> assign(:form_data, Form.initial_form_data(tenant.functional_currency))
      |> assign(:line_items, [Form.initial_line_item(0)])
      |> assign(:errors, %{})
-     |> assign(:customers, [])
      |> assign(:items, [])
      |> assign(:selected_customer, nil)
      |> assign(:show_item_panel, false)
@@ -110,7 +109,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
      |> then(fn socket ->
        if connected?(socket) do
          socket
-         |> Data.load_customers()
          |> Data.load_items()
          |> load_dimensions()
        else
@@ -152,7 +150,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
                 Form.initial_form_data(socket.assigns.tenant.functional_currency)
               )
               |> assign(:line_items, [Form.initial_line_item(0)])
-              |> assign(:selected_customer, nil)
+              |> Data.update_selected_customer(params["customer_id"])
               |> assign(:selected_id, nil)
               |> TransactionCalculation.reset()
           end
@@ -471,7 +469,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
     socket =
       socket
-      |> Data.load_customers()
       |> Data.update_selected_customer(customer.id)
       |> TransactionCalculation.mark_stale()
       |> maybe_mark_dirty()

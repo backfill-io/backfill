@@ -12,7 +12,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
 
   setup [:register_and_log_in_user]
 
-  test "reads customers once for the list and loads account options only while opening an editor",
+  test "defers customer searches and loads account options only while opening an editor",
        %{
          conn: conn
        } do
@@ -22,12 +22,14 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/sales-receipts")
     pid = view.pid
-    assert_received {:options, "finance_customers", ^pid}
     refute_received {:options, "finance_customers", ^pid}
     refute_received {:options, "finance_accounts", ^pid}
 
     render_patch(view, ~p"/sales-receipts/new")
     assert_received {:options, "finance_accounts", ^pid}
+    refute_received {:options, "finance_customers", ^pid}
+    view |> element("#form-customer-select-input") |> render_focus()
+    assert_received {:options, "finance_customers", ^pid}
     # The revenue and deposit selectors each have a distinct account query.
     assert_received {:options, "finance_accounts", ^pid}
     render_patch(view, ~p"/sales-receipts")

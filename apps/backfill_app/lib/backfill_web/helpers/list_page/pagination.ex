@@ -37,35 +37,26 @@ defmodule BackfillWeb.Helpers.ListPage.Pagination do
     build.(assigns.tenant.id, assigns[:actor], filters, {assigns.sort_field, assigns.sort_dir})
   end
 
-  @doc "Load a page with its party names and cache the full filter choices."
+  @doc "Batch the party names used to group and render just this page."
   def load_with_parties(socket, query, {rows_key, groups_key}, party, group_rows) do
-    {resource, id, parties, choices} =
+    {resource, id, parties} =
       case party do
-        :customer ->
-          {Customer, :customer_id, :customers, :filter_customers}
-
-        :vendor ->
-          {Vendor, :vendor_id, :vendors, :filter_vendors}
+        :customer -> {Customer, :customer_id, :customers}
+        :vendor -> {Vendor, :vendor_id, :vendors}
       end
 
     load(socket, query, [{rows_key, []}, {groups_key, nil}, {parties, []}], fn socket, rows ->
-      {directory, options} =
+      directory =
         DirectoryList.page_parties(
           resource,
           socket.assigns.tenant.id,
-          socket.assigns[:actor],
-          Enum.map(rows, &Map.get(&1, id)),
-          socket.assigns[choices]
+          socket.assigns.actor,
+          Enum.map(rows, &Map.get(&1, id))
         )
 
       grouped = if group = socket.assigns.group_by, do: group_rows.(rows, group, directory)
 
-      assign(socket, [
-        {rows_key, rows},
-        {groups_key, grouped},
-        {parties, directory},
-        {choices, options}
-      ])
+      assign(socket, [{rows_key, rows}, {groups_key, grouped}, {parties, directory}])
     end)
   end
 

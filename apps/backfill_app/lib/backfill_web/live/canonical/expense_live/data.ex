@@ -119,7 +119,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
   end
 
   # ============================================================================
-  # Account / Vendor Loading
+  # Account Loading
   # ============================================================================
 
   def load_expense_accounts(socket) do
@@ -127,9 +127,10 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
     accounts =
       Backfill.Resources.Finance.Account
+      |> Ash.Query.for_read(:read, %{}, actor: socket.assigns.actor, tenant: tenant.id)
       |> Ash.Query.filter(active == true and type in ["expense", "asset"])
       |> Ash.Query.sort(code: :asc)
-      |> Ash.read!(tenant: tenant.id)
+      |> Ash.read!()
 
     options = AccountOptions.hierarchical_account_options(accounts)
 
@@ -142,25 +143,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
     assign(socket, :payment_account_options, options)
   end
-
-  def load_vendors(socket) do
-    vendors =
-      Backfill.Resources.Finance.Vendor
-      |> Ash.Query.for_read(:read, %{},
-        actor: socket.assigns[:actor],
-        tenant: socket.assigns.tenant.id
-      )
-      |> Ash.Query.sort(name: :asc)
-      |> Ash.read!()
-
-    socket
-    |> assign(:vendors, vendors)
-    |> assign(:filter_vendors, Enum.map(vendors, &%{id: to_string(&1.id), name: &1.name}))
-  end
-
-  # ============================================================================
-  # Filtering & Sorting
-  # ============================================================================
 
   def group_records(records, nil), do: records
 

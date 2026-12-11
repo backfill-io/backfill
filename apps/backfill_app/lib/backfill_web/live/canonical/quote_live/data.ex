@@ -14,7 +14,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentEditor
-  alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [load_customer: 3, get_customer_name: 2]
@@ -94,7 +93,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
         |> DocumentEditor.edit_document_lines(:selected_quote, quote, form_data,
           dimension_keys: :accounting
         )
-        |> load_form_customers()
 
       {:error, _} ->
         socket
@@ -102,6 +100,4 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
         |> push_navigate(to: ~p"/quotes")
     end
   end
-
-  defdelegate load_form_customers(socket), to: DocumentFormHelpers
 end

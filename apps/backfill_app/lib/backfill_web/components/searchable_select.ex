@@ -14,14 +14,19 @@ defmodule BackfillWeb.Components.SearchableSelect do
         id="customer-select"
         name="invoice[customer_id]"
         value={@form_data["customer_id"]}
-        options={@customers}
+        party_source={{:customer, @tenant.id, @actor}}
         placeholder="Search customers..."
         on_select="customer_selected"
       />
 
   ## Options format
 
-  Options should be a list of maps with :id and :name keys (and optional :secondary):
+  For customer and vendor directories, pass `party_source` as
+  `{:customer | :vendor, tenant_id, actor}`. The picker resolves the selected
+  label separately and only loads suggestions on open or search.
+
+  For local choices, pass `options` as a list of maps with :id and :name keys
+  (and optional :secondary):
 
       [%{id: "123", name: "Acme Corp", secondary: "acme@example.com"}]
 
@@ -45,6 +50,8 @@ defmodule BackfillWeb.Components.SearchableSelect do
   """
   use Phoenix.LiveComponent
 
+  alias Backfill.Finance.DirectoryList
+
   @impl true
   def mount(socket) do
     {:ok,
@@ -58,55 +65,70 @@ defmodule BackfillWeb.Components.SearchableSelect do
 
   @impl true
   def update(assigns, socket) do
+    previous = socket.assigns
+    socket = assign(socket, assigns)
+
+    changed? =
+      previous[:value] != socket.assigns[:value] or
+        previous[:party_source] != socket.assigns[:party_source]
+
     # A parent (including chat) can replace the selection while this dropdown is searching.
     socket =
-      if Map.has_key?(assigns, :value) and assigns.value != socket.assigns[:value] do
-        socket
-        |> assign(:search, "")
-        |> assign(:is_open, false)
-        |> assign(:highlighted_index, -1)
+      if socket.assigns[:party_source] do
+        update_party(socket, changed?)
       else
-        socket
+        update_options(socket, previous, changed?)
       end
-
-    options = Map.get(assigns, :options, socket.assigns[:options]) || []
-    groups = Map.get(assigns, :groups, socket.assigns[:groups]) || []
-    grouped = Map.get(assigns, :grouped, socket.assigns[:grouped]) || false
-
-    options_changed? =
-      options != socket.assigns[:options] or groups != socket.assigns[:groups] or
-        grouped != socket.assigns[:grouped]
-
-    socket =
-      socket
-      |> assign(assigns)
-      |> assign(:options, options)
-      |> assign(:groups, groups)
-      |> assign(:grouped, grouped)
-      |> refresh_filtered_options(options_changed?)
 
     {:ok, socket}
   end
 
-  defp refresh_filtered_options(%{assigns: %{is_open: true}} = socket, false), do: socket
+  # Keep an in-progress search and its highlight across unrelated parent updates.
+  defp update_party(socket, false), do: socket
 
-  defp refresh_filtered_options(socket, _options_changed?) do
-    search = if socket.assigns.is_open, do: socket.assigns.search, else: ""
+  defp update_party(socket, true) do
+    {type, tenant_id, actor} = socket.assigns.party_source
+    selected = DirectoryList.selected_party(type, tenant_id, actor, socket.assigns.value)
 
     socket
-    |> assign(:filtered_options, filter_options(socket.assigns.options, search))
-    |> assign(:filtered_groups, filter_groups(socket.assigns.groups, search))
-    |> assign(:highlighted_index, -1)
+    |> assign(selected_party: selected, options: [], groups: [], grouped: false)
+    |> close()
+  end
+
+  defp update_options(socket, previous, selection_changed?) do
+    options = socket.assigns[:options] || []
+    groups = socket.assigns[:groups] || []
+    grouped = socket.assigns[:grouped] || false
+    socket = assign(socket, options: options, groups: groups, grouped: grouped)
+
+    cond do
+      selection_changed? ->
+        close(socket)
+
+      options != previous[:options] or groups != previous[:groups] or
+          grouped != previous[:grouped] ->
+        socket
+        |> filter_results(socket.assigns.search)
+        |> assign(:highlighted_index, -1)
+
+      true ->
+        socket
+    end
   end
 
   @impl true
   def render(assigns) do
-    # Find display value for currently selected option
-    display_value =
-      if assigns[:grouped] do
-        get_display_value_grouped(assigns.value, assigns[:groups] || [])
-      else
-        get_display_value(assigns.value, assigns[:options] || [])
+    # A saved vendor source reference can resolve to a different canonical option ID.
+    {display_value, selected_id} =
+      cond do
+        assigns[:party_source] ->
+          {option_name(assigns.selected_party), option_id(assigns.selected_party)}
+
+        assigns[:grouped] ->
+          {get_display_value_grouped(assigns.value, assigns.groups), assigns.value}
+
+        true ->
+          {get_display_value(assigns.value, assigns.options), assigns.value}
       end
 
     # For grouped mode, flatten options for counting
@@ -120,6 +142,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
     assigns =
       assigns
       |> assign(:display_value, display_value)
+      |> assign(:selected_id, selected_id)
       |> assign(:show_search, assigns.is_open or assigns.search != "" or is_nil(assigns.value))
       |> assign(:flat_options, flat_options)
 
@@ -206,7 +229,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
             filtered_options={@filtered_options}
             filtered_groups={@filtered_groups}
             highlighted_index={@highlighted_index}
-            value={@value}
+            value={@selected_id}
             myself={@myself}
           />
         </.portal>
@@ -224,7 +247,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
           filtered_options={@filtered_options}
           filtered_groups={@filtered_groups}
           highlighted_index={@highlighted_index}
-          value={@value}
+          value={@selected_id}
           myself={@myself}
         />
       <% end %>
@@ -378,56 +401,22 @@ defmodule BackfillWeb.Components.SearchableSelect do
   # ============================================================================
 
   @impl true
-  def handle_event("open", _params, socket) do
-    options = socket.assigns[:options] || []
-    groups = socket.assigns[:groups] || []
-
-    {:noreply,
-     socket
-     |> assign(:search, "")
-     |> assign(:filtered_options, options)
-     |> assign(:filtered_groups, groups)
-     |> open_results()}
-  end
+  def handle_event("open", _params, socket), do: {:noreply, open_results(socket, "")}
 
   @impl true
-  def handle_event("close", _params, socket) do
-    options = socket.assigns[:options] || []
-    groups = socket.assigns[:groups] || []
-
-    {:noreply,
-     socket
-     |> assign(:is_open, false)
-     |> assign(:search, "")
-     |> assign(:filtered_options, options)
-     |> assign(:filtered_groups, groups)
-     |> assign(:highlighted_index, -1)}
-  end
+  def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
   @impl true
   def handle_event("search", params, socket) do
     # Older form-bound clients send the input name as the key.
     search = String.trim(params["value"] || params["#{socket.assigns.id}-search"] || "")
-
-    socket =
-      if socket.assigns[:grouped] do
-        groups = socket.assigns[:groups] || []
-        filtered = filter_groups(groups, search)
-        assign(socket, :filtered_groups, filtered)
-      else
-        options = socket.assigns[:options] || []
-        filtered = filter_options(options, search)
-        assign(socket, :filtered_options, filtered)
-      end
-
-    {:noreply,
-     socket
-     |> assign(:search, search)
-     |> open_results()}
+    {:noreply, open_results(socket, search)}
   end
 
   @impl true
   def handle_event("keydown", %{"key" => key}, socket) when key in ["ArrowDown", "ArrowUp"] do
+    # Escape and Enter leave the input focused, so reopening need not fire phx-focus.
+    socket = if socket.assigns.is_open, do: socket, else: open_results(socket, "")
     current = socket.assigns.highlighted_index
     last = length(get_flat_options(socket)) - 1
 
@@ -490,7 +479,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
       send(self(), {event, payload})
     end
 
-    {:noreply, assign(socket, :is_open, false)}
+    {:noreply, close(socket)}
   end
 
   defp maybe_put_transaction_id(payload, nil), do: payload
@@ -502,9 +491,31 @@ defmodule BackfillWeb.Components.SearchableSelect do
   # Helpers
   # ============================================================================
 
-  defp open_results(socket) do
+  defp open_results(socket, search) do
+    socket = filter_results(socket, search)
     index = if match?([_], get_flat_options(socket)), do: 0, else: -1
-    assign(socket, is_open: true, highlighted_index: index)
+    assign(socket, is_open: true, search: search, highlighted_index: index)
+  end
+
+  defp filter_results(%{assigns: %{party_source: {type, tenant_id, actor}}} = socket, search) do
+    options = DirectoryList.search_parties(type, tenant_id, actor, search)
+    assign(socket, :filtered_options, options)
+  end
+
+  defp filter_results(socket, search) do
+    socket
+    |> assign(:filtered_options, filter_options(socket.assigns.options, search))
+    |> assign(:filtered_groups, filter_groups(socket.assigns.groups, search))
+  end
+
+  defp close(socket) do
+    assign(socket,
+      is_open: false,
+      search: "",
+      filtered_options: socket.assigns.options,
+      filtered_groups: socket.assigns.groups,
+      highlighted_index: -1
+    )
   end
 
   defp send_select(socket, id, name) do
@@ -523,16 +534,7 @@ defmodule BackfillWeb.Components.SearchableSelect do
       end
     end
 
-    options = socket.assigns[:options] || []
-    groups = socket.assigns[:groups] || []
-
-    {:noreply,
-     socket
-     |> assign(:is_open, false)
-     |> assign(:search, "")
-     |> assign(:filtered_options, options)
-     |> assign(:filtered_groups, groups)
-     |> assign(:highlighted_index, -1)}
+    {:noreply, close(socket)}
   end
 
   defp filter_options(options, "") do

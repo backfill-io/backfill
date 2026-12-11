@@ -38,7 +38,7 @@
         filter_config={QuoteListConfig.filter_config()}
         party="customer"
         value={@customer_filter}
-        options={@filter_customers}
+        party_source={{:customer, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -82,7 +82,7 @@
             name="quote"
             form={@form}
             customer_id={@form[:customer_id].value}
-            customer_options={@form_customers}
+            party_source={{:customer, @tenant.id, @actor}}
             customer_target={:quote_customer}
             customer_required={true}
             line_items={@line_items}

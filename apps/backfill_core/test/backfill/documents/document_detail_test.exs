@@ -13,6 +13,7 @@ defmodule Backfill.Documents.DocumentDetailTest do
   alias Backfill.Domains.Document
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
+  alias Backfill.Resources.CanonicalVersion
 
   setup do
     tenant = tenant_fixture()
@@ -57,6 +58,27 @@ defmodule Backfill.Documents.DocumentDetailTest do
     assert_received {:read, "finance_accounts", 2}
     assert_received {:read, "document_edges", 0}
     refute_received {:read, _, _}
+  end
+
+  test "a backdated correction wins when the legacy history has no latest flag", ctx do
+    id = Ecto.UUID.generate()
+    version(ctx.tenant, id, ~D[2026-04-01], "prior", [%{amount: 99}])
+    current = version(ctx.tenant, id, ~D[2026-03-01], "correction", [%{amount: 10}])
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      {1, _} =
+        Repo.update_all(from(v in CanonicalVersion, where: v.id == ^current.id),
+          set: [latest: false]
+        )
+    end)
+
+    assert {:ok, detail} =
+             Document.load_document_detail(id, tenant: ctx.tenant.id, actor: ctx.actor)
+
+    assert detail.latest_version.id == current.id
+    assert detail.payload["description"] == "correction"
+    assert [%{version_id: version_id}] = detail.lines
+    assert version_id == current.id
   end
 
   test "editing reads the same version and lines without overview relationships", ctx do

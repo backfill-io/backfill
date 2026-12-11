@@ -40,11 +40,16 @@ defmodule Backfill.Resources.CanonicalVersion.LoadDocumentDetail do
       |> Ash.Query.filter(document_id == ^document_id)
       |> Ash.Query.sort(line_number: :asc)
 
-    # Keep the newest recorded version as a fallback for legacy rows without a latest flag.
+    # Corrections can be backdated. Use write order for legacy rows with no latest flag.
     query = [
       select:
         ~w(id document_id document_type parent_version_id payload effective_date latest recorded_at)a,
-      sort: [latest: :desc_nils_last, recorded_at: :desc, id: :desc],
+      sort: [
+        latest: :desc_nils_last,
+        version_sequence: :desc_nils_last,
+        inserted_at: :desc,
+        id: :desc
+      ],
       limit: 1
     ]
 

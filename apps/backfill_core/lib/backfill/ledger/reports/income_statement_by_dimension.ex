@@ -23,14 +23,12 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimension do
   import Ecto.Query, only: [from: 2]
 
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.AccountingMethod
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
-  alias Backfill.TenantContext
 
   @gl_statuses [:posted, :pending_reversal, :reversed]
-  @revenue_types ["revenue"]
-  @expense_types ["expense"]
 
   @doc """
   Generate income statements grouped by the specified dimension.
@@ -71,47 +69,15 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimension do
     comparative_start = Keyword.get(opts, :comparative_start_date)
     comparative_end = Keyword.get(opts, :comparative_end_date)
 
-    TenantContext.with(tenant_id, fn ->
-      CurrencyResolution.ensure_resolved!(tenant_id, start_date, end_date)
+    Repo.with_tenant(tenant_id, fn ->
+      current = period_rows(tenant_id, start_date, end_date, dimension_key)
 
-      if comparative_start && comparative_end do
-        CurrencyResolution.ensure_resolved!(tenant_id, comparative_start, comparative_end)
-      end
-
-      # A segment belongs in a comparison even when it has no current activity.
-      current_values = fetch_dimension_values(tenant_id, start_date, end_date, dimension_key)
-
-      comparative_values =
+      comparative =
         if comparative_start && comparative_end do
-          fetch_dimension_values(tenant_id, comparative_start, comparative_end, dimension_key)
-        else
-          []
+          period_rows(tenant_id, comparative_start, comparative_end, dimension_key)
         end
 
-      dimension_values =
-        (current_values ++ comparative_values)
-        |> Enum.uniq()
-        |> Enum.sort_by(fn
-          nil -> {1, ""}
-          value -> {0, value}
-        end)
-
-      # Generate segment reports for each dimension value
-      segments =
-        Enum.map(dimension_values, fn dim_value ->
-          build_segment(
-            tenant_id,
-            start_date,
-            end_date,
-            dimension_key,
-            dim_value,
-            comparative_start,
-            comparative_end
-          )
-        end)
-
-      # Calculate consolidated totals
-      totals = calculate_totals(segments)
+      segments = build_segments(current, comparative)
 
       %{
         tenant_id: tenant_id,
@@ -119,143 +85,80 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimension do
         end_date: end_date,
         dimension_key: dimension_key,
         segments: segments,
-        totals: totals
+        totals: calculate_totals(segments)
       }
     end)
   end
 
-  defp build_segment(
-         tenant_id,
-         start_date,
-         end_date,
-         dimension_key,
-         dim_value,
-         comparative_start,
-         comparative_end
-       ) do
-    current = build_segment_data(tenant_id, start_date, end_date, dimension_key, dim_value)
+  defp period_rows(tenant_id, start_date, end_date, dimension_key) do
+    CurrencyResolution.ensure_resolved!(tenant_id, start_date, end_date)
 
-    comparative =
-      if comparative_start && comparative_end do
-        build_segment_data(
-          tenant_id,
-          comparative_start,
-          comparative_end,
-          dimension_key,
-          dim_value
-        )
-      else
-        nil
-      end
-
-    %{
-      dimension_value: dim_value || "Unallocated",
-      revenue: current.revenue,
-      expenses: current.expenses,
-      total_revenue: current.total_revenue,
-      total_expenses: current.total_expenses,
-      net_income: current.net_income,
-      comparative: comparative
-    }
-  end
-
-  defp fetch_dimension_values(tenant_id, start_date, end_date, dimension_key) do
-    query =
-      from(l in JournalEntryLine,
-        join: e in JournalEntry,
-        on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-        left_join: a in Account,
-        on: a.id == l.account_id,
-        where: l.tenant_id == ^tenant_id,
-        where: e.status in ^@gl_statuses,
-        where: e.entry_date >= ^start_date,
-        where: e.entry_date <= ^end_date,
-        where: a.type in ^(@revenue_types ++ @expense_types),
-        select: fragment("DISTINCT NULLIF(?->>?, '')", l.dimensions, ^dimension_key)
-      )
-
-    Repo.all(query)
-  end
-
-  defp build_segment_data(tenant_id, start_date, end_date, dimension_key, dimension_value) do
-    revenue_rows =
-      fetch_rows(tenant_id, start_date, end_date, @revenue_types, dimension_key, dimension_value)
-
-    expense_rows =
-      fetch_rows(tenant_id, start_date, end_date, @expense_types, dimension_key, dimension_value)
-
-    total_revenue = sum_amounts(revenue_rows)
-    total_expenses = sum_amounts(expense_rows)
-    net_income = Decimal.sub(total_revenue, total_expenses)
-
-    %{
-      revenue: revenue_rows,
-      expenses: expense_rows,
-      total_revenue: total_revenue,
-      total_expenses: total_expenses,
-      net_income: net_income
-    }
-  end
-
-  defp fetch_rows(tenant_id, start_date, end_date, account_types, dimension_key, dimension_value) do
-    base_query =
-      from(l in JournalEntryLine,
-        join: e in JournalEntry,
-        on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
-        left_join: a in Account,
-        on: a.id == l.account_id,
-        where: l.tenant_id == ^tenant_id,
-        where: e.status in ^@gl_statuses,
-        where: e.entry_date >= ^start_date,
-        where: e.entry_date <= ^end_date,
-        where: a.type in ^account_types,
-        group_by: [a.id, a.code, a.name, a.type],
-        order_by: [asc: a.code, asc: a.name],
-        select: %{
+    from(l in JournalEntryLine,
+      join: e in JournalEntry,
+      on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
+      join: a in Account,
+      on: a.id == l.account_id and a.tenant_id == ^tenant_id,
+      where: l.tenant_id == ^tenant_id,
+      where: e.status in ^@gl_statuses,
+      where: e.entry_date >= ^start_date and e.entry_date <= ^end_date,
+      where: a.type in ["revenue", "expense"],
+      group_by: [selected_as(:dimension_value), a.id, a.code, a.name, a.type],
+      order_by: [asc: a.code, asc: a.name, asc: a.id],
+      select: {
+        selected_as(
+          fragment("NULLIF(?->>?, '')", l.dimensions, ^dimension_key),
+          :dimension_value
+        ),
+        %{
           account_id: a.id,
           account_code: a.code,
           account_name: a.name,
           account_type: a.type,
-          debit_total: fragment("COALESCE(SUM(?), 0)", l.functional_debit_amount),
-          credit_total: fragment("COALESCE(SUM(?), 0)", l.functional_credit_amount)
+          debit_total: coalesce(sum(l.functional_debit_amount), 0),
+          credit_total: coalesce(sum(l.functional_credit_amount), 0)
         }
-      )
-
-    # Apply dimension filter
-    query =
-      if is_nil(dimension_value) do
-        from([l, e, a] in base_query,
-          where:
-            is_nil(fragment("?->>?", l.dimensions, ^dimension_key)) or
-              fragment("?->>?", l.dimensions, ^dimension_key) == ""
-        )
-      else
-        from([l, e, a] in base_query,
-          where: fragment("?->>?", l.dimensions, ^dimension_key) == ^dimension_value
-        )
-      end
-
-    query
+      }
+    )
     |> Repo.all()
-    |> Enum.map(fn row ->
-      debit_total = ensure_decimal(row.debit_total)
-      credit_total = ensure_decimal(row.credit_total)
-
-      # For revenue: credits increase, debits decrease -> net = credits - debits
-      # For expense: debits increase, credits decrease -> net = debits - credits
+    |> Enum.group_by(&elem(&1, 0), fn {_value, row} ->
       amount =
-        if row.account_type in @revenue_types do
-          Decimal.sub(credit_total, debit_total)
-        else
-          Decimal.sub(debit_total, credit_total)
-        end
+        AccountBalance.calculate_balance(row.account_type, row.debit_total, row.credit_total)
 
-      Map.merge(row, %{
-        debit_total: debit_total,
-        credit_total: credit_total,
-        amount: amount
+      Map.put(row, :amount, amount)
+    end)
+  end
+
+  defp build_segments(current, comparative) do
+    # Include segments with only prior activity and keep unallocated rows last.
+    (Map.keys(current) ++ Map.keys(comparative || %{}))
+    |> Enum.uniq()
+    |> Enum.sort_by(&{is_nil(&1), &1})
+    |> Enum.map(fn value ->
+      current
+      |> segment_data(value)
+      |> Map.merge(%{
+        dimension_value: value || "Unallocated",
+        comparative: comparative && segment_data(comparative, value)
       })
     end)
+  end
+
+  defp segment_data(period_rows, value) do
+    {revenue, expenses} =
+      period_rows
+      |> Map.get(value, [])
+      |> Enum.split_with(&(&1.account_type == "revenue"))
+
+    total_revenue = sum_amounts(revenue)
+    total_expenses = sum_amounts(expenses)
+
+    %{
+      revenue: revenue,
+      expenses: expenses,
+      total_revenue: total_revenue,
+      total_expenses: total_expenses,
+      net_income: Decimal.sub(total_revenue, total_expenses)
+    }
   end
 
   defp calculate_totals(segments) do
@@ -283,8 +186,4 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimension do
       Decimal.add(acc, row.amount)
     end)
   end
-
-  defp ensure_decimal(%Decimal{} = decimal), do: decimal
-  defp ensure_decimal(nil), do: Decimal.new(0)
-  defp ensure_decimal(other), do: Decimal.new(other)
 end

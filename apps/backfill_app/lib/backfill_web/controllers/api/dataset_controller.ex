@@ -169,21 +169,8 @@ defmodule BackfillWeb.Api.DatasetController do
       {:error, :unsupported_scope} ->
         {:error, {:invalid_payload, %{scope: "unsupported scope for data export"}}}
 
-      {:error, :period_required} ->
-        {:error, {:invalid_payload, %{period_id: "period_id filter is required for this scope"}}}
-
-      {:error, :period_not_found} ->
-        {:error, {:invalid_payload, %{period_id: "accounting period not found"}}}
-
-      {:error, {:invalid_payload, _errors}} = error ->
-        error
-
       {:error, reason} ->
-        if dataset_not_found?(reason) do
-          {:error, {:not_found, "Dataset not found"}}
-        else
-          {:error, reason}
-        end
+        dataset_error(reason)
     end
   end
 
@@ -216,18 +203,8 @@ defmodule BackfillWeb.Api.DatasetController do
       {:error, :unsupported_scope} ->
         {:error, {:invalid_payload, %{scope: "unsupported scope for export"}}}
 
-      {:error, :period_required} ->
-        {:error, {:invalid_payload, %{period_id: "period_id filter is required for this scope"}}}
-
-      {:error, :period_not_found} ->
-        {:error, {:invalid_payload, %{period_id: "accounting period not found"}}}
-
       {:error, reason} ->
-        if dataset_not_found?(reason) do
-          {:error, {:not_found, "Dataset not found"}}
-        else
-          {:error, reason}
-        end
+        dataset_error(reason)
     end
   end
 
@@ -256,6 +233,24 @@ defmodule BackfillWeb.Api.DatasetController do
       nil -> meta
       value -> Map.put(meta, key, value)
     end
+  end
+
+  @filter_errors %{
+    period_required: %{period_id: "period_id filter is required for this scope"},
+    period_not_found: %{period_id: "accounting period not found"},
+    as_of_date_required: %{as_of_date: "as_of_date filter is required for this scope"},
+    date_range_required: %{filters: "start_date and end_date filters are required for this scope"},
+    invalid_date: %{filters: "report dates must be valid ISO dates"},
+    invalid_date_range: %{start_date: "must be on or before end_date"}
+  }
+
+  defp dataset_error(reason) when is_map_key(@filter_errors, reason),
+    do: {:error, {:invalid_payload, Map.fetch!(@filter_errors, reason)}}
+
+  defp dataset_error(reason) do
+    if dataset_not_found?(reason),
+      do: {:error, {:not_found, "Dataset not found"}},
+      else: {:error, reason}
   end
 
   defp dataset_not_found?(%Ash.Error.Query.NotFound{}), do: true

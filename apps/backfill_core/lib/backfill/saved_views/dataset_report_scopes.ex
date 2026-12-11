@@ -33,8 +33,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   end
 
   def execute_income_statement(filters, tenant_id) do
-    with {:ok, start_date, end_date} <- parse_required_date_range(filters),
-         :ok <- IncomeStatement.validate_range(start_date, end_date) do
+    with {:ok, start_date, end_date} <- parse_required_date_range(filters) do
       report = IncomeStatement.generate(tenant_id, start_date, end_date)
       rows = flatten_income_statement_report(report)
       {:ok, %{rows: rows, total_count: length(rows)}}
@@ -51,26 +50,26 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
 
   defp parse_required_date(filters, key, missing_error) do
     case Map.get(filters, key) do
-      nil ->
-        {:error, missing_error}
+      nil -> {:error, missing_error}
+      value when is_binary(value) -> parse_date(value)
+      _ -> {:error, :invalid_date}
+    end
+  end
 
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} -> {:ok, date}
-          {:error, _} -> {:error, :invalid_date}
-        end
+  defp parse_date(value) do
+    case Date.from_iso8601(value) do
+      {:ok, date} -> {:ok, date}
+      {:error, _} -> {:error, :invalid_date}
     end
   end
 
   defp parse_required_date_range(filters) do
-    with start_date when not is_nil(start_date) <- Map.get(filters, "start_date"),
-         end_date when not is_nil(end_date) <- Map.get(filters, "end_date"),
-         {:ok, parsed_start_date} <- Date.from_iso8601(start_date),
-         {:ok, parsed_end_date} <- Date.from_iso8601(end_date) do
-      {:ok, parsed_start_date, parsed_end_date}
-    else
-      nil -> {:error, :date_range_required}
-      {:error, _} -> {:error, :invalid_date}
+    with {:ok, start_date} <- parse_required_date(filters, "start_date", :date_range_required),
+         {:ok, end_date} <- parse_required_date(filters, "end_date", :date_range_required) do
+      case IncomeStatement.validate_range(start_date, end_date) do
+        :ok -> {:ok, start_date, end_date}
+        {:error, _} -> {:error, :invalid_date_range}
+      end
     end
   end
 

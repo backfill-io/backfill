@@ -246,6 +246,22 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       end
     end
 
+    test "invalid statement filters return validation errors and leave no file", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      for {scope, filters} <- [
+            {:ledger_trial_balance, %{}},
+            {:ledger_balance_sheet, %{"as_of_date" => 123}},
+            {:ledger_income_statement,
+             %{"start_date" => "2026-12-31", "end_date" => "2026-01-01"}}
+          ] do
+        view = saved_view_fixture(client.tenant, %{scope: scope, filters: filters})
+        response = conn |> bearer_auth(client) |> post("/v1/datasets/#{view.id}/export")
+        assert %{"code" => "validation_error"} = json_response(response, 422)
+        assert File.ls!(Path.join(ExportPath.base_dir(), view.tenant_id)) == []
+      end
+    end
+
     test "requires reports access, scopes the view to the tenant and rejects unsupported scopes",
          %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})

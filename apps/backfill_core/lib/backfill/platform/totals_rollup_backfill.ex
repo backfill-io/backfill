@@ -2,7 +2,7 @@
 
 defmodule Backfill.Platform.TotalsRollupBackfill do
   @moduledoc """
-  Backfills persisted invoice and sales receipt rollup fields from reconciled totals sources.
+  Backfills persisted document rollup fields from reconciled totals sources.
 
   This is intentionally narrower than canonical-version payload migration.
   Rewriting latest canonical versions would move the `latest` pointer and can
@@ -44,49 +44,65 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
   @default_document_types Map.keys(@doctype_resources)
   @legacy_keys [:subtotal, :tax, :discounts, :total]
 
-  @doc false
+  @doc "Document types supported by the rollup backfill."
   def supported_types, do: @default_document_types
 
   @type row_status :: :candidate | :applied | :noop | :blocked | :failed | :deferred
 
   @spec run(String.t(), keyword()) :: map()
   def run(tenant_id, opts \\ []) when is_binary(tenant_id) do
-    tolerance = Keyword.get(opts, :tolerance, D.new("0.01"))
-    document_types = Keyword.get(opts, :document_types, @default_document_types)
+    scan = TotalsReconciliation.scan(tenant_id, opts)
     apply? = Keyword.get(opts, :apply, false)
     limit = Keyword.get(opts, :limit)
-
-    report =
-      TotalsReconciliation.report(tenant_id,
-        document_types: document_types,
-        tolerance: tolerance
-      )
-
-    analyzed_rows =
-      report.rows
-      |> Enum.map(&analyze_row/1)
-      |> maybe_defer_excess_candidates(limit)
-
-    processed_rows =
-      if apply? do
-        Enum.map(analyzed_rows, &apply_candidate(&1, tenant_id))
-      else
-        analyzed_rows
-      end
+    rows = process_rows(scan, apply?, limit)
 
     result = %{
       tenant_id: tenant_id,
-      classified_at: report.classified_at,
-      tolerance: D.to_string(tolerance),
-      requested_document_types: document_types,
+      classified_at: scan.classified_at,
+      tolerance: D.to_string(scan.tolerance),
+      requested_document_types: scan.document_types,
       apply?: apply?,
-      counts: counts(report.rows, processed_rows),
-      rows: processed_rows
+      counts: counts(rows),
+      rows: rows
     }
 
     if apply?, do: emit_batch_audit_event(result)
 
     result
+  end
+
+  # Consume each page before fetching the next one. With a limit the report
+  # lists candidates (including deferred ones) ahead of non-candidates.
+  defp process_rows(scan, apply?, limit) do
+    unless is_nil(limit) or (is_integer(limit) and limit >= 0) do
+      raise ArgumentError, "limit must be a non-negative integer"
+    end
+
+    {_, candidates, others} =
+      Enum.reduce(scan.rows, {limit, [], []}, fn entry, acc ->
+        process_row(analyze_row(entry), acc, scan, apply?)
+      end)
+
+    Enum.reverse(candidates, Enum.reverse(others))
+  end
+
+  defp process_row(%{status: :candidate} = row, {0, candidates, others}, _scan, _apply?) do
+    deferred = annotate(row, :deferred, reason: :limit_reached)
+    {0, [deferred | candidates], others}
+  end
+
+  defp process_row(%{status: :candidate} = row, {remaining, candidates, others}, scan, apply?) do
+    processed = if apply?, do: apply_candidate(row, scan.tenant_id), else: row
+
+    if is_nil(remaining) do
+      {nil, candidates, [processed | others]}
+    else
+      {remaining - 1, [processed | candidates], others}
+    end
+  end
+
+  defp process_row(row, {remaining, candidates, others}, _scan, _apply?) do
+    {remaining, candidates, [row | others]}
   end
 
   defp analyze_row(row) do
@@ -141,32 +157,12 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
     end
   end
 
-  defp maybe_defer_excess_candidates(rows, nil), do: rows
-
-  defp maybe_defer_excess_candidates(rows, limit) when is_integer(limit) and limit >= 0 do
-    {candidates, others} = Enum.split_with(rows, &(&1.status == :candidate))
-    {kept, excess} = Enum.split(candidates, limit)
-
-    deferred =
-      Enum.map(excess, fn row ->
-        annotate(row, :deferred,
-          reason: :limit_reached,
-          replacement_source: row[:replacement_source],
-          backfill_totals: row[:backfill_totals]
-        )
-      end)
-
-    kept ++ deferred ++ others
-  end
-
   defp apply_candidate(%{status: :candidate, document_type: document_type} = row, tenant_id) do
     case Map.fetch(@doctype_resources, document_type) do
       {:ok, resource} -> apply_candidate_for_resource(row, tenant_id, resource)
       :error -> row
     end
   end
-
-  defp apply_candidate(row, _tenant_id), do: row
 
   defp apply_candidate_for_resource(row, tenant_id, resource) do
     case Ash.get(resource, row.document_id, tenant: tenant_id, authorize?: false) do
@@ -199,18 +195,18 @@ defmodule Backfill.Platform.TotalsRollupBackfill do
     end
   end
 
-  defp counts(raw_rows, processed_rows) do
+  defp counts(rows) do
     processed =
-      processed_rows
+      rows
       |> Enum.frequencies_by(&Atom.to_string(&1.status))
 
     by_document_type =
-      raw_rows
+      rows
       |> Enum.frequencies_by(&Atom.to_string(&1.document_type))
 
     %{
-      "scanned" => length(raw_rows),
-      "legacy_payload_rows" => Enum.count(raw_rows, &(not is_nil(&1.compatibility_totals))),
+      "scanned" => length(rows),
+      "legacy_payload_rows" => Enum.count(rows, &(not is_nil(&1.compatibility_totals))),
       "by_document_type" => by_document_type,
       "candidates" => Map.get(processed, "candidate", 0),
       "applied" => Map.get(processed, "applied", 0),

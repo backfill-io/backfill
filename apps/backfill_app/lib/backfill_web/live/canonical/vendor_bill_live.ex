@@ -19,9 +19,6 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
   alias BackfillWeb.Live.Canonical.DocumentEditor
   import DocumentEditor, only: [is_line_editor_event: 1]
 
-  alias Backfill.Contracts.Surface.VendorBillProjectionData
-  alias Backfill.Contracts.Surface.VendorBillProjectionMetadata
-  alias Backfill.Csv.ResourceExporter
   alias Backfill.Domains.Procurement
   alias Backfill.Inbound.Finance.VendorBillWorkflow
   alias BackfillWeb.Canonical.VendorBillLive.Data
@@ -318,24 +315,6 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) when tab in ["activity", "versions"],
     do: ActivityHelpers.open_activity(socket, "vendor_bill", socket.assigns.selected_bill.id)
-
-  @impl true
-  def handle_event("export_csv", _params, socket) do
-    Events.export_csv(socket, fn tenant_id ->
-      rows =
-        socket
-        |> build_export_query()
-        |> Ash.read!()
-        |> Enum.map(&VendorBillProjectionData.list_row/1)
-
-      ResourceExporter.export_rows(
-        "vendor_bills",
-        VendorBillProjectionMetadata.csv_headers(),
-        rows,
-        tenant_id
-      )
-    end)
-  end
 
   @impl true
   def handle_event("navigate_edit", _params, socket) do

@@ -1,0 +1,205 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.Canonical.CsvExportTest do
+  use BackfillWeb.ConnCase
+  use Oban.Testing, repo: Backfill.Repo
+
+  import Phoenix.LiveViewTest
+
+  alias Backfill.Contracts.Surface.{InvoiceProjectionMetadata, PaymentProjectionMetadata}
+  alias Backfill.Csv.ExportFile
+  alias Backfill.Domains.{Finance, Platform}
+  alias Backfill.Repo
+  alias Backfill.Workers.CsvExportWorker
+  alias BackfillWeb.ExportPath
+
+  setup context do
+    register_and_log_in_user(context, native_session: true)
+  end
+
+  test "large invoice lists queue once and download the requested customer, sort and projected due dates",
+       %{
+         conn: conn,
+         tenant: tenant,
+         user: user,
+         tenant_user: membership
+       } do
+    customer = customer(tenant)
+    count = ExportFile.batch_size() + 1
+    seed_invoices(tenant.id, customer.id, count)
+    {:ok, view, _} = live(conn, "/invoices?customer_id=#{customer.id}&sort=document_number:desc")
+    button = element(view, "[phx-click=export_csv]")
+    render_click(button)
+    assert has_element?(view, "#flash-info", "Preparing CSV")
+    render_click(button)
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    assert job.queue == "exports"
+    assert job.args["tenant_id"] == tenant.id
+    assert job.args["user_id"] == user.id
+    assert job.args["membership_id"] == membership.id
+    assert job.args["filters"]["customer_id"] == customer.id
+    assert job.args["sort"] == ["document_number", "desc"]
+    refute Map.has_key?(job.args, "actor")
+    refute Map.has_key?(job.args, "user_token")
+    path = export_path(tenant.id, "invoices", job.args["export_id"])
+    refute File.exists?(path)
+
+    assert :ok = perform_job(CsvExportWorker, job.args)
+    assert_push_event(view, "download_url", %{url: url})
+    assert has_element?(view, "#flash-success", "Exported #{count} records")
+    refute has_element?(view, "#flash-info", "Preparing CSV")
+    csv = conn |> get(url) |> response(200)
+    [header | rows] = String.split(csv, "\n", trim: true)
+    assert header == Backfill.Csv.encode_row(InvoiceProjectionMetadata.csv_headers())
+    assert length(rows) == count
+    assert hd(rows) =~ "INV-#{count}"
+    assert List.last(rows) =~ "INV-001"
+    assert Enum.all?(rows, &String.contains?(&1, "2026-02-28"))
+    assert Enum.all?(rows, &String.contains?(&1, customer.name))
+
+    assert :ok = perform_job(CsvExportWorker, job.args, attempt: 2)
+    assert File.read!(path) == csv
+    assert [Path.basename(path)] == File.ls!(Path.dirname(path))
+  end
+
+  test "a stale list count still queues all matching records", %{conn: conn, tenant: tenant} do
+    {:ok, view, _} = live(conn, "/customers?source=api&sort=name:desc")
+    seed_customers(tenant.id)
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    export_path(tenant.id, "customers", job.args["export_id"])
+    assert :ok = perform_job(CsvExportWorker, job.args)
+    assert_push_event(view, "download_url", %{url: url})
+
+    [_header | rows] = conn |> get(url) |> response(200) |> String.split("\n", trim: true)
+    assert length(rows) == ExportFile.batch_size() + 1
+    refute Enum.any?(rows, &String.contains?(&1, "manual"))
+    names = Enum.map(rows, &Enum.at(String.split(&1, ","), 1))
+    assert names == Enum.sort(names, :desc)
+  end
+
+  test "revoked membership cancels a queued generic export without a download", %{
+    conn: conn,
+    tenant: tenant,
+    tenant_user: membership
+  } do
+    seed_customers(tenant.id)
+    {:ok, view, _} = live(conn, "/customers?source=api")
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    assert job.args["table"] == "customers"
+    path = export_path(tenant.id, "customers", job.args["export_id"])
+
+    assert :ok = Platform.destroy_tenant_user(membership, tenant: tenant.id)
+    assert {:cancel, :unauthorized} = perform_job(CsvExportWorker, job.args)
+    refute File.exists?(path)
+    assert_redirect(view, "/log-in")
+  end
+
+  test "queued filters survive JSON and the worker reports final errors without signing a file",
+       %{
+         conn: conn,
+         tenant: tenant
+       } do
+    seed_customers(tenant.id)
+    {:ok, view, _} = live(conn, "/customers?source=api&sort=name:desc")
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    assert job.args["filters"]["source"] == "api"
+    path = export_path(tenant.id, "customers", job.args["export_id"])
+
+    invalid = %{job.args | "table" => "unknown"}
+    assert {:error, KeyError} = perform_job(CsvExportWorker, invalid, attempt: 1)
+    refute has_element?(view, "#flash-error", "CSV export failed")
+    assert {:error, KeyError} = perform_job(CsvExportWorker, invalid, attempt: 2)
+    assert has_element?(view, "#flash-error", "CSV export failed")
+    refute File.exists?(path)
+  end
+
+  test "small payment downloads use the latest payload and projection headers", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    customer = customer(tenant)
+
+    Repo.with_tenant(tenant.id, fn ->
+      Repo.query!(
+        """
+        WITH payment AS (
+          INSERT INTO finance_payments (tenant_id, customer_id, source_system, source_id, status, currency, amount, occurred_at)
+          VALUES ($1, $2, 'api', 'p-1', 'completed', 'USD', 10, now()) RETURNING id
+        )
+        INSERT INTO canonical_versions (tenant_id, document_id, document_type, currency, total_amount,
+          document_date, payload_hash, payload, inserted_at, updated_at)
+        SELECT $1, id, 'payment', 'USD', 10, '2026-02-01', id::text, '{"reference_number":"REF-001"}', now(), now()
+        FROM payment
+        """,
+        [Ecto.UUID.dump!(tenant.id), Ecto.UUID.dump!(customer.id)]
+      )
+    end)
+
+    {:ok, view, _} = live(conn, "/payments")
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert_push_event(view, "download_url", %{url: url})
+    export_path(tenant.id, "payments", Path.basename(URI.parse(url).path))
+    refute_enqueued(worker: CsvExportWorker)
+    assert [header, row] = conn |> get(url) |> response(200) |> String.split("\n", trim: true)
+    assert header == Backfill.Csv.encode_row(PaymentProjectionMetadata.csv_headers())
+    assert row =~ "REF-001"
+    assert row =~ customer.source_id
+  end
+
+  defp export_path(tenant_id, table, id) do
+    path = Path.join([ExportPath.base_dir(), tenant_id, "#{table}_#{id}.csv"])
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
+  defp customer(tenant) do
+    Finance.create_canonical_customer!(
+      %{
+        tenant_id: tenant.id,
+        canonical: %{
+          "source_system" => "api",
+          "source_id" => "csv-customer",
+          "name" => "CSV Customer"
+        }
+      },
+      tenant: tenant.id
+    )
+  end
+
+  defp seed_customers(tenant_id) do
+    Repo.with_tenant(tenant_id, fn ->
+      Repo.query!(
+        """
+        INSERT INTO finance_customers (tenant_id, source_system, source_id, name)
+        SELECT $1, CASE WHEN n = 0 THEN 'manual' ELSE 'api' END, n::text, 'C-' || n
+        FROM generate_series(0, $2::int) n
+        """,
+        [Ecto.UUID.dump!(tenant_id), ExportFile.batch_size() + 1]
+      )
+    end)
+  end
+
+  defp seed_invoices(tenant_id, customer_id, count) do
+    Repo.with_tenant(tenant_id, fn ->
+      Repo.query!(
+        """
+        WITH invoices AS (
+          INSERT INTO finance_invoices (tenant_id, customer_id, source_system, source_id, document_type,
+            document_number, currency, total_amount, document_date, effective_date, recorded_at)
+          SELECT $1, CASE WHEN n > 0 THEN $2::uuid END, 'api', n::text, 'finance.invoice',
+            'INV-' || lpad(n::text, 3, '0'), 'USD', 10, '2026-02-01', '2026-02-01', now()
+          FROM generate_series(0, $3::int) n RETURNING id
+        )
+        INSERT INTO canonical_versions (tenant_id, document_id, document_type, currency, total_amount,
+          document_date, payload_hash, payload, inserted_at, updated_at)
+        SELECT $1, id, 'finance.invoice', 'USD', 10, '2026-02-01', id::text,
+          '{"due_at":"2026-02-28T00:00:00Z"}', now(), now() FROM invoices
+        """,
+        [Ecto.UUID.dump!(tenant_id), Ecto.UUID.dump!(customer_id), count]
+      )
+    end)
+  end
+end

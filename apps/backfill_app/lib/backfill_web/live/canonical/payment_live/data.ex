@@ -17,7 +17,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Backfill.Domains.{Document, Finance}
   alias Backfill.Finance.CashList
   alias Backfill.Inbound.Finance.PaymentWorkflow
-  alias Backfill.Resources.CanonicalVersion
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
@@ -124,21 +123,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
     PaymentProjectionData.list_row(payment, payload: Map.get(payloads, payment.id, %{}))
   end
 
-  @doc false
-  def latest_payment_payloads([], _tenant_id, _actor), do: %{}
-
-  @doc false
-  def latest_payment_payloads(payments, tenant_id, actor) do
-    document_ids = Enum.map(payments, & &1.id)
-
-    CanonicalVersion
-    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> Query.filter(
-      document_id in ^document_ids and latest == true and document_type == "payment"
-    )
-    |> Ash.read!()
-    |> Map.new(fn version -> {version.document_id, version.payload || %{}} end)
-  end
+  @doc "Load the same canonical payloads for payment pages and CSV batches."
+  defdelegate latest_payment_payloads(payments, tenant_id, actor), to: CashList
 
   # ============================================================================
   # Form Data Loading

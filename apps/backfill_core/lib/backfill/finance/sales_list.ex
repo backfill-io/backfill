@@ -6,6 +6,7 @@ defmodule Backfill.Finance.SalesList do
   import Ash.Expr
 
   alias Ash.Query
+  alias Backfill.Contracts.Surface.InvoiceProjectionData
   alias Backfill.Contracts.Surface.SalesReceiptProjectionData
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
@@ -42,6 +43,39 @@ defmodule Backfill.Finance.SalesList do
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> ListFilters.import_job(filters[:import_job_id])
     |> sort_invoice(field, direction)
+  end
+
+  def project_invoice_rows(invoices, tenant_id, actor) do
+    payloads = latest_invoice_payloads(invoices, tenant_id, actor)
+
+    Enum.map(invoices, fn invoice ->
+      InvoiceProjectionData.list_row(invoice, payload: Map.get(payloads, invoice.id, %{}))
+    end)
+  end
+
+  def latest_invoice_payloads([], _tenant_id, _actor), do: %{}
+
+  def latest_invoice_payloads(invoices, tenant_id, actor) do
+    document_ids = Enum.map(invoices, & &1.id)
+
+    CanonicalVersion
+    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
+    |> Query.filter(
+      document_id in ^document_ids and latest == true and document_type == "finance.invoice"
+    )
+    |> Ash.read!()
+    |> Map.new(fn version ->
+      payload = version.payload || %{}
+
+      payload =
+        if Map.get(payload, "due_at") in [nil, ""] do
+          Map.put(payload, "due_at", version.effective_date)
+        else
+          payload
+        end
+
+      {version.document_id, payload}
+    end)
   end
 
   @doc """

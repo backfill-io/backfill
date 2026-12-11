@@ -23,8 +23,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
   alias BackfillWeb.Live.Canonical.DocumentEditor
   import DocumentEditor, only: [is_line_editor_event: 1]
 
-  alias Backfill.Contracts.Surface.SalesReceiptProjectionMetadata
-  alias Backfill.Csv.ResourceExporter
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.SalesReceiptWorkflow
   alias Backfill.Platform.TransactionCalculator
@@ -181,26 +179,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
        socket
        |> assign(:sales_receipt_action_command_key, Ecto.UUID.generate())
        |> select_sales_receipt(id)}
-
-  @impl true
-  def handle_event("export_csv", _params, socket) do
-    actor = socket.assigns[:actor]
-
-    Events.export_csv(socket, fn tenant_id ->
-      rows =
-        socket
-        |> build_export_query()
-        |> Ash.read!(actor: actor, tenant: tenant_id)
-        |> project_sales_receipt_rows(tenant_id, actor)
-
-      ResourceExporter.export_rows(
-        "sales_receipts",
-        SalesReceiptProjectionMetadata.csv_headers(),
-        rows,
-        tenant_id
-      )
-    end)
-  end
 
   @impl true
   def handle_event("recover", params, socket),

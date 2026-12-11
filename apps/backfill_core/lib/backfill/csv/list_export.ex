@@ -1,0 +1,112 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule Backfill.Csv.ListExport do
+  @moduledoc """
+  Canonical list CSV formats and their allowed query builders. Both immediate and
+  queued exports run the same projection on one batch of records at a time.
+  """
+
+  alias Ash.Query
+  alias Backfill.Actor
+  alias Backfill.Contracts.Surface
+  alias Backfill.Csv.ResourceExporter
+  alias Backfill.Finance.{CashList, CreditList, DirectoryList, PurchasingList, SalesList}
+
+  @filter_keys ~w(search source status approval_status date_from date_to customer_id vendor_id import_job_id
+    from_acct to_acct category account type active)a
+  @filters Map.new(@filter_keys, &{Atom.to_string(&1), &1})
+
+  @sources %{
+    "bank_transfers" => {Surface.BankTransfer, &CashList.bank_transfers/4},
+    "bill_payments" => {Surface.BillPayment, &PurchasingList.bill_payments/4},
+    "credit_memos" => {Surface.CreditMemo, &CreditList.credit_memos/4},
+    "customers" => {Surface.Customer, &DirectoryList.customers/4},
+    "deposits" => {Surface.Deposit, &CashList.deposits/4},
+    "expenses" => {Surface.Expense, &PurchasingList.expenses/4},
+    "invoices" => {Surface.InvoiceProjectionMetadata, &SalesList.invoices/4},
+    "items" => {Surface.Item, &DirectoryList.items/4},
+    "payments" => {Surface.Payment, &CashList.payments/4},
+    "purchase_orders" => {Surface.PurchaseOrder, &PurchasingList.purchase_orders/4},
+    "quotes" => {Surface.Quote, &SalesList.quotes/4},
+    "sales_receipts" => {Surface.SalesReceipt, &SalesList.sales_receipts/4},
+    "vendor_bills" => {Surface.VendorBill, &PurchasingList.vendor_bills/4},
+    "vendor_credits" => {Surface.VendorCredit, &CreditList.vendor_credits/4},
+    "vendors" => {Surface.Vendor, &DirectoryList.vendors/4}
+  }
+
+  def table(Surface.InvoiceProjectionMetadata), do: "invoices"
+  def table(contract), do: contract.table_name()
+
+  def run(
+        %{"table" => table, "filters" => filters, "sort" => [field, dir], "export_id" => id},
+        actor
+      )
+      when dir in ["asc", "desc"] do
+    {contract, build} = Map.fetch!(@sources, table)
+    filters = Map.new(filters, fn {key, value} -> {Map.fetch!(@filters, key), value} end)
+    sort = {field, if(dir == "desc", do: :desc, else: :asc)}
+    query = build.(Actor.tenant_id(actor), actor, filters, sort)
+    export(contract, query, actor, export_id: id)
+  end
+
+  def export(contract, query, actor, opts) do
+    tenant_id = Actor.tenant_id(actor)
+    opts = Keyword.put(opts, :actor, actor)
+
+    case projection(contract, tenant_id, actor) do
+      {metadata, project} ->
+        query =
+          if contract in [Surface.InvoiceProjectionMetadata, Surface.Payment],
+            do: Query.load(query, :customer),
+            else: query
+
+        ResourceExporter.export_projected(
+          table(contract),
+          metadata.csv_headers(),
+          query,
+          tenant_id,
+          opts,
+          project
+        )
+
+      nil ->
+        ResourceExporter.export(contract, query, tenant_id, opts)
+    end
+  end
+
+  defp projection(Surface.InvoiceProjectionMetadata, tenant_id, actor) do
+    {Surface.InvoiceProjectionMetadata, &SalesList.project_invoice_rows(&1, tenant_id, actor)}
+  end
+
+  defp projection(Surface.Payment, tenant_id, actor) do
+    {Surface.PaymentProjectionMetadata,
+     fn payments ->
+       payloads = CashList.latest_payment_payloads(payments, tenant_id, actor)
+
+       Enum.map(payments, fn payment ->
+         Surface.PaymentProjectionData.list_row(payment,
+           payload: Map.get(payloads, payment.id, %{})
+         )
+       end)
+     end}
+  end
+
+  defp projection(Surface.SalesReceipt, tenant_id, actor) do
+    {Surface.SalesReceiptProjectionMetadata,
+     fn records ->
+       records |> SalesList.sales_receipt_rows(tenant_id, actor) |> Enum.map(&elem(&1, 1))
+     end}
+  end
+
+  defp projection(Surface.BankTransfer, _, _) do
+    {Surface.BankTransferProjectionMetadata,
+     fn rows -> Enum.map(rows, &Surface.BankTransferProjectionData.list_row/1) end}
+  end
+
+  defp projection(Surface.VendorBill, _, _) do
+    {Surface.VendorBillProjectionMetadata,
+     fn rows -> Enum.map(rows, &Surface.VendorBillProjectionData.list_row/1) end}
+  end
+
+  defp projection(_, _, _), do: nil
+end

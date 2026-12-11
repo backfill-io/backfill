@@ -19,10 +19,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   alias Backfill.Resources.Finance.Customer
 
   require Ash.Query
-  alias Ash.Query
   alias Backfill.Contracts.Surface.InvoiceProjectionData
-  alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
-  alias Backfill.Csv.ResourceExporter
   alias Backfill.Domains.Finance
   alias Backfill.Extensions.PaymentLinks
   alias Backfill.Extensions.PaymentLinks.Service, as: PaymentLinkService
@@ -31,7 +28,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   alias Backfill.PDF.InvoicePDF
   alias Backfill.Permissions
   alias Backfill.Resources.CanonicalUtils
-  alias Backfill.Resources.CanonicalVersion
   alias Backfill.Workers.InvoiceEmailWorker
   alias BackfillWeb.Canonical.InvoiceLive.Actions
   alias BackfillWeb.Canonical.InvoiceLive.Views
@@ -60,6 +56,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
     select_fn: :select_invoice,
     clear_fn: :clear_selection,
     load_detail_fn: :load_invoice_detail,
+    contract: Backfill.Contracts.Surface.InvoiceProjectionMetadata,
     saved_views: %{
       scope: :invoices,
       base_path: "/invoices",
@@ -145,26 +142,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       Events.apply_filters(socket, params, @filter_spec, &push_url_params/1,
         oldest_first: "draft"
       )
-
-  def handle_event("export_csv", _params, socket) do
-    actor = socket.assigns[:actor]
-
-    Events.export_csv(socket, fn tenant_id ->
-      rows =
-        socket
-        |> build_export_query()
-        |> Query.load([:customer])
-        |> Ash.read!(actor: actor, tenant: tenant_id)
-        |> project_invoice_rows(tenant_id, actor)
-
-      ResourceExporter.export_rows(
-        "invoices",
-        InvoiceProjectionMetadata.csv_headers(),
-        rows,
-        tenant_id
-      )
-    end)
-  end
 
   @impl true
   def handle_event("clear_filters", _params, socket),
@@ -518,13 +495,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   @doc """
   Builds list-row projection maps for invoice table rendering and regression tests.
   """
-  def project_invoice_rows(invoices, tenant_id, actor) do
-    payloads = latest_invoice_payloads(invoices, tenant_id, actor)
-
-    Enum.map(invoices, fn invoice ->
-      InvoiceProjectionData.list_row(invoice, payload: Map.get(payloads, invoice.id, %{}))
-    end)
-  end
+  defdelegate project_invoice_rows(invoices, tenant_id, actor), to: SalesList
 
   defp project_invoice_rows_map(invoices, tenant_id, actor) do
     payloads = latest_invoice_payloads(invoices, tenant_id, actor)
@@ -538,30 +509,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   @doc """
   Loads latest canonical invoice payloads keyed by document id.
   """
-  def latest_invoice_payloads([], _tenant_id, _actor), do: %{}
-
-  def latest_invoice_payloads(invoices, tenant_id, actor) do
-    document_ids = Enum.map(invoices, & &1.id)
-
-    CanonicalVersion
-    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> Query.filter(
-      document_id in ^document_ids and latest == true and document_type == "finance.invoice"
-    )
-    |> Ash.read!()
-    |> Map.new(fn version ->
-      payload = version.payload || %{}
-
-      payload =
-        if Map.get(payload, "due_at") in [nil, ""] do
-          Map.put(payload, "due_at", version.effective_date)
-        else
-          payload
-        end
-
-      {version.document_id, payload}
-    end)
-  end
+  defdelegate latest_invoice_payloads(invoices, tenant_id, actor), to: SalesList
 
   defp load_invoices(socket) do
     tenant = socket.assigns.tenant

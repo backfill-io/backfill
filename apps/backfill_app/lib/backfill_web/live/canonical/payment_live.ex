@@ -14,11 +14,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
   """
   use BackfillWeb, :live_view
 
-  require Ash.Query
-
-  alias Ash.Query
-  alias Backfill.Contracts.Surface.PaymentProjectionMetadata
-  alias Backfill.Csv.ResourceExporter
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias BackfillWeb.Canonical.PaymentLive.Data
@@ -216,34 +211,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
   # ============================================================================
   # Event Handlers — Macro-Dependent (stay in main)
   # ============================================================================
-
-  @impl true
-  def handle_event("export_csv", _params, socket) do
-    actor = socket.assigns[:actor]
-
-    Events.export_csv(socket, fn tenant_id ->
-      payments =
-        socket
-        |> Data.export_query()
-        |> Query.load([:customer])
-        |> Ash.read!(actor: actor, tenant: tenant_id)
-
-      payloads = Data.latest_payment_payloads(payments, tenant_id, actor)
-
-      rows =
-        Enum.map(payments, fn payment ->
-          Map.get(socket.assigns.payment_rows, payment.id) ||
-            Data.project_payment_row(payment, tenant_id, actor, payloads)
-        end)
-
-      ResourceExporter.export_rows(
-        "payments",
-        PaymentProjectionMetadata.csv_headers(),
-        rows,
-        tenant_id
-      )
-    end)
-  end
 
   @impl true
   def handle_event("filter_change", params, socket),

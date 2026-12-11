@@ -183,6 +183,80 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     assert has_element?(view, "#payment-form nav", "1 selected")
   end
 
+  test "pending selections cannot release money that was never applied", ctx do
+    partial = invoice(ctx, %{payment_status: :partially_paid, balance_due: Decimal.new(10)})
+    newer = invoice(ctx, %{document_date: ~D[2026-06-01]})
+
+    payment =
+      payment(ctx, %{
+        "status" => "pending",
+        "allocations" => [
+          %{"invoice_id" => partial.id, "allocation_id" => "prior", "amount" => "5"}
+        ]
+      })
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    assert allocated?(edit, partial, "5")
+    assert has_element?(edit, ~s(#payment-invoice-#{partial.id} input[max="10"]))
+    edit |> element("#payment-auto-apply") |> render_click()
+    assert allocated?(edit, partial, "10")
+    assert allocated?(edit, newer, "15")
+  end
+
+  test "a legacy link without an amount never preselects the whole invoice", ctx do
+    target = invoice(ctx)
+    payment = payment(ctx, %{"invoice_id" => target.id})
+    edge(ctx, payment, target, "active", nil)
+
+    {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{payment.id}")
+    refute has_element?(detail, "#payment-applied-invoices")
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    assert allocated?(edit, target, "")
+    refute has_element?(edit, "#payment-invoices input[checked]")
+  end
+
+  test "historical applications on void invoices can be reduced but not increased", ctx do
+    closed = invoice(ctx, %{approval_status: :void, document_date: ~D[2025-01-01]})
+    open = invoice(ctx)
+    payment = payment(ctx, %{})
+    edge(ctx, payment, closed, "active")
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    assert allocated?(edit, closed, "5")
+    assert has_element?(edit, ~s(#payment-invoice-#{closed.id} input[max="5"]))
+    input = element(edit, "#payment-invoice-#{closed.id} input[type=number]")
+    render_blur(input, %{"value" => "6"})
+    send(edit.pid, {"deposit_account_selected", %{id: Ecto.UUID.generate()}})
+    edit |> form("#payment-form") |> render_submit()
+    assert has_element?(edit, "[role=alert]", "only 5 is due")
+    render_blur(input, %{"value" => "3"})
+    assert allocated?(edit, closed, "3")
+    edit |> element("#payment-auto-apply") |> render_click()
+    assert allocated?(edit, closed, "")
+    assert allocated?(edit, open, "3")
+  end
+
+  test "an unavailable off-page selection can be removed without losing valid selections", ctx do
+    first = invoice(ctx, %{document_date: ~D[2025-01-01]})
+    for _ <- 1..49, do: invoice(ctx)
+    last = invoice(ctx, %{document_date: ~D[2026-06-01]})
+    {:ok, view, _} = live(ctx.conn, ~p"/payments/new?customer_id=#{ctx.customer.id}")
+    toggle(view, first)
+    next_page(view)
+    toggle(view, last)
+    view |> element("#payment-invoices-previous") |> render_click()
+    Finance.update_invoice!(last, %{payment_status: :paid, balance_due: Decimal.new(0)}, ctx.opts)
+    send(view.pid, {"deposit_account_selected", %{id: Ecto.UUID.generate()}})
+    view |> form("#payment-form") |> render_submit()
+    assert has_element?(view, "[role=alert]", "no longer eligible")
+    view |> element("#payment-remove-unavailable") |> render_click()
+    refute has_element?(view, "#payment-remove-unavailable")
+    assert allocated?(view, first, "25")
+    assert has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="50"]))
+    assert has_element?(view, "#payment-form-totals-panel", "$25.00")
+  end
+
   test "editing prioritizes a paid invoice and restores this payment's own balance", ctx do
     for _ <- 1..51, do: invoice(ctx)
 
@@ -443,7 +517,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     payment
   end
 
-  defp edge(ctx, payment, invoice, status) do
+  defp edge(ctx, payment, invoice, status, amount \\ "5") do
     Document.create_document_edge!(
       %{
         tenant_id: ctx.tenant.id,
@@ -455,7 +529,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
         metadata: %{
           "application_status" => status,
           "allocation_id" => "allocation-#{invoice.id}",
-          "amount" => "5"
+          "amount" => amount
         }
       },
       ctx.opts

@@ -18,12 +18,12 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Backfill.Finance.CashList
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Resources.CanonicalVersion
-  alias BackfillWeb.Canonical.PaymentLive.Allocations
-  alias BackfillWeb.Canonical.PaymentLive.Invoices
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
+
+  alias BackfillWeb.Canonical.PaymentLive.{Allocations, Invoices}
 
   # ============================================================================
   # Payment Loading
@@ -193,6 +193,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
             socket.assigns[:actor]
           )
 
+        # Pending instructions have not reduced the invoice balance yet.
+        applied = if payment.status == :completed, do: allocations, else: %{}
         customer_id = payment.customer_id || ""
 
         socket
@@ -202,7 +204,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         |> assign(:selected_id, payment_id)
         |> assign(:selected_customer_id, customer_id)
         |> assign(:allocations, allocations)
-        |> assign(:original_allocations, allocations)
+        |> assign(:original_allocations, applied)
         |> assign(:allocation_ids, allocation_ids)
         |> assign(:unresolved_allocations?, unresolved?)
         |> assign(:explicit_invoice_id, nil)
@@ -244,9 +246,15 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
     opts = [tenant: tenant_id, actor: actor]
     edges = Document.get_edges_from_document!(payment.id, %{edge_type: :settles}, opts)
     rows = Allocations.load(payment, latest_payload, edges, opts)
-    resolved = Enum.filter(rows, & &1.invoice)
-    allocations = Map.new(resolved, &{&1.invoice.id, to_string(&1.amount)})
-    allocation_ids = Map.new(resolved, &{&1.invoice.id, &1.allocation_id})
+
+    resolved =
+      for %{invoice: %{id: id}} = row <- rows,
+          {:ok, amount} <- [Decimal.cast(row.amount)],
+          Decimal.positive?(amount) and not Decimal.inf?(amount),
+          do: {id, Decimal.to_string(amount), row.allocation_id}
+
+    allocations = Map.new(resolved, fn {id, amount, _} -> {id, amount} end)
+    allocation_ids = Map.new(resolved, fn {id, _, allocation_id} -> {id, allocation_id} end)
 
     {allocations, allocation_ids, map_size(allocations) != length(rows)}
   end

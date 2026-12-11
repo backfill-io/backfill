@@ -101,6 +101,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:selected_customer_id, "")
      # Invoice allocation state
      |> assign(:invoice_page, 1)
+     |> assign(:unavailable_invoice_ids, [])
      |> assign(:more_invoices?, false)
      |> assign(:explicit_invoice_id, nil)
      |> assign(:customer_invoices, [])
@@ -316,6 +317,12 @@ defmodule BackfillWeb.Canonical.PaymentLive do
   @impl true
   def handle_event("save", %{"payment" => _} = params, socket),
     do: Form.handle_save(params, socket)
+
+  @impl true
+  def handle_event("remove_unavailable_invoices", _, socket) do
+    allocations = Map.drop(socket.assigns.allocations, socket.assigns.unavailable_invoice_ids)
+    {:noreply, socket |> assign(:allocations, allocations) |> Invoices.load_page()}
+  end
 
   @impl true
   def handle_event("invoice_page", %{"direction" => direction}, socket),

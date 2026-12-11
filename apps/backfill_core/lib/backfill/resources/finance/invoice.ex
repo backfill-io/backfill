@@ -174,9 +174,9 @@ defmodule Backfill.Resources.Finance.Invoice do
       filter(
         expr(
           customer_id == ^arg(:customer_id) and currency == ^arg(:functional_currency) and
-            approval_status in [:draft, :approved] and
             (id in ^arg(:allocated_ids) or
-               ((is_nil(payment_status) or payment_status in [:unpaid, :partially_paid]) and
+               (approval_status in [:draft, :approved] and
+                  (is_nil(payment_status) or payment_status in [:unpaid, :partially_paid]) and
                   (balance_due > 0 or (is_nil(balance_due) and total_amount > 0))))
         )
       )
@@ -205,6 +205,7 @@ defmodule Backfill.Resources.Finance.Invoice do
             :document_date,
             :currency,
             :balance_due,
+            :approval_status,
             :payment_status,
             :total_amount
           ]

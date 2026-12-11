@@ -70,11 +70,12 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
   def change_page(socket, _direction), do: socket
 
   def load_page(socket, number \\ 1) do
+    socket = assign(socket, unavailable_invoice_ids: [])
     assigns = socket.assigns
 
     if valid_scope?(assigns) do
       priority_ids =
-        List.wrap(assigns.explicit_invoice_id) ++ Map.keys(assigns.original_allocations)
+        List.wrap(assigns.explicit_invoice_id) ++ Map.keys(assigns.allocation_ids)
 
       page = [limit: @page_size, offset: (number - 1) * @page_size]
       result = invoices(assigns, [page: page], priority_ids)
@@ -104,6 +105,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
     if valid_scope?(assigns) and Decimal.positive?(amount) do
       assigns
       |> invoices(stream?: true, stream_options: [batch_size: @page_size])
+      |> Stream.reject(&withdrawal_only?/1)
       |> Enum.reduce_while({%{}, amount}, &apply_to_invoice(&1, &2, assigns))
       |> elem(0)
     else
@@ -137,7 +139,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
     if length(selected) == length(ids) do
       Enum.find_value(selected, :ok, &over_allocated(&1, assigns))
     else
-      {:error, "An allocated invoice is no longer eligible. Review the payment before saving."}
+      {:unavailable, ids -- Enum.map(selected, & &1.id)}
     end
   end
 
@@ -168,12 +170,17 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
     )
   end
 
+  # Historical applications on closed invoices may be reduced or removed only.
+  defp withdrawal_only?(invoice) do
+    invoice.approval_status not in [:draft, :approved] or invoice.payment_status == :uncollectible
+  end
+
   # Replacing a payment releases its own applications, including on fully paid invoices.
   defp available(invoice, assigns) do
     original = Decimal.new(Map.get(assigns.original_allocations, invoice.id, "0"))
 
     due =
-      if invoice.payment_status == :paid,
+      if withdrawal_only?(invoice) or invoice.payment_status == :paid,
         do: Decimal.new(0),
         else: invoice.balance_due || invoice.total_amount
 

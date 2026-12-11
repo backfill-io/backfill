@@ -29,14 +29,17 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
       %{
         invoice_source_id: reference,
         invoice: invoice,
-        amount: amount || (invoice && invoice.total_amount),
+        amount: amount,
         allocation_id: allocation_id
       }
     end)
   end
 
   defp edge_references(edges) do
-    for edge <- edges, edge.metadata["application_status"] != "withdrawn" do
+    # Legacy payment links without an amount contribute zero in PaymentApplication.
+    for edge <- edges,
+        edge.metadata["application_status"] != "withdrawn",
+        edge.metadata["amount"] not in [nil, ""] do
       {edge.target_document_id, edge.metadata["amount"], edge.metadata["allocation_id"]}
     end
   end

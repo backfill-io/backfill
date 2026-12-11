@@ -58,6 +58,9 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
       :ok ->
         save_payment(socket, params, all_params["save_action"])
 
+      {:unavailable, ids} ->
+        {:noreply, assign(socket, :unavailable_invoice_ids, ids)}
+
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
     end
@@ -157,7 +160,11 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
 
   def handle_auto_apply(_params, socket) do
     amount = CanonicalUtils.to_decimal(socket.assigns.form[:amount].value) || Decimal.new(0)
-    {:noreply, assign(socket, :allocations, Invoices.auto_apply(socket.assigns, amount))}
+
+    {:noreply,
+     socket
+     |> assign(:unavailable_invoice_ids, [])
+     |> assign(:allocations, Invoices.auto_apply(socket.assigns, amount))}
   end
 
   # ============================================================================

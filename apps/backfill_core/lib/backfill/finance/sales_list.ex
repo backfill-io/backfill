@@ -139,9 +139,10 @@ defmodule Backfill.Finance.SalesList do
     Query.sort(query, [
       {calc(
          fragment(
-           "COALESCE((SELECT COALESCE(NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date, cv.effective_date) FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?)",
+           "COALESCE((SELECT COALESCE(NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date, cv.effective_date) FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?, ?)",
            id,
            tenant_id,
+           due_date,
            effective_date
          ),
          type: :date

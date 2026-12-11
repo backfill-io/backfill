@@ -529,7 +529,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
     dates = SalesList.invoice_dates(invoices, tenant_id, actor)
 
     Map.new(invoices, fn invoice ->
-      {invoice.id, %{"due_date" => dates[invoice.id] || invoice.effective_date}}
+      {invoice.id, %{"due_date" => InvoiceProjectionData.due_at(invoice, dates[invoice.id])}}
     end)
   end
 
@@ -658,7 +658,11 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
   defp invoice_due_date(detail, invoice) do
     version_date = detail.latest_version && detail.latest_version.effective_date
-    CanonicalUtils.to_date(detail.payload["due_at"]) || version_date || invoice.effective_date
+
+    InvoiceProjectionData.due_at(
+      invoice,
+      CanonicalUtils.to_date(detail.payload["due_at"]) || version_date
+    )
   end
 
   defp load_line_item_products(line_items, tenant_id, actor) do

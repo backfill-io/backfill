@@ -5,7 +5,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
 
   import Backfill.ApiClientsFixtures
 
-  alias Backfill.Domains.Platform
+  alias Backfill.Domains.{Ledger, Platform}
   alias Backfill.Repo
   alias BackfillWeb.ExportPath
 
@@ -185,6 +185,8 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
     test "exports a statement once with each summary and an accurate count", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["reports:read"]})
 
+      seed_statement(client.tenant.id)
+
       view =
         saved_view_fixture(client.tenant, %{
           scope: :ledger_income_statement,
@@ -202,10 +204,14 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert ["section,account_code,account_name,amount" | rows] = String.split(csv, "\n")
       assert length(rows) == count
       assert Enum.count(rows, &String.starts_with?(&1, "Summary,")) == 3
+      assert csv =~ "Revenue,,Sales,25"
+      assert csv =~ "Summary,,Net Income,25"
     end
 
     test "trial balance and balance sheet keep their report columns", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      seed_statement(client.tenant.id)
 
       for {scope, header} <- [
             {:ledger_trial_balance,
@@ -228,6 +234,15 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
         csv = build_conn() |> get(url) |> response(200)
         assert [^header | rows] = String.split(csv, "\n")
         assert length(rows) == count
+        assert csv =~ ",Cash,"
+
+        if scope == :ledger_trial_balance do
+          assert csv =~ ",Cash,asset,25"
+          assert csv =~ ",Sales,revenue,0,25"
+        else
+          assert csv =~ "Assets,,Cash,25"
+          assert csv =~ "Summary,,Total Equity,25"
+        end
       end
     end
 
@@ -243,6 +258,46 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert build_conn() |> bearer_auth(allowed) |> post(path) |> json_response(422)
       assert File.ls!(Path.join(ExportPath.base_dir(), view.tenant_id)) == []
     end
+  end
+
+  defp seed_statement(tenant_id) do
+    [cash, sales] =
+      for {name, type} <- [{"Cash", "asset"}, {"Sales", "revenue"}] do
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tenant_id,
+            source_system: "manual",
+            source_id: name,
+            type: type,
+            name: name
+          },
+          tenant: tenant_id
+        )
+        |> Ledger.update_canonical_account!(%{code: nil}, tenant: tenant_id)
+      end
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant_id,
+        entry_date: ~D[2026-01-01],
+        status: :posted,
+        lines: [
+          %{
+            tenant_id: tenant_id,
+            line_number: 1,
+            account_id: cash.id,
+            debit_amount: Decimal.new("25")
+          },
+          %{
+            tenant_id: tenant_id,
+            line_number: 2,
+            account_id: sales.id,
+            credit_amount: Decimal.new("25")
+          }
+        ]
+      },
+      tenant: tenant_id
+    )
   end
 
   defp cleanup_export(view, id) do

@@ -37,10 +37,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   def handle_filter_change(params, socket) do
     filter_params =
       %{}
-      |> maybe_put(:from, params["date_from"])
-      |> maybe_put(:to, params["date_to"])
-      |> maybe_put(:account, params["account"])
-      |> maybe_put(:status, params["status"])
+      |> maybe_put(:from, Map.get(params, "date_from", socket.assigns.date_from))
+      |> maybe_put(:to, Map.get(params, "date_to", socket.assigns.date_to))
+      |> maybe_put(:account, Map.get(params, "account", socket.assigns.account_filter))
+      |> maybe_put(:status, Map.get(params, "status", socket.assigns.status_filter))
+      |> maybe_put(:import_job_id, socket.assigns[:import_job_id])
 
     {:noreply,
      push_patch(socket,

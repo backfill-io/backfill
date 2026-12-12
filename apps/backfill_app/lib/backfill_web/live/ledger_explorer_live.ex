@@ -25,10 +25,10 @@ defmodule BackfillWeb.LedgerExplorerLive do
   @per_page 25
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     tenant = socket.assigns.selected_tenant
 
-    view = Data.parse_view(%{"view" => "entries"})
+    view = Data.parse_view(params)
 
     socket =
       socket
@@ -102,11 +102,16 @@ defmodule BackfillWeb.LedgerExplorerLive do
     view = Data.parse_view(params)
 
     socket =
-      socket
-      |> assign(:view, view)
-      |> apply_view_params(view, params)
+      if socket.assigns.view == view do
+        socket
+      else
+        socket
+        |> assign(:view, view)
+        |> assign(:selected_view_id, nil)
+        |> LedgerSavedViews.load_saved_views()
+      end
 
-    {:noreply, socket}
+    {:noreply, apply_view_params(socket, view, params)}
   end
 
   defp apply_view_params(socket, :trial_balance, params) do

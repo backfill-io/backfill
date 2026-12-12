@@ -36,10 +36,15 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
   end
 
   def handle_clear_saved_view(_, socket) do
+    path =
+      if socket.assigns.view == :trial_balance,
+        do: ~p"/ledger?view=trial_balance",
+        else: ~p"/ledger"
+
     {:noreply,
      socket
      |> assign(:selected_view_id, nil)
-     |> push_patch(to: ~p"/ledger")}
+     |> push_patch(to: path)}
   end
 
   def handle_open_save_view_modal(_, socket) do
@@ -151,7 +156,8 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
             "date_from" => assigns.date_from,
             "date_to" => assigns.date_to,
             "account_filter" => assigns.account_filter,
-            "status_filter" => assigns.status_filter
+            "status_filter" => assigns.status_filter,
+            "import_job_id" => assigns[:import_job_id]
           }
 
         :trial_balance ->
@@ -181,7 +187,8 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
       "date_to" => :to,
       "account_filter" => :account,
       "status_filter" => :status,
-      "as_of" => :as_of
+      "as_of" => :as_of,
+      "as_of_date" => :as_of
     }
 
     filters

@@ -134,19 +134,18 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                 <span class="hidden md:inline">Download</span>
               </.link>
             <% end %>
-            <%!-- Saved Views Selector --%>
-            <SavedViews.saved_view_selector
-              scope={view_to_scope(@view)}
-              saved_views={@saved_views}
-              selected_view_id={@selected_view_id}
-              show_save_modal={@show_save_modal}
-              compact={true}
-            />
-            <.link patch={~p"/ledger?action=new"} class="btn btn-primary btn-sm px-2 md:px-4" title="New Entry">
-              <.icon name="hero-plus" class="size-4" />
-              <span class="hidden md:inline">New Entry</span>
-            </.link>
           <% end %>
+          <SavedViews.saved_view_selector
+            scope={view_to_scope(@view)}
+            saved_views={@saved_views}
+            selected_view_id={@selected_view_id}
+            show_save_modal={@show_save_modal}
+            compact={true}
+          />
+          <.link :if={@view == :entries} patch={~p"/ledger?action=new"} class="btn btn-primary btn-sm px-2 md:px-4" title="New Entry">
+            <.icon name="hero-plus" class="size-4" />
+            <span class="hidden md:inline">New Entry</span>
+          </.link>
         </div>
       </div>
     </div>

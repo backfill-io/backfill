@@ -60,12 +60,22 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
     saved_views: %{
       scope: :invoices,
       base_path: "/invoices",
+      url_keys: %{
+        "search" => "q",
+        "status_filter" => "status",
+        "source_filter" => "source",
+        "date_from" => "from",
+        "date_to" => "to",
+        "customer_filter" => "customer_id"
+      },
       filter_keys: %{
         "q" => :search,
         "status" => :status,
         "source" => :source,
         "from" => :date_from,
-        "to" => :date_to
+        "to" => :date_to,
+        "customer_id" => {:assign, :customer_filter},
+        "import_job_id" => {:assign, :import_job_id}
       }
     }
 

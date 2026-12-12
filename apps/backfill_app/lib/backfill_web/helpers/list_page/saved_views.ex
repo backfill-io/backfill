@@ -76,8 +76,14 @@ defmodule BackfillWeb.Helpers.ListPage.SavedViews do
         put_flash(socket, :error, "View not found")
 
       view ->
+        # If a view contains both formats, prefer a non-empty URL key over its alias.
+        filters = Map.reject(view.filters, fn {_key, value} -> value in [nil, ""] end)
+
         params =
-          Map.new(view.filters, fn {key, value} -> {Map.get(url_keys, key, key), value} end)
+          Map.new(filters, fn {key, value} ->
+            url_key = Map.get(url_keys, key, key)
+            {url_key, Map.get(filters, url_key, value)}
+          end)
 
         socket
         |> assign(:selected_view_id, view_id)
@@ -166,10 +172,14 @@ defmodule BackfillWeb.Helpers.ListPage.SavedViews do
   end
 
   # Convert the current socket filter assigns to a persistable map.
-  # filter_keys is %{"url_param" => :filter_assign_key}
+  # ID filters are held directly on the socket, separate from assigns.filters.
   defp current_filters_to_map(assigns, filter_keys) do
-    Enum.reduce(filter_keys, %{}, fn {saved_key, url_key}, acc ->
-      value = assigns.filters[url_key]
+    Enum.reduce(filter_keys, %{}, fn {saved_key, key}, acc ->
+      value =
+        case key do
+          {:assign, name} -> assigns[name]
+          name -> assigns.filters[name]
+        end
 
       if value in [nil, ""] do
         acc

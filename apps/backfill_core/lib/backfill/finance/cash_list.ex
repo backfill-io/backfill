@@ -3,8 +3,6 @@
 defmodule Backfill.Finance.CashList do
   @moduledoc "Actor-scoped list and export queries for deposits, bank transfers and payments."
 
-  import Ash.Expr
-
   alias Ash.Query
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
@@ -88,7 +86,12 @@ defmodule Backfill.Finance.CashList do
 
   defp payment_search(query, search) do
     like = "%#{search}%"
-    Query.filter(query, ilike(source_id, ^like) or ilike(customer_id, ^like))
+
+    Query.filter(
+      query,
+      ilike(source_id, ^like) or ilike(invoice_id, ^like) or
+        ilike(fragment("?::text", customer_id), ^like)
+    )
   end
 
   defp maybe_filter_date_from(query, nil), do: query
@@ -99,7 +102,7 @@ defmodule Backfill.Finance.CashList do
     case Date.from_iso8601(date_str) do
       {:ok, date} ->
         datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-        Query.filter(query, expr(coalesce(occurred_at, inserted_at) >= ^datetime))
+        Query.filter(query, (occurred_at || inserted_at) >= ^datetime)
 
       _ ->
         query
@@ -113,8 +116,8 @@ defmodule Backfill.Finance.CashList do
   defp maybe_filter_date_to(query, date_str) do
     case Date.from_iso8601(date_str) do
       {:ok, date} ->
-        datetime = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
-        Query.filter(query, expr(coalesce(occurred_at, inserted_at) <= ^datetime))
+        next_day = DateTime.new!(Date.add(date, 1), ~T[00:00:00], "Etc/UTC")
+        Query.filter(query, (occurred_at || inserted_at) < ^next_day)
 
       _ ->
         query

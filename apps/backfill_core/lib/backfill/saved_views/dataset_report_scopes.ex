@@ -8,6 +8,8 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   alias Backfill.Ledger.Reports.TrialBalance
 
   def execute_trial_balance(filters, tenant_id) do
+    filters = Map.put_new(filters, "as_of_date", filters["as_of"])
+
     with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required) do
       report = TrialBalance.generate(tenant_id, as_of_date)
 

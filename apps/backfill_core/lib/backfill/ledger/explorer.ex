@@ -17,7 +17,7 @@ defmodule Backfill.Ledger.Explorer do
     Repo.with_tenant(tenant_id, fn ->
       base =
         JournalEntry
-        |> where([e], e.tenant_id == ^tenant_id and e.status != :deleted)
+        |> where([e], e.tenant_id == ^tenant_id)
         |> apply_filters(filters)
 
       sort_order = filters.sort_order
@@ -59,8 +59,10 @@ defmodule Backfill.Ledger.Explorer do
     AccountBalance.balance_as_of_by_id(tenant_id, account_id, date, opts)
   end
 
-  defp apply_filters(query, filters) do
+  @doc "Apply the Explorer filters to a tenant-scoped journal entry query."
+  def apply_filters(query, filters) do
     query
+    |> where([e], e.status != :deleted)
     |> filter_by_date_from(filters.date_from)
     |> filter_by_date_to(filters.date_to)
     |> filter_by_account(filters.account_filter)
@@ -92,12 +94,23 @@ defmodule Backfill.Ledger.Explorer do
   defp filter_by_account(query, nil), do: query
 
   defp filter_by_account(query, account_id) do
-    subquery =
-      JournalEntryLine
-      |> where([l], l.account_id == ^account_id)
-      |> select([l], l.journal_entry_id)
+    case Ecto.UUID.cast(account_id) do
+      {:ok, id} ->
+        from(e in query,
+          as: :entry,
+          where:
+            exists(
+              from(l in JournalEntryLine,
+                where: l.tenant_id == parent_as(:entry).tenant_id,
+                where: l.journal_entry_id == parent_as(:entry).id and l.account_id == ^id,
+                select: 1
+              )
+            )
+        )
 
-    where(query, [e], e.id in subquery(subquery))
+      :error ->
+        where(query, false)
+    end
   end
 
   defp filter_by_status(query, ""), do: query

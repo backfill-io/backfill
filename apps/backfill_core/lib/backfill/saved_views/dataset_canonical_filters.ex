@@ -4,12 +4,13 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   @moduledoc false
 
   alias Backfill.Contracts.Canonical.CreditMemoStatus
+  alias Backfill.Ledger.Explorer
 
   import Backfill.SavedViews.DatasetFilters, only: [filter_value: 2, maybe_filter_source: 3]
   import Ecto.Query
 
-  @vendor_bill_payment_statuses ~w(paid unpaid partially_paid uncollectible)
-  @vendor_bill_approval_statuses ~w(draft pending_approval approved rejected void)
+  @payment_statuses ~w(paid unpaid partially_paid uncollectible)a
+  @approval_statuses ~w(draft pending_approval approved rejected void)a
   @expense_approval_statuses ~w(draft pending_approval approved rejected void)
 
   def apply_document_filters(query, filters) do
@@ -24,23 +25,31 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_ledger_entry_filters(query, filters) do
     query
     |> maybe_filter_ledger_search(filters, "search")
-    |> maybe_filter_date_from(filters, "date_from")
-    |> maybe_filter_date_to(filters, "date_to")
-    |> maybe_filter_status(filters, "status_filter")
+    |> Explorer.apply_filters(%{
+      date_from: filter_value(filters, ["date_from", "from"]),
+      date_to: filter_value(filters, ["date_to", "to"]),
+      account_filter: filter_value(filters, ["account_filter", "account"]),
+      status_filter: filter_value(filters, ["status_filter", "status"]),
+      import_job_id: filters["import_job_id"]
+    })
     |> maybe_filter_ledger_functional_currency(filters)
     |> maybe_filter_ledger_transaction_currency(filters)
   end
 
   def apply_invoice_filters(query, filters) do
     query
-    |> maybe_filter_invoice_search(filters, "search")
-    |> maybe_filter_source(filters, "source_filter")
-    |> maybe_filter_approval_status(filters, "status_filter")
+    |> maybe_filter_number_or_source_id(filters)
+    |> maybe_filter_source(filters, ["source", "source_filter"])
+    |> maybe_filter_payment_or_approval_status(filters)
+    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
+    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
+    |> maybe_filter_customer(filters)
+    |> maybe_filter_import_job(filters)
   end
 
   def apply_credit_memo_filters(query, filters) do
     query
-    |> maybe_filter_credit_memo_search(filters)
+    |> maybe_filter_number_or_source_id(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_credit_memo_status(filters)
     |> maybe_filter_credit_memo_date_from(filters)
@@ -54,6 +63,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_payment_status(filters)
     |> maybe_filter_payment_date_from(filters)
     |> maybe_filter_payment_date_to(filters)
+    |> maybe_filter_customer(filters)
+    |> maybe_filter_import_job(filters)
   end
 
   def apply_refund_receipt_filters(query, filters) do
@@ -108,7 +119,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     query
     |> maybe_filter_vendor_bill_search(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_vendor_bill_status(filters)
+    |> maybe_filter_payment_or_approval_status(filters)
     |> filter_date_from(:bill_date, filter_value(filters, ["from", "date_from"]))
     |> filter_date_to(:bill_date, filter_value(filters, ["to", "date_to"]))
   end
@@ -179,20 +190,23 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     end
   end
 
-  defp maybe_filter_invoice_search(query, filters, key) do
-    case Map.get(filters, key) do
+  defp maybe_filter_customer(query, filters) do
+    case filter_value(filters, ["customer_id", "customer_filter"]) do
       nil ->
         query
 
-      "" ->
-        query
+      id ->
+        case Ecto.UUID.cast(id) do
+          {:ok, uuid} -> where(query, [r], r.customer_id == ^uuid)
+          :error -> where(query, false)
+        end
+    end
+  end
 
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or ilike(r.source_id, ^"%#{search}%")
-        )
+  defp maybe_filter_import_job(query, filters) do
+    case filters["import_job_id"] do
+      value when value in [nil, ""] -> query
+      id -> where(query, [r], fragment("?->>'import_job_id' = ?", r.metadata, ^id))
     end
   end
 
@@ -208,7 +222,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
         where(
           query,
           [r],
-          ilike(r.source_id, ^"%#{search}%") or ilike(r.invoice_id, ^"%#{search}%")
+          ilike(r.source_id, ^"%#{search}%") or ilike(r.invoice_id, ^"%#{search}%") or
+            ilike(fragment("?::text", r.customer_id), ^"%#{search}%")
         )
     end
   end
@@ -474,7 +489,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     end
   end
 
-  defp maybe_filter_credit_memo_search(query, filters) do
+  defp maybe_filter_number_or_source_id(query, filters) do
     case filter_value(filters, ["q", "search"]) do
       nil ->
         query
@@ -556,27 +571,11 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     end
   end
 
-  defp maybe_filter_vendor_bill_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        cond do
-          status in @vendor_bill_payment_statuses ->
-            status_atom = parse_vendor_bill_payment_status(status)
-            where(query, [r], r.payment_status == ^status_atom)
-
-          status in @vendor_bill_approval_statuses ->
-            status_atom = parse_vendor_bill_approval_status(status)
-            where(query, [r], r.approval_status == ^status_atom)
-
-          true ->
-            query
-        end
+  defp maybe_filter_payment_or_approval_status(query, filters) do
+    case parse_existing_atom(filter_value(filters, ["status", "status_filter"])) do
+      status when status in @payment_statuses -> where(query, [r], r.payment_status == ^status)
+      status when status in @approval_statuses -> where(query, [r], r.approval_status == ^status)
+      _ -> query
     end
   end
 
@@ -682,46 +681,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     end
   end
 
-  defp maybe_filter_approval_status(query, filters, key) do
-    case Map.get(filters, key) do
-      nil -> query
-      "" -> query
-      status -> where(query, [r], r.approval_status == ^status)
-    end
-  end
-
-  defp maybe_filter_date_from(query, filters, key) do
-    case Map.get(filters, key) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} -> where(query, [r], r.entry_date >= ^date or r.inserted_at >= ^date)
-          _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_date_to(query, filters, key) do
-    case Map.get(filters, key) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} -> where(query, [r], r.entry_date <= ^date or r.inserted_at <= ^date)
-          _ -> query
-        end
-    end
-  end
-
   defp maybe_filter_payment_date_from(query, filters) do
     case filter_value(filters, ["from", "date_from"]) do
       nil ->
@@ -753,8 +712,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
       date_str ->
         case Date.from_iso8601(date_str) do
           {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
-            where(query, [r], coalesce(r.occurred_at, r.inserted_at) <= ^datetime)
+            next_day = DateTime.new!(Date.add(date, 1), ~T[00:00:00], "Etc/UTC")
+            where(query, [r], coalesce(r.occurred_at, r.inserted_at) < ^next_day)
 
           _ ->
             query
@@ -832,19 +791,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   defp parse_sales_receipt_status("rejected"), do: :rejected
   defp parse_sales_receipt_status("void"), do: :void
   defp parse_sales_receipt_status(_), do: nil
-
-  defp parse_vendor_bill_payment_status("paid"), do: :paid
-  defp parse_vendor_bill_payment_status("unpaid"), do: :unpaid
-  defp parse_vendor_bill_payment_status("partially_paid"), do: :partially_paid
-  defp parse_vendor_bill_payment_status("uncollectible"), do: :uncollectible
-  defp parse_vendor_bill_payment_status(_), do: nil
-
-  defp parse_vendor_bill_approval_status("draft"), do: :draft
-  defp parse_vendor_bill_approval_status("pending_approval"), do: :pending_approval
-  defp parse_vendor_bill_approval_status("approved"), do: :approved
-  defp parse_vendor_bill_approval_status("rejected"), do: :rejected
-  defp parse_vendor_bill_approval_status("void"), do: :void
-  defp parse_vendor_bill_approval_status(_), do: nil
 
   defp parse_existing_atom(value) when is_binary(value) do
     String.to_existing_atom(value)

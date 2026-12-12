@@ -167,6 +167,55 @@ defmodule BackfillWeb.InboxLiveTest do
     end
   end
 
+  describe "bulk actions" do
+    test "resolves selections across pages, clears selection, and keeps the audit details", %{
+      conn: conn,
+      user: user,
+      tenant: tenant
+    } do
+      tasks = for n <- 1..51, do: create_task!(tenant, %{title: "Review #{n}"})
+      first = hd(tasks)
+      last = List.last(tasks)
+
+      {:ok, view, _} = live(conn, ~p"/inbox")
+      render_click(view, "toggle_select", %{"id" => last.id})
+      render_click(view, "next_page", %{})
+      assert has_element?(view, "#inbox-table", first.title)
+      render_click(view, "toggle_select", %{"id" => first.id})
+      view |> element("button[phx-click=bulk_resolve]") |> render_click()
+
+      refute has_element?(view, "button[phx-click=bulk_resolve]")
+      assert has_element?(view, "#inbox-table", "Review 2")
+      assert length(Inbox.list_open_tasks!(tenant: tenant.id)) == 49
+
+      for selected <- [first, last] do
+        task = Inbox.get_task!(selected.id, tenant: tenant.id)
+        assert task.status == :resolved
+        assert task.resolved_by_id == user.id
+        assert task.resolution_notes == "Bulk resolved"
+      end
+    end
+
+    test "dismiss reports partial failures and leaves a resolved task unchanged", %{
+      conn: conn,
+      user: user,
+      tenant: tenant
+    } do
+      valid = create_task!(tenant, %{})
+      resolved = create_task!(tenant, %{status: :resolved})
+      {:ok, view, _} = live(conn, ~p"/inbox?status=all")
+      render_click(view, "select_all", %{})
+      view |> element("button[phx-click=bulk_dismiss]") |> render_click()
+
+      assert has_element?(view, "[role=alert]", "Dismissed 1 task, 1 failed")
+      refute has_element?(view, "button[phx-click=bulk_dismiss]")
+      dismissed = Inbox.get_task!(valid.id, tenant: tenant.id)
+      assert dismissed.status == :dismissed
+      assert dismissed.resolved_by_id == user.id
+      assert Inbox.get_task!(resolved.id, tenant: tenant.id).status == :resolved
+    end
+  end
+
   describe "reopen event" do
     test "reopens a resolved task", %{conn: conn, tenant: tenant} do
       task = create_task!(tenant, %{title: "Reopenable task"})

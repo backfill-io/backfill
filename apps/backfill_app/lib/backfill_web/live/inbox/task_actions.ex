@@ -25,6 +25,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   alias Backfill.Inbox.TaskResolution
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
+  alias Backfill.Resources.Finance.BankTransaction
   alias BackfillWeb.InboxKeyboard
   alias BackfillWeb.InboxLive.CategorizationHandlers
   alias BackfillWeb.InboxLive.DocumentReviewHandlers
@@ -128,7 +129,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     current = socket.assigns.selected_ids
 
     selected_ids =
-      if MapSet.size(current) == MapSet.size(all_ids) do
+      if MapSet.subset?(all_ids, current) do
         MapSet.new()
       else
         all_ids
@@ -262,68 +263,34 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  def handle_bulk_dismiss(socket) do
-    tenant_id = socket.assigns.tenant.id
-    user_id = socket.assigns.current_user.id
-    actor = socket.assigns[:actor]
-
-    results =
-      socket.assigns.selected_ids
-      |> MapSet.to_list()
-      |> Enum.map(fn id ->
-        with {:ok, task} <- get_task(id, tenant_id, actor),
-             {:ok, _} <-
-               TaskResolution.dismiss(task, %{resolved_by_id: user_id},
-                 tenant: tenant_id,
-                 actor: actor
-               ) do
-          :ok
-        else
-          _ -> :error
-        end
-      end)
-
-    success_count = Enum.count(results, &(&1 == :ok))
-
-    {:noreply,
-     socket
-     |> put_flash(:success, "Dismissed #{success_count} tasks")
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
-     |> TaskFiltering.load_tasks()}
-  end
+  def handle_bulk_dismiss(socket), do: bulk_transition(socket, :dismiss, "Dismissed", %{})
 
   def handle_bulk_resolve(socket) do
-    tenant_id = socket.assigns.tenant.id
-    user_id = socket.assigns.current_user.id
-    actor = socket.assigns[:actor]
+    bulk_transition(socket, :resolve, "Resolved", %{resolution_notes: "Bulk resolved"})
+  end
 
+  defp bulk_transition(socket, action, label, params) do
     results =
-      socket.assigns.selected_ids
-      |> MapSet.to_list()
-      |> Enum.map(fn id ->
-        with {:ok, task} <- get_task(id, tenant_id, actor),
-             {:ok, _} <-
-               TaskResolution.resolve(
-                 task,
-                 %{
-                   resolved_by_id: user_id,
-                   resolution_notes: "Bulk resolved"
-                 },
-                 tenant: tenant_id,
-                 actor: actor
-               ) do
-          :ok
-        else
-          _ -> :error
-        end
-      end)
+      TaskResolution.transition_selected(
+        action,
+        socket.assigns.selected_ids,
+        Map.put(params, :resolved_by_id, socket.assigns.current_user.id),
+        tenant: socket.assigns.tenant.id,
+        actor: socket.assigns[:actor]
+      )
 
-    success_count = Enum.count(results, &(&1 == :ok))
+    success_count = Enum.count(results, fn {_id, outcome} -> outcome == :ok end)
+    task_label = if success_count == 1, do: "task", else: "tasks"
+    message = "#{label} #{success_count} #{task_label}"
+
+    socket =
+      case length(results) - success_count do
+        0 -> put_flash(socket, :success, message)
+        failures -> put_flash(socket, :error, "#{message}, #{failures} failed")
+      end
 
     {:noreply,
      socket
-     |> put_flash(:success, "Resolved #{success_count} tasks")
      |> assign(:selected_ids, MapSet.new())
      |> assign(:selected_retry_blocked_ids, MapSet.new())
      |> TaskFiltering.load_tasks()}
@@ -541,6 +508,10 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     {:noreply, select_next(socket)}
   end
 
+  # A bank transaction can stay selected even after filtering it off the page.
+  def handle_keydown(%{"key" => key}, %{assigns: %{detail_source: :bank_transaction}} = socket)
+      when key in ["d", "r"], do: {:noreply, socket}
+
   def handle_keydown(%{"key" => "d"}, socket) do
     if socket.assigns.detail do
       task = socket.assigns.detail
@@ -568,13 +539,15 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   def handle_keydown(%{"key" => "r"}, socket) do
-    if socket.assigns.detail do
-      task = socket.assigns.detail
+    case socket.assigns.detail do
+      nil ->
+        {:noreply, socket}
 
-      if task.task_type == :import_error do
+      %{task_type: :import_error} = task ->
         send(self(), {:trigger_retry, task.id})
         {:noreply, socket}
-      else
+
+      task ->
         tenant_id = socket.assigns.tenant.id
         user_id = socket.assigns.current_user.id
         actor = socket.assigns[:actor]
@@ -590,9 +563,6 @@ defmodule BackfillWeb.InboxLive.TaskActions do
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to resolve task")}
         end
-      end
-    else
-      {:noreply, socket}
     end
   end
 
@@ -674,17 +644,8 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     actor = socket.assigns[:actor]
     old_id = socket.assigns.selected_id
 
-    display_item = Enum.find(socket.assigns.tasks, &(&1.id == id))
-
-    source =
-      case display_item do
-        %{source: source} -> source
-        nil when id == old_id -> socket.assigns[:detail_source] || :inbox_task
-        nil -> :inbox_task
-      end
-
-    case read_detail(source, id, tenant_id, actor) do
-      {:ok, transaction} when source == :bank_transaction ->
+    case read_detail(detail_source(socket.assigns, id), id, tenant_id, actor) do
+      {:ok, %BankTransaction{} = transaction} ->
         socket
         |> unsubscribe_from_task(old_id)
         |> assign(:selected_id, id)
@@ -717,13 +678,10 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   # A status change can move the selection off the list while it is still readable.
   def retain_readable_detail(
         %{assigns: %{selected_id: id, detail_source: source}} = socket,
-        inbox_tasks,
-        transactions
+        items
       )
       when is_binary(id) and source in [:inbox_task, :bank_transaction] do
-    records = if source == :bank_transaction, do: transactions, else: inbox_tasks
-
-    if Enum.any?(records, &(&1.id == id)) or
+    if Enum.any?(items, &(&1.source == source and &1.id == id)) or
          match?(
            {:ok, _},
            read_detail(source, id, socket.assigns.tenant.id, socket.assigns[:actor])
@@ -734,10 +692,39 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  def retain_readable_detail(socket, _inbox_tasks, _transactions), do: socket
+  def retain_readable_detail(socket, _items), do: socket
 
-  defp read_detail(:bank_transaction, id, tenant_id, actor) do
-    Banking.get_bank_transaction(id, tenant: tenant_id, actor: actor, authorize?: true)
+  # Inbox links carry only an ID. A search result may be outside the current page.
+  defp detail_source(assigns, id) do
+    case Enum.find(assigns.tasks, &(&1.id == id)) do
+      %{source: source} ->
+        source
+
+      nil when id == assigns.selected_id and not is_nil(assigns.detail_source) ->
+        assigns.detail_source
+
+      nil
+      when assigns.status_filter in ["open", "all"] and
+             assigns.type_filter in ["all", "transactions"] ->
+        :off_page
+
+      nil ->
+        :inbox_task
+    end
+  end
+
+  defp read_detail(source, id, tenant_id, actor) when source in [:bank_transaction, :off_page] do
+    case Banking.list_bank_transactions_needing_attention(
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true,
+           query: [filter: [id: id], limit: 1]
+         ) do
+      {:ok, [transaction]} -> {:ok, transaction}
+      {:ok, []} when source == :off_page -> get_task(id, tenant_id, actor)
+      {:ok, []} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
   end
 
   defp read_detail(:inbox_task, id, tenant_id, actor), do: get_task(id, tenant_id, actor)

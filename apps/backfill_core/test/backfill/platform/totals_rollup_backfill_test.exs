@@ -6,7 +6,8 @@ defmodule Backfill.Platform.TotalsRollupBackfillTest do
   import Backfill.FinanceFixtures
   import Ecto.Query
 
-  alias Backfill.Platform.TotalsRollupBackfill
+  alias Backfill.Platform.{TotalsReconciliation, TotalsRollupBackfill}
+  alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.{Expense, Invoice, SalesReceipt}
   alias Backfill.TenantsFixtures
@@ -33,6 +34,133 @@ defmodule Backfill.Platform.TotalsRollupBackfillTest do
     sales_receipt_row = Enum.find(result.rows, &(&1.document_id == sales_receipt.id))
     assert sales_receipt_row.status == :candidate
     assert sales_receipt_row.replacement_source == :calculation
+  end
+
+  test "keeps report rows, order and counts across full and partial pages" do
+    tenant = TenantsFixtures.tenant_fixture()
+    invoices = for n <- 1..5, do: create_invoice_candidate!(tenant.id, "inv-page-#{n}")
+    receipt = create_sales_receipt_candidate!(tenant.id, "receipt-page")
+    opts = [document_types: [:invoice, :sales_receipt], classified_at: DateTime.utc_now()]
+    report = TotalsReconciliation.report(tenant.id, opts)
+
+    assert report.counts.match == 6
+    assert report.counts.total == 6
+    ids = Enum.sort(Enum.map(invoices, & &1.id)) ++ [receipt.id]
+    assert Enum.map(report.rows, & &1.document_id) == ids
+    assert TotalsReconciliation.report(tenant.id, [batch_size: 2] ++ opts) == report
+    assert TotalsReconciliation.report(tenant.id, [batch_size: 1] ++ opts) == report
+  end
+
+  test "a dry run reads invoice versions once per page without loading lines" do
+    tenant = TenantsFixtures.tenant_fixture()
+    for n <- 1..5, do: create_invoice_candidate!(tenant.id, "inv-batch-#{n}")
+
+    handler = {__MODULE__, make_ref()}
+    :ok = :telemetry.attach(handler, [:backfill, :repo, :query], &__MODULE__.read_batch/4, self())
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    report = TotalsRollupBackfill.run(tenant.id, document_types: [:invoice], batch_size: 2)
+    assert report.counts["candidates"] == 5
+    assert_received {:versions_read, 2}
+    assert_received {:versions_read, 2}
+    assert_received {:versions_read, 1}
+    refute_received {:versions_read, _}
+    refute_received :lines_read
+  end
+
+  def read_batch(_, _, %{query: "SELECT" <> sql, result: {:ok, %{num_rows: rows}}}, pid)
+      when pid == self() do
+    cond do
+      String.contains?(sql, "canonical_versions") -> send(pid, {:versions_read, rows})
+      String.contains?(sql, "document_lines") -> send(pid, :lines_read)
+      true -> :ok
+    end
+  end
+
+  def read_batch(_, _, _, _), do: :ok
+
+  test "limit is global across pages and document types, skipping blocked and populated rows" do
+    tenant = TenantsFixtures.tenant_fixture()
+
+    blocked =
+      create_invoice_candidate!(tenant.id, "inv-blocked", payload: suspicious_invoice_payload())
+
+    expenses = for n <- 1..3, do: create_expense_candidate!(tenant.id, "exp-page-#{n}")
+    receipt = create_sales_receipt_candidate!(tenant.id, "sr-page")
+    opts = [document_types: [:invoice, :expense, :sales_receipt], batch_size: 1]
+
+    dry_run = TotalsRollupBackfill.run(tenant.id, [limit: 0] ++ opts)
+    assert dry_run.counts["deferred"] == 4
+    assert dry_run.counts["candidates"] == 0
+    assert dry_run.counts["blocked"] == 1
+
+    first = TotalsRollupBackfill.run(tenant.id, [apply: true, limit: 2] ++ opts)
+    assert first.counts["scanned"] == 5
+    assert first.counts["legacy_payload_rows"] == 2
+
+    assert first.counts["by_document_type"] == %{
+             "expense" => 3,
+             "invoice" => 1,
+             "sales_receipt" => 1
+           }
+
+    assert first.counts["applied"] == 2
+    assert first.counts["deferred"] == 2
+    ids = Enum.sort(Enum.map(expenses, & &1.id)) ++ [receipt.id, blocked.id]
+    assert Enum.map(first.rows, & &1.document_id) == ids
+
+    assert Enum.map(first.rows, & &1.status) == [
+             :applied,
+             :applied,
+             :deferred,
+             :deferred,
+             :blocked
+           ]
+
+    second = TotalsRollupBackfill.run(tenant.id, [apply: true, limit: 2] ++ opts)
+    assert second.counts["applied"] == 2
+    assert second.counts["noop"] == 2
+    assert second.counts["blocked"] == 1
+    assert second.counts["deferred"] == 0
+  end
+
+  test "a partial row can only be completed when its existing values agree" do
+    tenant = TenantsFixtures.tenant_fixture()
+    conflict = create_invoice_candidate!(tenant.id, "conflicting-subtotal")
+    wrong_total = create_invoice_candidate!(tenant.id, "conflicting-total")
+    matching = create_invoice_candidate!(tenant.id, "matching-subtotal")
+
+    Repo.with_tenant(tenant.id, fn ->
+      Repo.update_all(from(i in Invoice, where: i.id == ^conflict.id),
+        set: [subtotal: Decimal.new("90.00")]
+      )
+
+      Repo.update_all(from(i in Invoice, where: i.id == ^wrong_total.id),
+        set: [total_amount: Decimal.new("99.00")]
+      )
+
+      Repo.update_all(from(i in Invoice, where: i.id == ^matching.id),
+        set: [subtotal: Decimal.new("100")]
+      )
+    end)
+
+    for apply? <- [false, true] do
+      result =
+        TotalsRollupBackfill.run(tenant.id, document_types: [:invoice], apply: apply?, limit: 1)
+
+      by_id = Map.new(result.rows, &{&1.document_id, &1})
+      assert result.counts["blocked"] == 2
+      assert by_id[conflict.id].reason == {:conflicting_rollup, :subtotal}
+      assert by_id[wrong_total.id].reason == {:conflicting_rollup, :total}
+      assert by_id[matching.id].status == if(apply?, do: :applied, else: :candidate)
+    end
+
+    unchanged = Ash.get!(Invoice, conflict.id, tenant: tenant.id, authorize?: false)
+    assert Decimal.equal?(unchanged.subtotal, Decimal.new("90"))
+    assert is_nil(unchanged.tax_amount)
+    completed = Ash.get!(Invoice, matching.id, tenant: tenant.id, authorize?: false)
+    assert Decimal.equal?(completed.subtotal, Decimal.new("100"))
+    assert Decimal.equal?(completed.tax_amount, Decimal.new("10"))
   end
 
   test "apply backfills invoice rollups without creating a new canonical version" do
@@ -331,10 +459,13 @@ defmodule Backfill.Platform.TotalsRollupBackfillTest do
         tenant: tenant_id
       )
 
-    Backfill.Repo.update_all(
-      from(e in Expense, where: e.id == ^expense.id),
-      set: [total_amount: nil, subtotal: nil, discount_amount: nil]
-    )
+    Repo.with_tenant(tenant_id, fn ->
+      {1, nil} =
+        Repo.update_all(
+          from(e in Expense, where: e.tenant_id == ^tenant_id and e.id == ^expense.id),
+          set: [total_amount: nil, subtotal: nil, discount_amount: nil]
+        )
+    end)
 
     Ash.get!(Expense, expense.id, tenant: tenant_id, authorize?: false)
   end

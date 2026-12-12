@@ -311,6 +311,8 @@ defmodule Backfill.Platform.TotalsReconciliationTest do
     sales_receipt_row = Enum.find(report.rows, &(&1.document_id == sales_receipt.id))
     assert sales_receipt_row.classification == :identity_broken
     assert sales_receipt_row.identity_broken
+    assert Decimal.equal?(sales_receipt_row.resource_totals.subtotal, 100)
+    assert Decimal.equal?(sales_receipt_row.resource_totals.total, 108)
   end
 
   defp create_version_from_payload(tenant_id, document_id, document_type, payload) do

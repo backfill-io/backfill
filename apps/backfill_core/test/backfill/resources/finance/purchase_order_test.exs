@@ -291,6 +291,27 @@ defmodule Backfill.Resources.Finance.PurchaseOrderTest do
       assert approved.approved_by == "test@example.com"
     end
 
+    test "an approved order cannot be resubmitted or voided from a stale draft", %{tenant: tenant} do
+      draft = create_test_po!(tenant)
+      opts = [tenant: tenant.id, authorize?: false]
+      pending = Procurement.submit_purchase_order!(draft, opts)
+      approved = Procurement.approve_purchase_order!(pending, %{approved_by: "reviewer"}, opts)
+
+      for result <- [
+            Procurement.submit_purchase_order(draft, opts),
+            Procurement.void_purchase_order(draft, opts),
+            Procurement.update_purchase_order(draft, %{approval_status: :pending_approval}, opts)
+          ] do
+        assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} = result
+      end
+
+      saved = Procurement.get_canonical_purchase_order!(draft.id, opts)
+      assert saved.approval_status == :approved
+      assert saved.submitted_at == pending.submitted_at
+      assert saved.approved_by == "reviewer"
+      assert saved.approved_at == approved.approved_at
+    end
+
     test "rejects already-approved POs", %{tenant: tenant} do
       po = create_test_po!(tenant)
 

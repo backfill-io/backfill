@@ -25,6 +25,7 @@ defmodule Backfill.Resources.Finance.BankTransfer do
 
   require Ash.Query
   alias Ash.Changeset
+  alias Backfill.Resources.Finance.DocumentTransition
 
   @statuses ~w(draft approved void)a
 
@@ -243,6 +244,8 @@ defmodule Backfill.Resources.Finance.BankTransfer do
       )
 
       # Only allow updates if still in draft
+      change(fn changeset, _ctx -> DocumentTransition.guard_status(changeset, [:status]) end)
+
       validate(fn changeset, _ctx ->
         case changeset.data.status do
           :draft ->
@@ -264,7 +267,11 @@ defmodule Backfill.Resources.Finance.BankTransfer do
         end
       end)
 
-      change({Backfill.Changes.VersionAfterMutation, document_type: "finance.bank_transfer"})
+      change(
+        {Backfill.Changes.VersionAfterMutation,
+         document_type: "finance.bank_transfer",
+         provenance_writer: :provenance_bank_transfer_writer?}
+      )
     end
 
     update :approve do
@@ -285,16 +292,13 @@ defmodule Backfill.Resources.Finance.BankTransfer do
         end
       end)
 
-      change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
+      change(fn changeset, _ctx -> DocumentTransition.approve(changeset, :status) end)
 
-        changeset
-        |> Changeset.force_change_attribute(:status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
-      end)
-
-      change({Backfill.Changes.VersionAfterMutation, document_type: "finance.bank_transfer"})
+      change(
+        {Backfill.Changes.VersionAfterMutation,
+         document_type: "finance.bank_transfer",
+         provenance_writer: :provenance_bank_transfer_writer?}
+      )
     end
 
     update :void do
@@ -314,7 +318,9 @@ defmodule Backfill.Resources.Finance.BankTransfer do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :status, :void)
+        changeset
+        |> DocumentTransition.guard_status([:status])
+        |> Changeset.force_change_attribute(:status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "finance.bank_transfer"})

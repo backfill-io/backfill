@@ -36,10 +36,38 @@ defmodule Backfill.Resources.Finance.DocumentRejectionConcurrencyTest do
         opts
       )
 
-    %{pending: Procurement.submit_purchase_order!(purchase_order, opts), opts: opts}
+    %{draft: purchase_order, opts: opts}
+  end
+
+  test "a stale submission waits for approval and preserves the decision and its effects", ctx do
+    {:ok, {approved, retry}} =
+      Repo.transaction(fn ->
+        approved =
+          Procurement.approve_purchase_order!(ctx.draft, %{approved_by: "reviewer"}, ctx.opts)
+
+        retry = blocked_task(fn -> Procurement.submit_purchase_order(ctx.draft, ctx.opts) end)
+        {approved, retry}
+      end)
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]}} =
+             Task.await(retry, 10_000)
+
+    saved = Procurement.get_canonical_purchase_order!(ctx.draft.id, ctx.opts)
+    assert saved.approval_status == :approved
+    assert saved.approved_by == "reviewer"
+    assert saved.approved_at == approved.approved_at
+    assert is_nil(saved.submitted_at)
+    assert TenantRecords.count(saved.tenant_id, CanonicalVersion) == 1
+
+    refute_enqueued(
+      worker: AuditLogWorker,
+      args: %{action: "purchase_order.submit_for_approval", resource_id: saved.id}
+    )
   end
 
   test "a rejection waits for an approval and preserves the approved version", ctx do
+    ctx = submit(ctx)
+
     {:ok, rejection} =
       Repo.transaction(fn ->
         assert {:ok, %{approval_status: :approved}} = approve(ctx)
@@ -65,6 +93,8 @@ defmodule Backfill.Resources.Finance.DocumentRejectionConcurrencyTest do
   end
 
   test "an approval waits for a rejection and leaves the rejected document unversioned", ctx do
+    ctx = submit(ctx)
+
     {:ok, approval} =
       Repo.transaction(fn ->
         assert {:ok, %{approval_status: :rejected}} =
@@ -86,6 +116,9 @@ defmodule Backfill.Resources.Finance.DocumentRejectionConcurrencyTest do
       args: %{action: "purchase_order.approve", resource_id: ctx.pending.id}
     )
   end
+
+  defp submit(ctx),
+    do: Map.put(ctx, :pending, Procurement.submit_purchase_order!(ctx.draft, ctx.opts))
 
   defp approve(ctx),
     do: Procurement.approve_purchase_order(ctx.pending, %{approved_by: "reviewer"}, ctx.opts)

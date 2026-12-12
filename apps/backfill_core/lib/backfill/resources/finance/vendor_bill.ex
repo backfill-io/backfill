@@ -15,8 +15,8 @@ defmodule Backfill.Resources.Finance.VendorBill do
   use Backfill.ResourceAttachment, record_type: "vendor_bill"
 
   alias Ash.Changeset
-  alias Backfill.Documents.Versioning
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Changes.VersionAfterMutation
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   postgres do
     table("finance_vendor_bills")
@@ -194,6 +194,8 @@ defmodule Backfill.Resources.Finance.VendorBill do
         :billing_country_code
       ])
 
+      change(&DocumentTransition.guard_approval_change/2)
+
       change(fn changeset, _ctx ->
         document_date =
           Changeset.get_attribute(changeset, :document_date) ||
@@ -226,24 +228,7 @@ defmodule Backfill.Resources.Finance.VendorBill do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft vendor bills, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, accepted_at)
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "vendor bills") end)
     end
 
     update :approve do
@@ -269,25 +254,9 @@ defmodule Backfill.Resources.Finance.VendorBill do
       validate({Backfill.Validations.PostingReadiness, document_type: "vendor_bill"})
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, accepted_at)
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
-        |> Changeset.after_action(fn changeset, bill ->
-          unless changeset.context[:provenance_vendor_bill_writer?] do
-            create_version_and_enqueue_policies(bill,
-              actor: changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, bill}
-        end)
+        |> DocumentTransition.approve()
+        |> VersionAfterMutation.correction("finance.vendor_bill", :provenance_vendor_bill_writer?)
       end)
     end
 
@@ -316,7 +285,9 @@ defmodule Backfill.Resources.Finance.VendorBill do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :void)
+        changeset
+        |> DocumentTransition.guard_status()
+        |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "finance.vendor_bill"})
@@ -346,17 +317,6 @@ defmodule Backfill.Resources.Finance.VendorBill do
         |> Changeset.force_change_attribute(:payment_status, payment_status)
       end)
     end
-  end
-
-  defp create_version_and_enqueue_policies(bill, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      bill,
-      "finance.vendor_bill",
-      bill.tenant_id,
-      opts
-    )
   end
 
   defp snapshot_address(_bill) do

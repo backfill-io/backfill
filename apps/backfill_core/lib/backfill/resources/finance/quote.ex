@@ -19,8 +19,9 @@ defmodule Backfill.Resources.Finance.Quote do
   use Backfill.ResourceAttachment, record_type: "quote"
 
   alias Ash.Changeset
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.CustomerResolver
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   postgres do
     table("finance_quotes")
@@ -254,21 +255,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft quotes, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, DateTime.utc_now())
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "quotes") end)
     end
 
     update :approve do
@@ -291,17 +278,9 @@ defmodule Backfill.Resources.Finance.Quote do
       end)
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, DateTime.utc_now())
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
-        |> Changeset.after_action(fn _changeset, quote ->
-          create_version_and_enqueue_policies(quote)
-          {:ok, quote}
-        end)
+        |> DocumentTransition.approve()
+        |> VersionAfterMutation.order("finance.quote", &approval_payload/1)
       end)
     end
 
@@ -331,6 +310,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:approval_status, :status])
         |> Changeset.force_change_attribute(:approval_status, :void)
         |> Changeset.force_change_attribute(:status, :void)
       end)
@@ -343,6 +323,8 @@ defmodule Backfill.Resources.Finance.Quote do
       require_atomic?(false)
 
       accept([])
+
+      validate(attribute_equals(:status, :draft))
 
       validate(fn changeset, _ctx ->
         if changeset.data.approval_status in [:draft, :approved] do
@@ -357,6 +339,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:approval_status, :status])
         |> Changeset.force_change_attribute(:status, :open)
         |> then(fn cs ->
           if changeset.data.approval_status == :draft do
@@ -385,6 +368,7 @@ defmodule Backfill.Resources.Finance.Quote do
 
       change(fn changeset, _ctx ->
         changeset
+        |> DocumentTransition.guard_status([:status])
         |> Changeset.force_change_attribute(:status, :accepted)
         |> Changeset.force_change_attribute(:accepted_at, DateTime.utc_now())
       end)
@@ -406,7 +390,9 @@ defmodule Backfill.Resources.Finance.Quote do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :status, :expired)
+        changeset
+        |> DocumentTransition.guard_status([:status])
+        |> Changeset.force_change_attribute(:status, :expired)
       end)
     end
   end
@@ -434,10 +420,8 @@ defmodule Backfill.Resources.Finance.Quote do
   defp map_approval_status("void"), do: :void
   defp map_approval_status(_), do: :approved
 
-  defp create_version_and_enqueue_policies(quote) do
-    alias Backfill.Documents.{LinesPersistence, Versioning}
-
-    payload_map = %{
+  defp approval_payload(quote) do
+    %{
       "id" => quote.source_id,
       "source_id" => quote.source_id,
       "source_system" => quote.source_system,
@@ -452,17 +436,6 @@ defmodule Backfill.Resources.Finance.Quote do
       "expires_at" => quote.expires_at && DateTime.to_iso8601(quote.expires_at),
       "metadata" => quote.metadata || %{}
     }
-
-    case Versioning.create_version_and_enqueue(quote, "finance.quote", quote.tenant_id,
-           payload_map: payload_map
-         ) do
-      {:ok, version} ->
-        LinesPersistence.copy_lines_to_version(quote.id, version.id, quote.tenant_id)
-        {:ok, version}
-
-      error ->
-        error
-    end
   end
 
   defp snapshot_address(%{customer_id: nil}), do: :ok

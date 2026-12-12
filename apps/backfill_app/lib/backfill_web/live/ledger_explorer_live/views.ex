@@ -434,7 +434,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       [
         if(assigns.date_from || assigns.date_to, do: :date),
         assigns.account_filter,
-        assigns.status_filter
+        assigns.status_filter,
+        assigns.import_job_id,
+        assigns.search,
+        assigns.functional_currency,
+        assigns.transaction_currency
       ]
       |> Enum.count(fn value -> value not in [nil, ""] end)
 
@@ -499,13 +503,15 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       </div>
     </div>
 
-    <%!-- Import Job Filter Banner --%>
-    <%= if @import_job_id do %>
-      <div class="mx-6 mt-3 flex items-center gap-2 rounded-lg border border-neutral bg-base-200 px-3 py-2 text-sm text-base-content/70">
+    <%= if @import_job_id || @search || @functional_currency || @transaction_currency do %>
+      <div id="ledger-extra-filters" class="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-neutral bg-base-200 px-3 py-2 text-sm text-base-content/70">
         <.icon name="hero-funnel-solid" class="size-4 shrink-0 text-primary" />
-        <span>Filtered to import job records</span>
+        <span :if={@import_job_id}>Filtered to import job records</span>
+        <span :if={@search} class="break-all">Memo contains “{@search}”</span>
+        <span :if={@functional_currency}>Functional currency {String.upcase(@functional_currency)}</span>
+        <span :if={@transaction_currency}>Transaction currency {String.upcase(@transaction_currency)}</span>
         <.link navigate="/ledger" class="ml-auto btn btn-outline btn-xs">
-          Clear filter
+          Clear all filters
         </.link>
       </div>
     <% end %>

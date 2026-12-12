@@ -15,6 +15,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
   on_mount({BackfillWeb.Live.TenantPermission, "finance:read"})
 
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.SavedViews.DatasetFilters
   alias BackfillWeb.Helpers.DimensionLoader
   alias BackfillWeb.LedgerExplorerLive.Data
   alias BackfillWeb.LedgerExplorerLive.EntryForm
@@ -41,10 +42,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:selected_entry, nil)
       |> assign(:selected_entry_source, nil)
       |> assign(:last_csv_export, nil)
-      |> assign(:date_from, nil)
-      |> assign(:date_to, nil)
-      |> assign(:account_filter, "")
-      |> assign(:status_filter, "")
+      |> assign(DatasetFilters.ledger_entries(%{}))
       |> assign(:trial_balance_as_of, Date.utc_today())
       |> assign(:trial_balance_report, nil)
       |> assign(:trial_balance_selected_account, nil)
@@ -59,7 +57,6 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:form_data, nil)
       |> assign(:detail_expanded, false)
       |> assign(:editing_memo, false)
-      |> assign(:import_job_id, nil)
       |> assign(:sort_by, :entry_date)
       |> assign(:sort_order, :desc)
       |> assign(:form_lines, [])
@@ -121,19 +118,18 @@ defmodule BackfillWeb.LedgerExplorerLive do
   end
 
   defp apply_view_params(socket, :entries, params) do
-    import_job_id =
-      case params["import_job_id"] do
-        id when id not in [nil, ""] -> id
-        _ -> nil
+    filters = DatasetFilters.ledger_entries(params)
+
+    socket =
+      if filters == Data.entry_filters(socket.assigns) do
+        socket
+      else
+        assign(socket, page: 1, last_csv_export: nil)
       end
 
     socket
-    |> assign(:date_from, params["from"])
-    |> assign(:date_to, params["to"])
+    |> assign(filters)
     |> assign(:page_title, "Ledger")
-    |> assign(:account_filter, params["account"] || "")
-    |> assign(:status_filter, params["status"] || "")
-    |> assign(:import_job_id, import_job_id)
     |> Data.maybe_select_entry(params["entry"])
     |> apply_action_params(params)
     |> Data.load_entries()
@@ -354,15 +350,8 @@ defmodule BackfillWeb.LedgerExplorerLive do
   # ============================================================================
 
   @impl true
-  def handle_info({"filter_change", params}, socket) do
-    socket =
-      socket
-      |> assign(:date_from, params["date_from"] || socket.assigns.date_from)
-      |> assign(:date_to, params["date_to"] || socket.assigns.date_to)
-      |> Data.load_entries()
-
-    {:noreply, push_patch(socket, to: ~p"/ledger?#{Data.build_current_params(socket)}")}
-  end
+  def handle_info({"filter_change", params}, socket),
+    do: Data.handle_filter_change(params, socket)
 
   @impl true
   def handle_info({:journal_entry_posted, _je_id}, socket) do
@@ -374,10 +363,8 @@ defmodule BackfillWeb.LedgerExplorerLive do
     do: EntryForm.handle_line_account_selected(payload, socket)
 
   @impl true
-  def handle_info({"filter_account_selected", %{id: account_code}}, socket) do
-    socket = assign(socket, :account_filter, account_code || "")
-    {:noreply, push_patch(socket, to: ~p"/ledger?#{Data.build_current_params(socket)}")}
-  end
+  def handle_info({"filter_account_selected", %{id: account_id}}, socket),
+    do: Data.handle_filter_change(%{"account" => account_id || ""}, socket)
 
   @impl true
   def handle_info({"line_class_selected", %{id: id, transaction_id: index_str}}, socket) do

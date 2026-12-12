@@ -4,6 +4,28 @@ defmodule Backfill.SavedViews.DatasetFilters do
   @moduledoc "Shared saved-view filter aliases and source-system selection."
   import Ecto.Query
 
+  @doc "Resolve saved and URL filter names identically for Ledger Explorer and datasets."
+  def ledger_entries(params) do
+    %{
+      date_from: filter_value(params, ["date_from", "from"]),
+      date_to: filter_value(params, ["date_to", "to"]),
+      account_filter: filter_value(params, ["account_filter", "account"]) || "",
+      status_filter: filter_value(params, ["status_filter", "status"]) || "",
+      import_job_id: filter_value(params, ["import_job_id"]),
+      search: text_filter(params, ["search"]),
+      functional_currency:
+        text_filter(params, ["functional_currency", "functional_currency_filter"]),
+      transaction_currency: text_filter(params, ["transaction_currency", "currency_filter"])
+    }
+  end
+
+  defp text_filter(params, keys) do
+    case filter_value(params, keys) do
+      value when is_binary(value) -> value
+      _ -> nil
+    end
+  end
+
   def maybe_filter_source(query, filters, keys) do
     source = if is_binary(keys), do: Map.get(filters, keys), else: filter_value(filters, keys)
 

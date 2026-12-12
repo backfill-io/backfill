@@ -5,6 +5,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
 
   alias Backfill.Contracts.Canonical.CreditMemoStatus
   alias Backfill.Ledger.Explorer
+  alias Backfill.SavedViews.DatasetFilters
 
   import Backfill.SavedViews.DatasetFilters, only: [filter_value: 2, maybe_filter_source: 3]
   import Ecto.Query
@@ -23,17 +24,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   end
 
   def apply_ledger_entry_filters(query, filters) do
-    query
-    |> maybe_filter_ledger_search(filters, "search")
-    |> Explorer.apply_filters(%{
-      date_from: filter_value(filters, ["date_from", "from"]),
-      date_to: filter_value(filters, ["date_to", "to"]),
-      account_filter: filter_value(filters, ["account_filter", "account"]),
-      status_filter: filter_value(filters, ["status_filter", "status"]),
-      import_job_id: filters["import_job_id"]
-    })
-    |> maybe_filter_ledger_functional_currency(filters)
-    |> maybe_filter_ledger_transaction_currency(filters)
+    Explorer.apply_filters(query, DatasetFilters.ledger_entries(filters))
   end
 
   def apply_invoice_filters(query, filters) do
@@ -148,45 +139,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
           [r],
           ilike(r.document_type, ^"%#{search}%") or ilike(r.subtype, ^"%#{search}%")
         )
-    end
-  end
-
-  defp maybe_filter_ledger_search(query, filters, key) do
-    case Map.get(filters, key) do
-      nil -> query
-      "" -> query
-      search -> where(query, [r], ilike(r.memo, ^"%#{search}%"))
-    end
-  end
-
-  defp maybe_filter_ledger_functional_currency(query, filters) do
-    case filter_value(filters, ["functional_currency", "functional_currency_filter"]) do
-      currency when is_binary(currency) and currency != "" ->
-        where(query, [entry], entry.functional_currency == ^String.upcase(currency))
-
-      _currency ->
-        query
-    end
-  end
-
-  defp maybe_filter_ledger_transaction_currency(query, filters) do
-    case filter_value(filters, ["transaction_currency", "currency_filter"]) do
-      currency when is_binary(currency) and currency != "" ->
-        currency = String.upcase(currency)
-
-        where(
-          query,
-          [entry],
-          fragment(
-            "EXISTS (SELECT 1 FROM finance_journal_entry_lines AS line WHERE line.journal_entry_id = ? AND line.tenant_id = ? AND line.transaction_currency = ?)",
-            entry.id,
-            entry.tenant_id,
-            ^currency
-          )
-        )
-
-      _currency ->
-        query
     end
   end
 

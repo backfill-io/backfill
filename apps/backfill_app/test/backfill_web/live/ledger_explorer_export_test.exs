@@ -4,6 +4,7 @@ defmodule BackfillWeb.LedgerExplorerExportTest do
   use BackfillWeb.ConnCase
 
   import BackfillWeb.ReconciliationFixtures, only: [gl_account!: 2]
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias Backfill.Accounts.Authentication
@@ -11,6 +12,8 @@ defmodule BackfillWeb.LedgerExplorerExportTest do
   alias Backfill.Csv.ExportFile
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{JournalEntry, JournalEntryLine}
+  alias Backfill.SavedViews.DatasetExecutor
+  alias Backfill.SavedViewsFixtures
   alias BackfillWeb.ExportPath
 
   setup context, do: register_and_log_in_user(context, native_session: true)
@@ -38,6 +41,7 @@ defmodule BackfillWeb.LedgerExplorerExportTest do
     assert download(conn, view, count) == expected
 
     view |> element("th[phx-value-field=memo]") |> render_click()
+    refute has_element?(view, "a[href^='/downloads/csv_exports/']")
     ordered = entries |> Enum.sort_by(& &1.memo, :desc) |> expected_rows()
     assert download(conn, view, count) == ordered
     view |> element("button[phx-click=next_page]") |> render_click()
@@ -46,6 +50,62 @@ defmodule BackfillWeb.LedgerExplorerExportTest do
 
     view |> element("th[phx-value-field=memo]") |> render_click()
     assert download(conn, view, count) == entries |> Enum.sort_by(& &1.memo) |> expected_rows()
+  end
+
+  test "saved memo and currency filters select the same whole entries in the ledger and CSV", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    {account, entries} = seed_entries(tenant, Ecto.UUID.generate(), 26)
+    match = List.last(entries)
+
+    Repo.with_tenant(tenant.id, fn ->
+      Repo.update_all(
+        from(e in JournalEntry, where: e.tenant_id == ^tenant.id and e.id == ^match.id),
+        set: [functional_currency: "USD"]
+      )
+
+      # A matching debit must also include the other side of the journal.
+      Repo.update_all(
+        from(l in JournalEntryLine,
+          where:
+            l.tenant_id == ^tenant.id and l.journal_entry_id == ^match.id and l.line_number == 1
+        ),
+        set: [transaction_currency: "EUR"]
+      )
+    end)
+
+    for {key, value, label} <- [
+          {"search", "entry 26", "Memo contains “entry 26”"},
+          {"functional_currency_filter", "usd", "Functional currency USD"},
+          {"currency_filter", "eur", "Transaction currency EUR"}
+        ] do
+      saved =
+        SavedViewsFixtures.saved_view_fixture(%{
+          tenant_id: tenant.id,
+          scope: :ledger_entries,
+          filters: %{"account_filter" => account.id, key => value}
+        })
+
+      assert {:ok, %{rows: [row]}} = DatasetExecutor.execute(saved, tenant.id)
+      assert row.id == match.id
+
+      {:ok, view, _} = live(conn, ~p"/ledger")
+      view |> element("button[phx-click=next_page]") |> render_click()
+      assert render(view) =~ "Viewing 26"
+
+      view
+      |> element("button[phx-click=load_saved_view][phx-value-id='#{saved.id}']")
+      |> render_click()
+
+      assert has_element?(view, "#ledger-extra-filters", label)
+      assert has_element?(view, "tr[phx-click=select_entry]", match.memo)
+      assert download(conn, view, 1) == expected_rows([match])
+
+      render_change(view, "filter_change", %{"status" => "posted"})
+      refute has_element?(view, "a[href^='/downloads/csv_exports/']")
+      assert download(conn, view, 1) == expected_rows([match])
+    end
   end
 
   test "unfiltered downloads keep drafts without lines and exclude deleted and foreign entries",

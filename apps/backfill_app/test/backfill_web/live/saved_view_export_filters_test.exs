@@ -301,6 +301,23 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     assert patch_params(reloaded) == Map.put(params, "as_of", "2026-05-01")
   end
 
+  test "ledger views retain memo and currency filters when saved again", %{conn: conn} do
+    filters = %{
+      "search" => "Entry",
+      "functional_currency" => "USD",
+      "transaction_currency" => "EUR"
+    }
+
+    {:ok, view, _} = live(conn, ~p"/ledger?#{filters}")
+    saved = save_view(view, :ledger_entries, conn.assigns.actor)
+    assert saved.filters == filters
+
+    {:ok, reloaded, _} = live(conn, ~p"/ledger")
+    load_view(reloaded, saved, Map.put(filters, "view", "entries"))
+    reloaded |> element("button[phx-click=clear_filters]") |> render_click()
+    refute has_element?(reloaded, "#ledger-extra-filters")
+  end
+
   defp save_view(view, scope, actor) do
     view |> element("button[phx-click=open_save_view_modal]") |> render_click()
 

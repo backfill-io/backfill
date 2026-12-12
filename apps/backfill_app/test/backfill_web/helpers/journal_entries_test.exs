@@ -13,7 +13,7 @@ defmodule BackfillWeb.Helpers.JournalEntriesTest do
 
   test "the ledger tab includes older versions and their accounts only for the selected document" do
     tenant = tenant_fixture()
-    invoice = %{id: Ecto.UUID.generate(), document_date: Date.utc_today()}
+    invoice = %{id: Ecto.UUID.generate(), document_date: ~D[2025-03-04]}
     account = account(tenant)
     first = create_entry(tenant, account, invoice, "100.00")
     second = create_entry(tenant, account, invoice, "110.00")
@@ -81,7 +81,7 @@ defmodule BackfillWeb.Helpers.JournalEntriesTest do
       %{
         tenant_id: tenant.id,
         canonical_document_version_id: version.id,
-        entry_date: Date.utc_today(),
+        entry_date: invoice.document_date,
         status: :posted,
         memo: "Test entry",
         lines: [

@@ -148,7 +148,7 @@ defmodule BackfillWeb.ListPageStateTest do
   test "a large directory stays off the invoice page until searched, including on reconnect",
        ctx do
     seed_directory(ctx.tenant, 9_999)
-    customer = customer!(ctx.tenant, "Zebra Trading")
+    customer = customer!(ctx.tenant, "Sample Customer")
     recurring = customer!(ctx.tenant, "Recurring Customer")
     invoice = invoice!(ctx.tenant, "SMALL-PAGE", customer.id)
 
@@ -197,7 +197,7 @@ defmodule BackfillWeb.ListPageStateTest do
     refute query =~ "metadata"
     refute has_element?(view, "#filter-customer-select-dropdown [phx-value-id='#{customer.id}']")
 
-    render_hook(input, "search", %{"value" => "zEBRa"})
+    render_hook(input, "search", %{"value" => "sAMpLe"})
     assert_received {:directory, 1, _}
 
     assert has_element?(
@@ -209,7 +209,7 @@ defmodule BackfillWeb.ListPageStateTest do
 
     assert has_element?(
              view,
-             "#filter-customer-select-input[data-selected-label='Zebra Trading']"
+             "#filter-customer-select-input[data-selected-label='Sample Customer']"
            )
 
     assert assigns(view).customer_filter == customer.id
@@ -219,7 +219,7 @@ defmodule BackfillWeb.ListPageStateTest do
 
     render_patch(view, "/invoices?customer_id=#{customer.id}&q=no-matches")
     refute has_element?(view, "#invoice-#{invoice.id}-customer")
-    assert has_element?(view, "#filter-customer-select-input[value='Zebra Trading']")
+    assert has_element?(view, "#filter-customer-select-input[value='Sample Customer']")
     refute_received {:directory, _, _}
   end
 
@@ -287,9 +287,14 @@ defmodule BackfillWeb.ListPageStateTest do
 
   test "invoice editor resolves deep links and only loads the chosen customer's addresses", ctx do
     seed_directory(ctx.tenant)
-    customer = customer!(ctx.tenant, "Zebra Editor")
+    customer = customer!(ctx.tenant, "Sample Editor Customer")
     {:ok, view, _} = live(ctx.conn, "/invoices/new?customer_id=#{customer.id}")
-    assert has_element?(view, "#customer-select-input[data-selected-label='Zebra Editor']")
+
+    assert has_element?(
+             view,
+             "#customer-select-input[data-selected-label='Sample Editor Customer']"
+           )
+
     assert assigns(view).selected_customer.id == customer.id
     assert is_list(assigns(view).selected_customer.addresses)
     refute Map.has_key?(assigns(view), :customers)

@@ -77,7 +77,7 @@ defmodule BackfillWeb.Components.SearchableSelectPartyTest do
 
     for reference <- [id, ctx.second.source_id] do
       Ledger.create_canonical_vendor!(
-        %{tenant_id: tenant_id, name: "Other vendor", source_system: "qbo", source_id: reference},
+        %{tenant_id: tenant_id, name: "Other vendor", source_system: "api", source_id: reference},
         tenant: tenant_id,
         actor: ctx.actor
       )

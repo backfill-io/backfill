@@ -16,7 +16,7 @@ defmodule BackfillWeb.Helpers.ActivityHelpersTest do
   end
 
   test "the activity tab loads all version summaries with the current actor", %{tenant: tenant} do
-    invoice = %{id: Ecto.UUID.generate(), document_date: Date.utc_today()}
+    invoice = %{id: Ecto.UUID.generate(), document_date: ~D[2025-03-04]}
 
     [first, second] =
       for amount <- ["10.00", "15.00"] do

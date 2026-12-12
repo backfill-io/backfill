@@ -34,6 +34,7 @@ defmodule Backfill.Ledger.ExplorerAuthorizationTest do
     for actor <- actors,
         read <- [
           fn -> Explorer.entries(tenant_id, actor, %{}, 25) end,
+          fn -> Explorer.with_entry_stream(tenant_id, actor, %{}, &Enum.to_list/1) end,
           fn -> Explorer.entry(tenant_id, actor, account_id, [:lines]) end,
           fn -> Explorer.trial_balance(tenant_id, actor, date, []) end,
           fn -> Explorer.transactions(tenant_id, actor, account_id, date, date, []) end,

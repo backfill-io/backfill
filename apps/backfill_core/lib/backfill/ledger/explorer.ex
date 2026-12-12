@@ -4,6 +4,7 @@ defmodule Backfill.Ledger.Explorer do
   @moduledoc "Tenant-authorized reads for journal exploration, account registers and the trial balance."
   import Ecto.Query
 
+  alias Backfill.Csv.ExportFile
   alias Backfill.Domains.Ledger
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.TrialBalance
@@ -15,24 +16,49 @@ defmodule Backfill.Ledger.Explorer do
     Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
 
     Repo.with_tenant(tenant_id, fn ->
-      base =
-        JournalEntry
-        |> where([e], e.tenant_id == ^tenant_id)
-        |> apply_filters(filters)
-
-      sort_order = filters.sort_order
-      sort_by = filters.sort_by
+      base = entry_query(tenant_id, filters)
 
       entries =
         base
-        |> order_by([e], [{^sort_order, ^sort_by}, {^sort_order, :inserted_at}])
         |> limit(^page_size)
         |> offset(^((filters.page - 1) * page_size))
         |> Repo.all()
-        |> Ash.load!(:lines, tenant: tenant_id, actor: actor)
+        |> load_lines(tenant_id, actor)
 
       {entries, Repo.aggregate(base, :count)}
     end)
+  end
+
+  @doc "Consume all matching entries and their lines in bounded batches in one tenant snapshot."
+  def with_entry_stream(tenant_id, actor, filters, fun) do
+    Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
+
+    ExportFile.snapshot(tenant_id, fn ->
+      size = ExportFile.batch_size()
+
+      entries =
+        tenant_id
+        |> entry_query(filters)
+        |> Repo.stream(max_rows: size)
+        |> Stream.chunk_every(size)
+        |> Stream.flat_map(&load_lines(&1, tenant_id, actor))
+
+      {:ok, fun.(entries)}
+    end)
+  end
+
+  defp entry_query(tenant_id, filters) do
+    order = Enum.map([filters.sort_by, :inserted_at, :id], &{filters.sort_order, &1})
+
+    JournalEntry
+    |> where([e], e.tenant_id == ^tenant_id)
+    |> apply_filters(filters)
+    |> order_by(^order)
+  end
+
+  defp load_lines(entries, tenant_id, actor) do
+    lines = Ash.Query.sort(JournalEntryLine, line_number: :asc, id: :asc)
+    Ash.load!(entries, [lines: lines], tenant: tenant_id, actor: actor)
   end
 
   def entry(tenant_id, actor, id, load) do

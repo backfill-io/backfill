@@ -27,6 +27,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   alias Backfill.Resources.Tenant
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
   alias BackfillWeb.LedgerExplorerLive.SourceDocuments
+  alias BackfillWeb.Live.UserAuthHooks
 
   @per_page 25
 
@@ -220,18 +221,38 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   end
 
   def handle_export_csv(_, socket) do
-    {export_id, _file_path, count} =
-      Exports.export_journal_entries!(
-        socket.assigns.tenant,
-        socket.assigns.entries
-      )
+    UserAuthHooks.with_fresh_actor(socket, &export_entries/1)
+  end
 
-    download_url = ExportDownloads.download_url(socket.assigns.tenant.id, export_id)
+  defp export_entries(socket) do
+    %{tenant: tenant, actor: actor} = socket.assigns
 
+    result =
+      Explorer.with_entry_stream(tenant.id, actor, entry_filters(socket), fn entries ->
+        Exports.export_journal_entries!(tenant, entries, include_empty_entries?: true)
+      end)
+
+    case result do
+      {:ok, {export_id, _path, count}} ->
+        download_url = ExportDownloads.download_url(tenant.id, export_id)
+
+        {:noreply,
+         socket
+         |> assign(:last_csv_export, %{export_id: export_id, download_url: download_url})
+         |> put_flash(:success, "Exported #{count} entries")}
+
+      {:error, _reason} ->
+        export_failed(socket)
+    end
+  rescue
+    _ -> export_failed(socket)
+  end
+
+  defp export_failed(socket) do
     {:noreply,
      socket
-     |> assign(:last_csv_export, %{export_id: export_id, download_url: download_url})
-     |> put_flash(:success, "Exported #{count} entries")}
+     |> assign(:last_csv_export, nil)
+     |> put_flash(:error, "Could not export journal entries")}
   end
 
   defp actor_provenance(action, target_id, command_key \\ nil) do
@@ -277,17 +298,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   def load_entries(socket) do
     tenant_id = socket.assigns.tenant.id
 
-    filters =
-      Map.take(socket.assigns, [
-        :sort_by,
-        :sort_order,
-        :date_from,
-        :date_to,
-        :account_filter,
-        :status_filter,
-        :import_job_id,
-        :page
-      ])
+    filters = Map.put(entry_filters(socket), :page, socket.assigns.page)
 
     {entries, total_count} =
       Explorer.entries(tenant_id, socket.assigns[:actor], filters, @per_page)
@@ -296,6 +307,18 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     |> assign(:entries, entries)
     |> assign(:total_count, total_count)
     |> assign(:total_pages, ceil(total_count / @per_page))
+  end
+
+  defp entry_filters(socket) do
+    Map.take(socket.assigns, [
+      :sort_by,
+      :sort_order,
+      :date_from,
+      :date_to,
+      :account_filter,
+      :status_filter,
+      :import_job_id
+    ])
   end
 
   def load_accounts(socket) do

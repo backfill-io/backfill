@@ -80,6 +80,11 @@ defmodule Backfill.Ledger.Explorer do
     AccountBalance.transactions_by_id(tenant_id, account_id, start_date, end_date, opts)
   end
 
+  def with_transaction_stream(tenant_id, actor, account_id, start_date, end_date, opts, fun) do
+    Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
+    AccountBalance.with_transaction_stream(tenant_id, account_id, start_date, end_date, opts, fun)
+  end
+
   def balance(tenant_id, actor, account_id, date, opts \\ []) do
     Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
     AccountBalance.balance_as_of_by_id(tenant_id, account_id, date, opts)

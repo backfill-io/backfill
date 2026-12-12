@@ -110,13 +110,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   defp load_eligible_ids(%{assigns: %{reconciliation: nil}} = socket, _transactions), do: socket
 
   defp load_eligible_ids(socket, transactions) do
-    ids = Enum.map(transactions, & &1.entry_id)
-
-    case Reconciliation.eligible_ids_on_page(
-           socket.assigns.reconciliation,
-           ids,
-           socket.assigns.actor
-         ) do
+    case eligible_ids(socket.assigns, transactions) do
       {:ok, eligible_ids} ->
         assign(socket, :eligible_ids, eligible_ids)
 
@@ -125,6 +119,11 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         |> assign(:eligible_ids, MapSet.new())
         |> put_flash(:error, "Could not load eligible statement entries")
     end
+  end
+
+  defp eligible_ids(assigns, transactions) do
+    ids = Enum.map(transactions, & &1.entry_id)
+    Reconciliation.eligible_ids_on_page(assigns.reconciliation, ids, assigns.actor)
   end
 
   defp load_previously_reconciled_ids(socket) do
@@ -551,26 +550,82 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     end)
   end
 
+  def handle_export_csv(%{assigns: %{account: nil}} = socket),
+    do: {:noreply, put_flash(socket, :info, "No transactions to export")}
+
   def handle_export_csv(socket) do
-    visible_transactions = visible_transactions_from_groups(socket.assigns.grouped_transactions)
+    assigns = socket.assigns
 
-    if visible_transactions != [] do
-      {export_id, file_path, count} =
-        Exports.export_account_register!(
-          socket.assigns.tenant,
-          visible_transactions
-        )
+    opts = [
+      sort_order: assigns.sort_order,
+      status_filter: assigns.status_filter,
+      group_reversals: is_nil(assigns.reconciliation)
+    ]
 
-      file_name = Path.basename(file_path)
-      download_url = ExportDownloads.download_url(socket.assigns.tenant.id, export_id, file_name)
+    result =
+      Explorer.with_transaction_stream(
+        assigns.tenant.id,
+        assigns.actor,
+        assigns.account.id,
+        assigns.start_date,
+        assigns.end_date,
+        opts,
+        fn transactions ->
+          Exports.export_account_register!(
+            assigns.tenant,
+            reconciliation_order(socket, transactions)
+          )
+        end
+      )
 
-      {:noreply,
-       socket
-       |> assign(:last_csv_export, %{export_id: export_id, download_url: download_url})
-       |> put_flash(:success, "Exported #{count} transactions")}
-    else
-      {:noreply, put_flash(socket, :info, "No transactions to export")}
+    case result do
+      {:ok, {_id, path, 0}} ->
+        File.rm(path)
+
+        {:noreply,
+         socket |> assign(:last_csv_export, nil) |> put_flash(:info, "No transactions to export")}
+
+      {:ok, {export_id, path, count}} ->
+        download_url =
+          ExportDownloads.download_url(assigns.tenant.id, export_id, Path.basename(path))
+
+        {:noreply,
+         socket
+         |> assign(:last_csv_export, %{export_id: export_id, download_url: download_url})
+         |> put_flash(:success, "Exported #{count} transactions")}
+
+      {:error, _reason} ->
+        export_failed(socket)
     end
+  rescue
+    _ -> export_failed(socket)
+  end
+
+  defp export_failed(socket) do
+    {:noreply,
+     socket
+     |> assign(:last_csv_export, nil)
+     |> put_flash(:error, "Could not export transactions")}
+  end
+
+  defp reconciliation_order(%{assigns: %{reconciliation: nil}}, transactions), do: transactions
+
+  # During reconciliation, selectable entries stay separate. Resolve eligibility
+  # for each register page instead of applying the open page's IDs to every row.
+  defp reconciliation_order(%{assigns: assigns}, transactions) do
+    transactions
+    |> Stream.chunk_every(assigns.page_size)
+    |> Stream.flat_map(fn page ->
+      case eligible_ids(assigns, page) do
+        {:ok, eligible} ->
+          page
+          |> group_reversed_transactions(MapSet.union(eligible, assigns.cleared_ids))
+          |> visible_transactions_from_groups()
+
+        {:error, reason} ->
+          raise Ash.Error.to_error_class(reason)
+      end
+    end)
   end
 
   def handle_toggle_cleared(_params, %{assigns: %{reconciliation: nil}} = socket),

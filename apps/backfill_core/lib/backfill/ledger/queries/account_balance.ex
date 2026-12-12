@@ -14,6 +14,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   alias Backfill.Csv.ExportFile
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.Reports.DimensionFilter
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
@@ -332,7 +333,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
           }
         )
 
-      case Repo.one(query) do
+      case Repo.one(DimensionFilter.apply_dimension_filter(query, opts[:dimensions])) do
         nil ->
           account = get_account_info_by_id(tenant_id, account_id)
 
@@ -576,6 +577,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       where: e.status in ^display_statuses,
       where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
     )
+    |> DimensionFilter.apply_dimension_filter(opts[:dimensions])
   end
 
   defp register_line_count(period_lines, status_filter) do

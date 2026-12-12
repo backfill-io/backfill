@@ -9,7 +9,6 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
   """
   import Phoenix.LiveView, only: [push_patch: 2]
   import Phoenix.Component, only: [assign: 3]
-  import Backfill.MapUtils, only: [maybe_put: 3]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -27,37 +26,26 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
   # ============================================================================
 
   def handle_trial_balance_change(%{"as_of" => as_of}, socket) do
-    params =
-      %{view: "trial_balance"}
-      |> maybe_put(:as_of, as_of)
-
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{params}"
-     )}
+    patch_report(socket, %{"as_of" => as_of})
   end
 
   def handle_trial_balance_select_account(%{"account_id" => account_id}, socket) do
-    params =
-      %{view: "trial_balance"}
-      |> maybe_put(:as_of, Date.to_iso8601(socket.assigns.trial_balance_as_of))
-      |> maybe_put(:account_id, account_id)
-
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{params}"
-     )}
+    patch_report(socket, %{"account_id" => account_id})
   end
 
   def handle_trial_balance_clear_account(_params, socket) do
-    params =
-      %{view: "trial_balance"}
-      |> maybe_put(:as_of, Date.to_iso8601(socket.assigns.trial_balance_as_of))
+    patch_report(socket, %{})
+  end
 
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{params}"
-     )}
+  def filters(assigns) do
+    assigns.trial_balance_dimensions
+    |> Map.new(fn {key, value} -> {"dimension_#{key}", value} end)
+    |> Map.put("as_of", Date.to_iso8601(assigns.trial_balance_as_of))
+  end
+
+  defp patch_report(socket, changes) do
+    params = socket.assigns |> filters() |> Map.put("view", "trial_balance") |> Map.merge(changes)
+    {:noreply, push_patch(socket, to: ~p"/ledger?#{params}")}
   end
 
   def handle_account_detail_prev_page(_params, socket) do
@@ -197,6 +185,7 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
         account_id,
         start_date,
         as_of_date,
+        dimensions: socket.assigns.trial_balance_dimensions,
         page: page,
         page_size: @account_detail_page_size
       )

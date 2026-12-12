@@ -173,11 +173,11 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     cash = accounts["1000"]
     revenue = accounts["4000"]
     job = Ecto.UUID.generate()
-    entry(tenant, "Included", cash, revenue, ~D[2026-04-01], job)
+    entry(tenant, "Included", cash, revenue, ~D[2026-04-01], job: job)
     entry(tenant, "Other job", cash, revenue, ~D[2026-04-01])
-    entry(tenant, "Other account", accounts["1010"], revenue, ~D[2026-04-01], job)
-    entry(tenant, "Before", cash, revenue, ~D[2026-03-31], job)
-    entry(tenant, "After", cash, revenue, ~D[2026-04-02], job)
+    entry(tenant, "Other account", accounts["1010"], revenue, ~D[2026-04-01], job: job)
+    entry(tenant, "Before", cash, revenue, ~D[2026-03-31], job: job)
+    entry(tenant, "After", cash, revenue, ~D[2026-04-02], job: job)
 
     params = %{
       "account" => cash,
@@ -202,10 +202,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
 
     render_change(reloaded, "filter_change", %{"status" => "posted"})
 
-    updated =
-      reloaded |> assert_patch() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
-
-    assert updated == Map.put(params, "status", "posted")
+    assert patch_params(reloaded) == Map.put(params, "status", "posted")
   end
 
   test "trial balance views round trip the as-of date and still accept as_of_date", %{
@@ -250,6 +247,60 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     end
   end
 
+  test "trial balance dimensions survive saving, export, date changes and account activity", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    Backfill.TenantsFixtures.create_default_chart(tenant.id)
+    accounts = Ledger.list_canonical_accounts!(tenant: tenant.id) |> Map.new(&{&1.code, &1.id})
+    cash = accounts["1000"]
+    revenue = accounts["4000"]
+
+    # Classifying only the debit is valid and produces a one-sided report.
+    entry(tenant, "Included", cash, revenue, ~D[2026-04-01],
+      dimensions: %{"class" => "retail", "location" => "north"}
+    )
+
+    entry(tenant, "Other location", cash, revenue, ~D[2026-04-01],
+      dimensions: %{"class" => "retail", "location" => "south"}
+    )
+
+    entry(tenant, "Other class", cash, revenue, ~D[2026-04-01],
+      dimensions: %{"class" => "service", "location" => "north"}
+    )
+
+    filters = %{
+      "as_of" => "2026-04-30",
+      "dimension_class" => "retail",
+      "dimension_location" => "north"
+    }
+
+    params = Map.put(filters, "view", "trial_balance")
+    {:ok, view, _} = live(conn, ~p"/ledger?#{params}")
+    saved = save_view(view, :ledger_trial_balance, conn.assigns.actor)
+    assert saved.filters == filters
+
+    assert {:ok, %{rows: [row], balanced: false}} = DatasetExecutor.execute(saved, tenant.id)
+    assert row.account_code == "1000"
+    assert Decimal.eq?(row.debit_balance, "25")
+    assert [line] = export_rows(saved, conn.assigns.actor)
+    assert line =~ "1000"
+
+    {:ok, reloaded, _} = live(conn, ~p"/ledger?view=trial_balance")
+    load_view(reloaded, saved, params)
+    reloaded |> element("tr[phx-value-account_id='#{cash}']") |> render_click()
+    assert has_element?(reloaded, "#trial-balance-activity", "Included")
+    refute has_element?(reloaded, "#trial-balance-activity", "Other location")
+    refute has_element?(reloaded, "#trial-balance-activity", "Other class")
+    assert has_element?(reloaded, "#trial-balance-activity", "25.00")
+    refute has_element?(reloaded, "#trial-balance-activity", "75.00")
+    assert patch_params(reloaded) == Map.put(params, "account_id", cash)
+    reloaded |> element("button[phx-click=trial_balance_clear_account]") |> render_click()
+    assert patch_params(reloaded) == params
+    render_change(reloaded, "trial_balance_change", %{"as_of" => "2026-05-01"})
+    assert patch_params(reloaded) == Map.put(params, "as_of", "2026-05-01")
+  end
+
   defp save_view(view, scope, actor) do
     view |> element("button[phx-click=open_save_view_modal]") |> render_click()
 
@@ -274,10 +325,13 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     |> element("button[phx-click=load_saved_view][phx-value-id='#{saved.id}']")
     |> render_click()
 
-    assert view |> assert_patch() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() ==
-             params
+    assert patch_params(view) == params
 
     render(view)
+  end
+
+  defp patch_params(view) do
+    view |> assert_patch() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
   end
 
   defp export_rows(saved, actor) do
@@ -337,12 +391,12 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     )
   end
 
-  defp entry(tenant, memo, debit, credit, date, job \\ nil) do
+  defp entry(tenant, memo, debit, credit, date, opts \\ []) do
     Ledger.create_journal_entry!(
       %{
         tenant_id: tenant.id,
         entry_date: date,
-        metadata: %{"import_job_id" => job},
+        metadata: %{"import_job_id" => opts[:job]},
         memo: memo,
         status: :posted,
         currency: "USD",
@@ -351,6 +405,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
             tenant_id: tenant.id,
             line_number: 1,
             account_id: debit,
+            dimensions: Keyword.get(opts, :dimensions, %{}),
             debit_amount: Decimal.new(25)
           },
           %{

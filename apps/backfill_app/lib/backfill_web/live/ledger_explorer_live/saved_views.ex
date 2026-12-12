@@ -16,6 +16,7 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
     router: BackfillWeb.Router
 
   alias Backfill.Domains.Platform
+  alias BackfillWeb.LedgerExplorerLive.TrialBalance
   alias BackfillWeb.LedgerExplorerLive.Views
 
   # ============================================================================
@@ -161,9 +162,7 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
           }
 
         :trial_balance ->
-          %{
-            "as_of" => Date.to_iso8601(assigns.trial_balance_as_of)
-          }
+          TrialBalance.filters(assigns)
 
         _ ->
           %{}

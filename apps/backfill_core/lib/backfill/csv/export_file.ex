@@ -43,7 +43,8 @@ defmodule Backfill.Csv.ExportFile do
     end
   end
 
-  defp snapshot(tenant_id, fun) do
+  @doc "Run a streaming export inside a tenant-scoped read snapshot."
+  def snapshot(tenant_id, fun) do
     # An outer transaction (including a sandbox savepoint) owns its isolation level.
     standalone? =
       not Repo.in_transaction?() and
@@ -65,6 +66,33 @@ defmodule Backfill.Csv.ExportFile do
   defp publish(table, tenant_id, opts, write) do
     id = Keyword.get_lazy(opts, :export_id, &Ecto.UUID.generate/0)
     name = "#{table}_#{id}.csv"
+
+    with {:ok, _path, count} <- stage(tenant_id, name, opts, write) do
+      {:ok, id, name, count}
+    end
+  end
+
+  @doc "Write groups of CSV rows, counting each source record once even if it has many lines."
+  def write_groups!(tenant_id, name, headers, groups, opts) do
+    {:ok, path, count} =
+      stage(tenant_id, name, opts, fn file ->
+        write_line(file, headers)
+
+        count =
+          Enum.reduce(groups, 0, fn group, count ->
+            Enum.each(group, &write_line(file, &1))
+            count + 1
+          end)
+
+        {:ok, count}
+      end)
+
+    {path, count}
+  end
+
+  defp write_line(file, values), do: :ok = IO.binwrite(file, [Csv.encode_row(values), "\n"])
+
+  defp stage(tenant_id, name, opts, write) do
     root = hd(base_dirs(opts))
     path = safe_path!(root, tenant_id, name)
     File.mkdir_p!(Path.dirname(path))
@@ -74,7 +102,7 @@ defmodule Backfill.Csv.ExportFile do
     try do
       with {:ok, count} <- write_and_close(file, write) do
         File.rename!(temp, path)
-        {:ok, id, name, count}
+        {:ok, path, count}
       end
     after
       File.rm(temp)

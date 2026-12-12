@@ -144,6 +144,21 @@ defmodule Backfill.Connectors.Csv.ExportsTest do
       assert length(lines) == 1
     end
 
+    test "can retain entries without lines while leaving all line fields blank", %{base_dir: dir} do
+      entry = make_entry(%{lines: []})
+
+      {_, path, 1} =
+        Exports.export_journal_entries!(@tenant_id, [entry],
+          base_dir: dir,
+          include_empty_entries?: true
+        )
+
+      [header, row] = path |> File.read!() |> String.split("\n", trim: true)
+      assert ["2025-06-15", "Test entry" | blanks] = String.split(row, ",")
+      assert Enum.all?(blanks, &(&1 == ""))
+      assert length(blanks) + 2 == length(String.split(header, ","))
+    end
+
     test "accepts tenant as struct with :id", %{base_dir: base_dir} do
       tenant = %{id: @tenant_id, name: "Test Co"}
 
@@ -257,6 +272,63 @@ defmodule Backfill.Connectors.Csv.ExportsTest do
       content = File.read!(file_path)
       assert content =~ ~s("Line1\nLine2")
     end
+  end
+
+  test "streams signed numbers without weakening formula protection for text", %{
+    base_dir: base_dir
+  } do
+    entry =
+      make_entry(%{
+        memo: "=1+1",
+        lines: [
+          %{
+            account_code: "-1000",
+            debit_amount: Decimal.new("-20.50"),
+            credit_amount: -2,
+            exchange_rate: "-1+2",
+            dimensions: %{"class" => "@note"}
+          }
+        ]
+      })
+
+    entries = Stream.map([entry, entry], & &1)
+    {_, path, 2} = Exports.export_journal_entries!(@tenant_id, entries, base_dir: base_dir)
+    [_header, first, second] = path |> File.read!() |> String.split("\n", trim: true)
+    assert first == second
+    assert first =~ "2025-06-15,'=1+1,'-1000,-20.50,-2,"
+    assert first =~ ",'-1+2,"
+    assert first =~ ",'@note,"
+
+    txn = %{
+      entry_date: ~D[2025-06-15],
+      entry_number: "+123",
+      entry_status: :posted,
+      line_memo: "-note",
+      credit_amount: Decimal.new("20"),
+      transaction_currency: "USD",
+      running_balance: Decimal.new("-20")
+    }
+
+    {_, path, 1} =
+      Exports.export_account_register!(%{id: @tenant_id, functional_currency: "USD"}, [txn],
+        base_dir: base_dir
+      )
+
+    assert File.read!(path) =~ "2025-06-15,'+123,'-note,posted,,20,-20,USD,USD,,20,-20\n"
+  end
+
+  test "a failed stream publishes no partial file", %{base_dir: base_dir} do
+    entries =
+      Stream.map([make_entry(), :fail], fn
+        :fail -> raise "stream interrupted"
+        entry -> entry
+      end)
+
+    assert_raise RuntimeError, "stream interrupted", fn ->
+      Exports.export_journal_entries!(@tenant_id, entries, base_dir: base_dir)
+    end
+
+    assert File.ls!(Path.join(base_dir, @tenant_id)) == []
   end
 
   describe "export_journal_entries!/3 nil handling" do

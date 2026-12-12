@@ -8,6 +8,7 @@ defmodule Backfill.Ledger.Reports.Export do
   Files are written synchronously and a signed download URL is returned.
   """
 
+  alias Backfill.Ledger.Reports.BalanceSheet
   alias Backfill.PDF.BalanceSheetPDF
   alias Backfill.PDF.CashFlowStatementPDF
   alias Backfill.PDF.Filename
@@ -603,7 +604,7 @@ defmodule Backfill.Ledger.Reports.Export do
     liability_total = [["Total Liabilities", "", "", decimal_to_string(report.total_liabilities)]]
 
     equity_rows =
-      Enum.map(report.equity, fn row ->
+      Enum.map(report.equity ++ BalanceSheet.earnings_rows(report), fn row ->
         ["Equity", row.account_code, row.account_name || "", decimal_to_string(row.balance)]
       end)
 

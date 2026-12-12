@@ -84,6 +84,23 @@ defmodule Backfill.Ledger.Reports.BalanceSheet do
     end)
   end
 
+  @doc """
+  Nonzero earnings to display alongside posted equity accounts.
+
+  Prior earnings are already in the retained earnings subtotal. Only these
+  individual amounts belong in the detail alongside the posted balances.
+  """
+  def earnings_rows(report) do
+    for {section, name, amount} <- [
+          {:retained_earnings, "Prior Period Earnings", Map.get(report, :prior_earnings)},
+          {:net_income, "Net Income", Map.get(report, :net_income)}
+        ],
+        amount != nil,
+        not Decimal.eq?(amount, 0) do
+      %{section: section, account_code: "", account_name: name, balance: amount}
+    end
+  end
+
   defp build_period_data(tenant_id, as_of_date, dimensions) do
     # Asset/liability/equity rows always use accrual basis so A = L + E holds.
     asset_rows = fetch_rows(tenant_id, as_of_date, "asset", dimensions)

@@ -5,6 +5,7 @@ defmodule Backfill.PDF.BalanceSheetPDF do
   Generates PDF documents for Balance Sheet reports using Typst.
   """
 
+  alias Backfill.Ledger.Reports.BalanceSheet
   alias Backfill.PDF.Helpers
 
   @section_labels %{
@@ -83,22 +84,20 @@ defmodule Backfill.PDF.BalanceSheetPDF do
   end
 
   defp render_equity_section(report, currency) do
-    net_income = Map.get(report, :net_income, Decimal.new(0))
+    earnings = Enum.group_by(BalanceSheet.earnings_rows(report), & &1.section)
     sections = Map.delete(report.equity_sections, :net_income)
 
     net_income_row =
-      if not Decimal.eq?(net_income, Decimal.new(0)) do
+      Enum.map_join(Map.get(earnings, :net_income, []), "", fn row ->
         """
         #grid(
           columns: (1fr, 120pt),
           inset: (x: 5pt, y: 6pt),
-          [#text(weight: "bold")[Net Income]],
-          [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(net_income, currency)}]]],
+          [#text(weight: "bold")[#{escape(row.account_name)}]],
+          [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(row.balance, currency)}]]],
         )
         """
-      else
-        ""
-      end
+      end)
 
     sub_sections =
       sections
@@ -109,7 +108,8 @@ defmodule Backfill.PDF.BalanceSheetPDF do
       |> Enum.sort_by(fn {key, _} -> key end)
       |> Enum.map_join("", fn {key, section} ->
         label = Map.get(@section_labels, key, Atom.to_string(key))
-        render_sub_section(label, section.rows, section.total, currency)
+        rows = section.rows ++ Map.get(earnings, key, [])
+        render_sub_section(label, rows, section.total, currency)
       end)
 
     """

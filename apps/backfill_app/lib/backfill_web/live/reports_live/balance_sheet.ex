@@ -571,11 +571,11 @@ defmodule BackfillWeb.ReportsLive.BalanceSheet do
               <%= for node <- @equity_rows do %>
                 <.account_tree_row node={node} depth={1} collapsed_accounts={@collapsed_accounts} />
               <% end %>
-              <%= if @report.net_income && not Decimal.eq?(@report.net_income, Decimal.new(0)) do %>
+              <%= for row <- BalanceSheetReport.earnings_rows(@report) do %>
                 <tr class="border-b border-neutral/20">
-                  <td class="px-6 py-1.5 pl-10 text-base-content">Net Income</td>
+                  <td class="px-6 py-1.5 pl-10 text-base-content">{row.account_name}</td>
                   <td class="px-6 py-1.5 text-right font-mono text-base-content">
-                    {format_amount(@report.net_income)}
+                    {format_amount(row.balance)}
                   </td>
                 </tr>
               <% end %>

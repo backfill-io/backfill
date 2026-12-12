@@ -3,6 +3,7 @@
 defmodule BackfillWeb.ReportsLive.BalanceSheetTest do
   use BackfillWeb.ConnCase
 
+  import BackfillWeb.ReconciliationFixtures, only: [gl_account!: 2]
   import Phoenix.LiveViewTest
 
   alias Backfill.Domains.Ledger
@@ -67,6 +68,47 @@ defmodule BackfillWeb.ReportsLive.BalanceSheetTest do
       assert has_element?(view, "#balance-sheet-export-pdf", "Export PDF")
       assert html =~ "lg:absolute lg:right-6 lg:top-4"
       assert html =~ "whitespace-nowrap"
+    end
+
+    test "equity details reconcile posted balances and both years of earnings", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      gl_account!(tenant, %{code: "4000", name: "Sales", type: "revenue", sub_type: "income"})
+
+      for {date, code, amount} <- [
+            {~D[2025-01-01], "3000", 10},
+            {~D[2025-12-01], "4000", 20},
+            {~D[2026-02-01], "4000", 30}
+          ] do
+        create_posted_entry(tenant, date, [
+          %{account_code: "1000", debit_amount: Decimal.new(amount)},
+          %{account_code: code, credit_amount: Decimal.new(amount)}
+        ])
+      end
+
+      {:ok, view, html} = live(conn, ~p"/reports/balance-sheet?preset=custom&as_of=2026-02-28")
+
+      rows =
+        html
+        |> LazyHTML.from_document()
+        |> LazyHTML.query("tbody tr")
+        |> Enum.map(fn row ->
+          row |> LazyHTML.query("td") |> Enum.map(&String.trim(LazyHTML.text(&1)))
+        end)
+
+      assert Enum.filter(rows, fn [label | _] ->
+               label in ["Owner Equity", "Prior Period Earnings", "Net Income", "Total Equity"]
+             end) == [
+               ["Owner Equity", "10.00"],
+               ["Prior Period Earnings", "20.00"],
+               ["Net Income", "30.00"],
+               ["Total Equity", "60.00"]
+             ]
+
+      render_click(view, "toggle_section", %{"section" => "equity"})
+      refute has_element?(view, "td", "Prior Period Earnings")
+      refute has_element?(view, "td", "Net Income")
     end
 
     test "renders with empty ledger", %{conn: conn} do

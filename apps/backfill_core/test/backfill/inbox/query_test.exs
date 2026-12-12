@@ -18,7 +18,7 @@ defmodule Backfill.Inbox.QueryTest do
           source_system: "test",
           source_id: Ecto.UUID.generate(),
           name: "Checking",
-          institution_name: "Test bank",
+          institution_name: "Example Bank",
           account_type: "checking",
           currency: "USD"
         },
@@ -93,7 +93,7 @@ defmodule Backfill.Inbox.QueryTest do
 
   test "bank filters use the displayed title, transaction type and formatted USD amount", ctx do
     transaction!(ctx, %{
-      merchant_name: "Grocer",
+      merchant_name: "Example Grocer",
       description: "hidden",
       transaction_type: "credit_card_payment"
     })
@@ -101,7 +101,7 @@ defmodule Backfill.Inbox.QueryTest do
     transaction!(ctx, %{amount: Decimal.new("0.005"), description: nil})
 
     assert %{items: [item]} = page!(ctx, category: "transactions", search: "cc payment")
-    assert item.title == "Grocer"
+    assert item.title == "Example Grocer"
     assert item.description == "-$1,234.56 · CC Payment · Needs categorization"
     assert item.priority == :normal
     assert %{items: [^item]} = page!(ctx, search: "-$1,234.56")
@@ -213,7 +213,7 @@ defmodule Backfill.Inbox.QueryTest do
       source_id: Ecto.UUID.generate(),
       amount: Decimal.new("-1234.56"),
       currency: "USD",
-      posted_at: DateTime.utc_now(),
+      posted_at: ~U[2025-04-15 00:00:00Z],
       description: "Deposit",
       transaction_type: "other"
     }

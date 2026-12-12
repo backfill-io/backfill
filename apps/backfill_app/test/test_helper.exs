@@ -7,6 +7,7 @@ ex_unit_options =
     max_cases -> [max_cases: String.to_integer(max_cases)]
   end
 
+Application.put_env(:ex_json_schema, :decode_json, &Jason.decode/1)
 ExUnit.start(ex_unit_options)
 Ecto.Adapters.SQL.Sandbox.mode(Backfill.Repo, :manual)
 

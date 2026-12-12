@@ -5,6 +5,7 @@ defmodule Backfill.OpenAPI.Builder do
   # Builds the OpenAPI 3.1 spec map from the route registry and data contracts.
   # Called at compile time by `Backfill.OpenAPI`.
 
+  alias Backfill.OpenAPI.JournalEntry
   alias Backfill.OpenAPI.RouteRegistry
 
   @generated_input_fields MapSet.new(~w(
@@ -65,7 +66,14 @@ defmodule Backfill.OpenAPI.Builder do
         Map.update(acc, path, ops, &Map.merge(&1, ops))
       end)
 
-    Map.merge(contract_paths, RouteRegistry.manual_paths())
+    contract_paths
+    |> Map.merge(RouteRegistry.manual_paths())
+    |> Map.new(fn {path, operations} ->
+      {path,
+       Map.new(operations, fn {method, operation} ->
+         {method, common_contract(operation, method)}
+       end)}
+    end)
   end
 
   defp paths_for_entry(entry, component_schemas) do
@@ -91,22 +99,23 @@ defmodule Backfill.OpenAPI.Builder do
                 "operationId" => operation_id(action.action, entry),
                 "parameters" =>
                   [id_parameter(entry.id_param)] ++
-                    lifecycle_command_idempotency_parameters(entry),
-                "responses" =>
-                  %{
-                    "200" => record_response(entry, "Success", component_schemas),
-                    "401" => error_ref("Unauthorized"),
-                    "403" => error_ref("Forbidden"),
-                    "404" => error_ref("Not found"),
-                    "409" => error_ref("Conflict")
-                  }
-                  |> maybe_put_lifecycle_errors(entry),
+                    command_idempotency_parameters(entry),
+                "responses" => %{
+                  "200" => action_response(action, entry, component_schemas),
+                  "401" => error_ref("Unauthorized"),
+                  "403" => error_ref("Forbidden"),
+                  "404" => error_ref("Not found"),
+                  "409" => error_ref("Conflict"),
+                  "422" => error_ref("Validation error"),
+                  "500" => error_ref("Failed to fetch record or perform action")
+                },
                 "security" => [%{"BearerAuth" => []}]
               }
+              |> maybe_put("requestBody", action.request_body)
               |> maybe_put("deprecated", action.deprecated)
               |> put_scope_metadata(
                 action.required_scopes || entry.write_scopes,
-                action.scope_mode
+                action.scope_mode || entry.write_scope_mode
               )
           }
         }
@@ -129,12 +138,12 @@ defmodule Backfill.OpenAPI.Builder do
 
   defp operation_for(:index, entry, component_schemas) do
     params =
-      RouteRegistry.pagination_parameters() ++
+      RouteRegistry.pagination_parameters(entry.page_size_limit) ++
         Enum.map(entry.query_params, fn qp ->
           %{
             "name" => qp.name,
             "in" => "query",
-            "schema" => %{"type" => qp.type},
+            "schema" => qp.schema,
             "description" => qp.description
           }
         end)
@@ -148,7 +157,8 @@ defmodule Backfill.OpenAPI.Builder do
        "responses" => %{
          "200" => list_response(entry, component_schemas),
          "401" => error_ref("Unauthorized"),
-         "403" => error_ref("Forbidden")
+         "403" => error_ref("Forbidden"),
+         "422" => error_ref("Invalid filter or pagination parameter")
        },
        "security" => [%{"BearerAuth" => []}]
      }
@@ -166,7 +176,8 @@ defmodule Backfill.OpenAPI.Builder do
          "200" => show_response(entry, component_schemas),
          "401" => error_ref("Unauthorized"),
          "403" => error_ref("Forbidden"),
-         "404" => error_ref("Not found")
+         "404" => error_ref("Not found"),
+         "500" => error_ref("Failed to fetch record")
        },
        "security" => [%{"BearerAuth" => []}]
      }
@@ -191,17 +202,15 @@ defmodule Backfill.OpenAPI.Builder do
            }
          }
        },
-       "responses" =>
-         %{
-           "201" => record_response(entry, "Created", component_schemas),
-           "401" => error_ref("Unauthorized"),
-           "403" => error_ref("Forbidden"),
-           "422" => error_ref("Validation error")
-         }
-         |> maybe_put_command_conflict(entry),
+       "responses" => %{
+         "201" => record_response(entry, "Created", component_schemas),
+         "401" => error_ref("Unauthorized"),
+         "403" => error_ref("Forbidden"),
+         "422" => error_ref("Validation error")
+       },
        "security" => [%{"BearerAuth" => []}]
      }
-     |> put_scope_metadata(entry.write_scopes)}
+     |> put_scope_metadata(entry.write_scopes, entry.write_scope_mode)}
   end
 
   defp operation_for(:update, entry, component_schemas) do
@@ -222,48 +231,54 @@ defmodule Backfill.OpenAPI.Builder do
            }
          }
        },
-       "responses" =>
-         %{
-           "200" => record_response(entry, "Success", component_schemas),
-           "401" => error_ref("Unauthorized"),
-           "403" => error_ref("Forbidden"),
-           "404" => error_ref("Not found"),
-           "422" => error_ref("Validation error")
-         }
-         |> maybe_put_command_conflict(entry),
+       "responses" => %{
+         "200" => show_response(entry, component_schemas),
+         "401" => error_ref("Unauthorized"),
+         "403" => error_ref("Forbidden"),
+         "404" => error_ref("Not found"),
+         "500" => error_ref("Failed to fetch or update record"),
+         "422" => error_ref("Validation error")
+       },
        "security" => [%{"BearerAuth" => []}]
      }
-     |> put_scope_metadata(entry.write_scopes)}
+     |> put_scope_metadata(entry.write_scopes, entry.write_scope_mode)}
   end
 
-  defp operation_for(:delete, entry, _component_schemas) do
+  defp operation_for(:delete, entry, component_schemas) do
     {"delete",
      %{
        "tags" => [entry.tag],
        "summary" => "Delete a #{singular_name(entry)}",
        "operationId" => operation_id("delete", entry),
-       "parameters" =>
-         [id_parameter(entry.id_param)] ++ lifecycle_command_idempotency_parameters(entry),
-       "responses" =>
-         %{
-           "200" => %{
-             "description" => "Deleted",
-             "content" => %{
-               "application/json" => %{
-                 "schema" => %{"$ref" => "#/components/schemas/DeletedEnvelope"}
-               }
+       "parameters" => [id_parameter(entry.id_param)] ++ command_idempotency_parameters(entry),
+       "responses" => %{
+         "200" => %{
+           "description" => "Deleted",
+           "content" => %{
+             "application/json" => %{
+               "schema" => delete_schema(entry, component_schemas)
              }
-           },
-           "401" => error_ref("Unauthorized"),
-           "403" => error_ref("Forbidden"),
-           "404" => error_ref("Not found")
-         }
-         |> maybe_put_lifecycle_errors(entry),
+           }
+         },
+         "401" => error_ref("Unauthorized"),
+         "403" => error_ref("Forbidden"),
+         "404" => error_ref("Not found"),
+         "500" => error_ref("Failed to fetch or delete record")
+       },
        "security" => [%{"BearerAuth" => []}]
      }
      |> maybe_put("description", entry.delete_description)
-     |> put_scope_metadata(entry.write_scopes)}
+     |> put_scope_metadata(entry.write_scopes, entry.write_scope_mode)}
   end
+
+  defp delete_schema(%{object_name: "invoice"}, schemas) do
+    schemas["DeletedEnvelope"]
+    |> put_in(["properties", "object"], %{"type" => "string", "enum" => ["invoice"]})
+    |> update_in(["properties"], &Map.delete(&1, "voided"))
+    |> Map.update!("required", &["tombstoned" | &1])
+  end
+
+  defp delete_schema(_entry, _schemas), do: %{"$ref" => "#/components/schemas/DeletedEnvelope"}
 
   # ── Component Schemas ─────────────────────────────────────────────
 
@@ -293,12 +308,20 @@ defmodule Backfill.OpenAPI.Builder do
     Map.new(schemas, fn {name, schema} ->
       {name, add_schema_examples(schema, nil, schemas)}
     end)
+    |> Map.put("ReportRow", RouteRegistry.report_row_schema())
   end
 
   defp entry_input_schema(entry) do
     schema = Map.get(entry, :input_schema) || entry.contract.json_schema()
 
-    prune_generated_input_fields(schema, generated_input_fields(entry))
+    generated = generated_input_fields(entry)
+    # AccountIngest accepts an optional caller-provided account_id on creation.
+    generated =
+      if entry.contract == Backfill.Contracts.Surface.Account,
+        do: MapSet.delete(generated, "account_id"),
+        else: generated
+
+    prune_generated_input_fields(schema, generated)
   end
 
   defp entry_update_input_schema(entry) do
@@ -314,18 +337,9 @@ defmodule Backfill.OpenAPI.Builder do
       Map.get(entry, :record_schema) ||
         entry.contract.json_schema()
 
-    properties =
-      schema
-      |> Map.get("properties", %{})
-      |> Map.merge(%{
-        "created_at" => %{"type" => "string", "format" => "date-time"},
-        "updated_at" => %{"type" => "string", "format" => "date-time"}
-      })
-
     schema
     |> Map.put("type", "object")
     |> Map.put("description", "A #{object_name(entry)} record as returned by the API")
-    |> Map.put("properties", properties)
   end
 
   defp shared_schemas do
@@ -378,14 +392,23 @@ defmodule Backfill.OpenAPI.Builder do
           "status" => %{"type" => "string", "enum" => ["error"]},
           "code" => %{"type" => "string"},
           "message" => %{"type" => "string"},
+          "request_id" => %{"type" => "string"},
+          "quarantine_id" => %{"type" => ["string", "null"]},
+          "details" => %{"type" => ["object", "array"]},
           "errors" => %{
             "type" => "array",
             "items" => %{
               "type" => "object",
+              "required" => ["field", "code", "message"],
               "properties" => %{
-                "field" => %{"type" => "string"},
+                "field" => %{"type" => ["string", "null"]},
                 "code" => %{"type" => "string"},
-                "message" => %{"type" => "string"}
+                "message" => %{
+                  "oneOf" => [
+                    %{"type" => "string"},
+                    %{"type" => "array", "items" => %{"type" => "string"}}
+                  ]
+                }
               }
             }
           }
@@ -486,46 +509,79 @@ defmodule Backfill.OpenAPI.Builder do
 
   # ── Helpers ───────────────────────────────────────────────────────
 
-  defp command_idempotency_parameters(%{command_idempotency?: true}),
-    do: command_idempotency_parameter()
+  # The replay plug checks all POST requests. Other writes only accept a key
+  # when the controller passes it to a command or explicitly requires it.
+  defp common_contract(operation, method) do
+    params = Map.get(operation, "parameters", [])
+    key = Enum.find(params, &(&1["name"] == "Idempotency-Key"))
+
+    operation =
+      if method == "post" and is_nil(key) do
+        Map.put(operation, "parameters", params ++ [optional_idempotency_parameter(:replay)])
+      else
+        operation
+      end
+
+    update_in(operation, ["responses"], fn responses ->
+      responses =
+        responses
+        |> Map.put("429", rate_limit_response())
+        |> Map.put_new("422", error_ref("Validation error"))
+
+      if method == "post" or key["required"] == false do
+        responses
+        |> Map.put_new("400", error_ref("Invalid request or idempotency key"))
+        |> Map.put_new("409", error_ref("Conflict"))
+      else
+        responses
+      end
+    end)
+  end
+
+  defp rate_limit_response do
+    Map.put(error_ref("Too many requests"), "headers", %{
+      "Retry-After" => %{
+        "description" => "Seconds until retry",
+        "schema" => %{"type" => "integer"}
+      }
+    })
+  end
+
+  defp command_idempotency_parameters(%{idempotency: :required}),
+    do: [JournalEntry.idempotency_parameter()]
+
+  defp command_idempotency_parameters(%{idempotency: :command}),
+    do: [optional_idempotency_parameter(:command)]
 
   defp command_idempotency_parameters(_entry), do: []
 
-  defp lifecycle_command_idempotency_parameters(%{lifecycle_command_idempotency?: true}),
-    do: command_idempotency_parameter()
+  defp optional_idempotency_parameter(mode) do
+    description =
+      if mode == :command do
+        "Stable visible-ASCII command identity. When omitted, Backfill uses the accepted request ID."
+      else
+        "Optional visible-ASCII key for replaying the same request."
+      end
 
-  defp lifecycle_command_idempotency_parameters(_entry), do: []
-
-  defp command_idempotency_parameter do
-    [
-      %{
-        "name" => "Idempotency-Key",
-        "in" => "header",
-        "required" => false,
-        "schema" => %{
-          "type" => "string",
-          "minLength" => 1,
-          "maxLength" => 255,
-          "pattern" => "^[!-~]+$"
-        },
-        "description" =>
-          "Stable visible-ASCII command identity. When omitted, Backfill uses the accepted request ID."
-      }
-    ]
+    %{
+      "name" => "Idempotency-Key",
+      "in" => "header",
+      "required" => false,
+      "schema" => %{
+        "type" => "string",
+        "minLength" => 1,
+        "maxLength" => 255,
+        "pattern" => "^[!-~]+$"
+      },
+      "description" => description
+    }
   end
 
-  defp maybe_put_command_conflict(responses, %{command_idempotency?: true}),
-    do: Map.put(responses, "409", error_ref("Conflict"))
+  defp action_response(%{response_schema: nil}, entry, component_schemas),
+    do: record_response(entry, "Success", component_schemas)
 
-  defp maybe_put_command_conflict(responses, _entry), do: responses
-
-  defp maybe_put_lifecycle_errors(responses, %{lifecycle_command_idempotency?: true}) do
-    responses
-    |> Map.put("400", error_ref("Invalid request"))
-    |> Map.put("409", error_ref("Conflict"))
-  end
-
-  defp maybe_put_lifecycle_errors(responses, _entry), do: responses
+  defp action_response(action, _entry, component_schemas),
+    do: json_success_response(action.response_schema, "Success", component_schemas)
 
   defp id_parameter(name) do
     %{
@@ -537,71 +593,36 @@ defmodule Backfill.OpenAPI.Builder do
     }
   end
 
-  defp record_response(entry, description, component_schemas) do
-    schema =
-      %{
-        "allOf" => [
-          %{"$ref" => "#/components/schemas/RecordEnvelope"},
-          %{
-            "type" => "object",
-            "properties" => %{
-              "object" => %{"type" => "string", "enum" => [object_name(entry)]},
-              "data" => %{"$ref" => "#/components/schemas/#{schema_name(entry)}Record"}
-            }
-          }
-        ]
-      }
-
-    json_success_response(schema, description, component_schemas)
+  # Specialize the shared envelopes before generating examples and types.
+  # Intersecting an unconstrained data object with the specific record in
+  # TypeScript would still let clients access arbitrary fields on the record.
+  defp record_envelope(entry, schemas) do
+    schemas["RecordEnvelope"]
+    |> put_in(["properties", "object"], %{"type" => "string", "enum" => [object_name(entry)]})
+    |> put_in(["properties", "data"], %{
+      "$ref" => "#/components/schemas/#{schema_name(entry)}Record"
+    })
   end
 
-  defp show_response(entry, component_schemas) do
-    case Map.get(entry, :show_response_schema) do
-      nil -> record_response(entry, "Success", component_schemas)
-      schema -> json_success_response(schema, "Success", component_schemas)
-    end
+  defp record_response(entry, description, schemas) do
+    json_success_response(record_envelope(entry, schemas), description, schemas)
   end
 
-  defp list_response(entry, component_schemas) do
+  defp show_response(entry, schemas) do
+    schema = entry.show_response_schema || record_envelope(entry, schemas)
+    json_success_response(schema, "Success", schemas)
+  end
+
+  defp list_response(entry, schemas) do
     schema =
-      case Map.get(entry, :index_response_schema) do
-        nil ->
-          %{
-            "allOf" => [
-              %{"$ref" => "#/components/schemas/ListEnvelope"},
-              %{
-                "type" => "object",
-                "properties" => %{
-                  "data" => %{
-                    "type" => "array",
-                    "items" => %{
-                      "allOf" => [
-                        %{"$ref" => "#/components/schemas/RecordEnvelope"},
-                        %{
-                          "type" => "object",
-                          "properties" => %{
-                            "object" => %{
-                              "type" => "string",
-                              "enum" => [object_name(entry)]
-                            },
-                            "data" => %{
-                              "$ref" => "#/components/schemas/#{schema_name(entry)}Record"
-                            }
-                          }
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            ]
-          }
+      entry.index_response_schema ||
+        put_in(
+          schemas["ListEnvelope"],
+          ["properties", "data", "items"],
+          record_envelope(entry, schemas)
+        )
 
-        custom_schema ->
-          custom_schema
-      end
-
-    json_success_response(schema, "Success", component_schemas)
+    json_success_response(schema, "Success", schemas)
   end
 
   defp json_success_response(schema, description, component_schemas) do
@@ -661,6 +682,12 @@ defmodule Backfill.OpenAPI.Builder do
   end
 
   defp maybe_add_schema_items_examples(schema, _component_schemas), do: schema
+
+  defp schema_example(%{"writeOnly" => true}, _, _), do: nil
+  defp schema_example(%{"example" => value}, _, _), do: value
+
+  defp schema_example(%{"oneOf" => [first | _]}, field, schemas),
+    do: schema_example(first, field, schemas)
 
   defp schema_example(
          %{"$ref" => "#/components/schemas/" <> schema_name},
@@ -737,7 +764,7 @@ defmodule Backfill.OpenAPI.Builder do
   defp schema_example(%{"type" => "integer"}, _field_name, _component_schemas), do: 1
   defp schema_example(%{"type" => "number"}, _field_name, _component_schemas), do: 0.95
   defp schema_example(%{"type" => "boolean"}, _field_name, _component_schemas), do: true
-  defp schema_example(%{"type" => "object"}, _field_name, _component_schemas), do: nil
+  defp schema_example(%{"type" => "object"}, _field_name, _component_schemas), do: %{}
   defp schema_example(_schema, _field_name, _component_schemas), do: nil
 
   defp merge_schema_examples([]), do: nil

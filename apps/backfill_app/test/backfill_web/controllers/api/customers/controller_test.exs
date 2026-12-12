@@ -130,6 +130,62 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
   end
 
   describe "POST /v1/customers" do
+    test "accepts object metadata and returns the serialized customer", %{conn: conn} do
+      client = api_client_fixture()
+      metadata = %{"region" => "west"}
+
+      customer =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/customers", %{"name" => "Example Customer", "metadata" => metadata})
+        |> json_response(201)
+
+      assert customer["object"] == "customer"
+      assert customer["data"]["name"] == "Example Customer"
+      assert Jason.decode!(customer["data"]["metadata"]) == metadata
+      assert {:ok, _} = Ecto.UUID.cast(customer["data"]["customer_id"])
+    end
+
+    test "retries return the original generated customer identity", %{conn: conn} do
+      client = api_client_fixture()
+
+      create = fn ->
+        conn
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", "customer-create-retry")
+        |> post("/v1/customers", Jason.encode!(%{"name" => "Example Customer"}))
+      end
+
+      first = create.() |> json_response(201)
+      replay = create.()
+      assert get_resp_header(replay, "idempotency-replayed") == ["true"]
+      assert json_response(replay, 201) == first
+    end
+
+    test "create cannot target a previous customer's source identity", %{conn: conn} do
+      client = api_client_fixture()
+
+      create = fn attrs ->
+        conn |> bearer_auth(client) |> post("/v1/customers", attrs) |> json_response(201)
+      end
+
+      first = create.(%{"name" => "First Customer"})
+      source_id = first["data"]["customer_id"]
+
+      second =
+        create.(%{
+          "name" => "Second Customer",
+          "customer_id" => source_id,
+          "source_id" => source_id
+        })
+
+      refute first["id"] == second["id"]
+      refute second["data"]["customer_id"] == source_id
+
+      assert Finance.get_canonical_customer!(first["id"], tenant: client.tenant.id).name ==
+               "First Customer"
+    end
+
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
 

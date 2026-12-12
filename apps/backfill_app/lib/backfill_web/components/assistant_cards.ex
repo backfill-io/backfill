@@ -70,6 +70,26 @@ defmodule BackfillWeb.AssistantCards do
           <p class="text-xs text-base-content/60">
             Updated {Enum.map_join(@proposal.result["fields"] || [], ", ", &String.replace(&1, "_", " "))}. Create the invoice from the inbox after reviewing.
           </p>
+        <% :bank_categorization -> %>
+          <p class="text-sm font-medium">{@proposal.result["bank_account_name"]}</p>
+          <p class="text-sm">{@proposal.result["categorized_count"]} categorized · {@proposal.result["skipped_count"]} skipped</p>
+          <p class="text-xs text-base-content/60">Saved categories leave transactions pending for posting.</p>
+          <details class="text-sm">
+            <summary class="cursor-pointer">Transaction details</summary>
+            <ul class="mt-2 space-y-2">
+              <li :for={row <- @proposal.result["transactions"]}>
+                <%= if row["status"] == "categorized" do %>
+                  <.link navigate={~p"/banking/#{@proposal.result["bank_account_id"]}/transactions/#{row["transaction_id"]}"} class="link">
+                    {row["description"]}
+                  </.link>
+                  · {row["account_name"]}
+                <% else %>
+                  {row["description"] || row["transaction_id"]} · {row["reason"]}
+                <% end %>
+              </li>
+            </ul>
+          </details>
+          <.link navigate={~p"/banking/#{@proposal.result["bank_account_id"]}"} class="link text-sm">Open bank register</.link>
         <% :category -> %>
           <p class="text-sm font-medium">{Map.get(@accounts, @proposal.payload["account_id"], @proposal.payload["account_id"])}</p>
           <p class="text-sm">{@proposal.payload["reason"]}</p>
@@ -94,5 +114,6 @@ defmodule BackfillWeb.AssistantCards do
   defp label(:invoice), do: "Invoice draft"
   defp label(:payment), do: "Payment review"
   defp label(:category), do: "Suggested category"
+  defp label(:bank_categorization), do: "Bank transaction categories"
   defp label(:invoice_extraction), do: "Invoice review updated"
 end

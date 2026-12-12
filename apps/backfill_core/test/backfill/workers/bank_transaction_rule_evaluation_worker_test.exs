@@ -57,11 +57,11 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorkerTest do
           bank_account_id: bank_account.id,
           source_system: "test",
           source_id: "txn_#{System.unique_integer([:positive])}",
-          amount: Decimal.new("-20.92"),
+          amount: Decimal.new("-18.50"),
           currency: "USD",
-          posted_at: ~U[2026-07-01 06:00:00Z],
-          description: "CLOUDFLARE",
-          merchant_name: "CLOUDFLARE"
+          posted_at: ~U[2025-02-10 12:00:00Z],
+          description: "EXAMPLE HOSTING",
+          merchant_name: "EXAMPLE HOSTING"
         },
         tenant: tenant.id,
         authorize?: false
@@ -71,8 +71,8 @@ defmodule Backfill.Workers.BankTransactionRuleEvaluationWorkerTest do
       Banking.create_bank_transaction_rule(
         %{
           tenant_id: tenant.id,
-          name: "Cloudflare hosting",
-          description_pattern: "CLOUDFLARE",
+          name: "Example hosting",
+          description_pattern: "EXAMPLE HOSTING",
           transaction_type: "expense",
           expense_account_id: expense_account.id,
           category: "Software subscription"

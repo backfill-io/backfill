@@ -28,7 +28,16 @@ defmodule Backfill.Resources.Assistant.Proposal do
     attribute(:command_key, :string, allow_nil?: false)
 
     attribute(:kind, :atom,
-      constraints: [one_of: [:journal_entry, :invoice, :payment, :category, :invoice_extraction]],
+      constraints: [
+        one_of: [
+          :journal_entry,
+          :invoice,
+          :payment,
+          :category,
+          :invoice_extraction,
+          :bank_categorization
+        ]
+      ],
       allow_nil?: false
     )
 
@@ -54,6 +63,7 @@ defmodule Backfill.Resources.Assistant.Proposal do
         :message_id,
         :command_key,
         :kind,
+        :status,
         :payload,
         :digest,
         :result,

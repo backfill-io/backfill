@@ -169,7 +169,8 @@ defmodule Backfill.Assistant do
   def category_account_field(_actor, _params),
     do: {:error, "Choose an account and transaction type."}
 
-  defp category_field_for_account(type, account) do
+  @doc "Resolves a category's account field for a chart account already read with the actor."
+  def category_field_for_account(type, account) do
     case {type, account.type, account.sub_type, account.slot} do
       {"expense", "expense", _, _} ->
         {:ok, "expense_account_id"}

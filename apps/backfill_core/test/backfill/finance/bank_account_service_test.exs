@@ -45,7 +45,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_checking_#{System.unique_integer([:positive])}",
-        "institution_name" => "Chase",
+        "institution_name" => "Example Bank",
         "name" => "Business Checking",
         "mask" => "1234",
         "account_type" => "checking",
@@ -56,13 +56,13 @@ defmodule Backfill.Finance.BankAccountServiceTest do
                BankAccountService.create_with_gl_account(canonical, tenant.id)
 
       # Bank account created
-      assert bank_account.institution_name == "Chase"
+      assert bank_account.institution_name == "Example Bank"
       assert bank_account.name == "Business Checking"
       assert bank_account.account_type == "checking"
       assert bank_account.gl_account_id == gl_account.id
 
       # GL account created as asset/bank
-      assert gl_account.name == "Chase - Business Checking"
+      assert gl_account.name == "Example Bank - Business Checking"
       assert gl_account.type == "asset"
       assert gl_account.sub_type == "bank"
       assert gl_account.source_system == "bank_feed"
@@ -77,8 +77,8 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_cc_#{System.unique_integer([:positive])}",
-        "institution_name" => "American Express",
-        "name" => "Business Gold",
+        "institution_name" => "Example Card Issuer",
+        "name" => "Business Rewards",
         "mask" => "5678",
         "account_type" => "credit_card",
         "currency" => "USD"
@@ -91,7 +91,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       assert bank_account.gl_account_id == gl_account.id
 
       # GL account created as liability/credit_card
-      assert gl_account.name == "American Express - Business Gold"
+      assert gl_account.name == "Example Card Issuer - Business Rewards"
       assert gl_account.type == "liability"
       assert gl_account.sub_type == "credit_card"
 
@@ -104,7 +104,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_savings_#{System.unique_integer([:positive])}",
-        "institution_name" => "Ally Bank",
+        "institution_name" => "Example Bank",
         "name" => "High Yield Savings",
         "mask" => "9999",
         "account_type" => "savings",
@@ -122,7 +122,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_loc_#{System.unique_integer([:positive])}",
-        "institution_name" => "Bank of America",
+        "institution_name" => "Example Bank",
         "name" => "Business Line of Credit",
         "mask" => "4444",
         "account_type" => "line_of_credit",
@@ -140,7 +140,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_loan_#{System.unique_integer([:positive])}",
-        "institution_name" => "Wells Fargo",
+        "institution_name" => "Sample Bank",
         "name" => "Equipment Loan",
         "mask" => "3333",
         "account_type" => "loan",
@@ -159,7 +159,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical1 = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_first_#{System.unique_integer([:positive])}",
-        "institution_name" => "Chase",
+        "institution_name" => "Example Bank",
         "name" => "Business Checking",
         "mask" => "1111",
         "account_type" => "checking",
@@ -173,7 +173,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical2 = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_second_#{System.unique_integer([:positive])}",
-        "institution_name" => "Chase",
+        "institution_name" => "Example Bank",
         "name" => "Business Checking",
         "mask" => "2222",
         "account_type" => "checking",
@@ -190,8 +190,8 @@ defmodule Backfill.Finance.BankAccountServiceTest do
     test "creates separate GL accounts for different institutions", %{tenant: tenant} do
       canonical1 = %{
         "source_system" => "stripe_financial_connections",
-        "source_id" => "fca_chase_#{System.unique_integer([:positive])}",
-        "institution_name" => "Chase",
+        "source_id" => "fca_example_bank_#{System.unique_integer([:positive])}",
+        "institution_name" => "Example Bank",
         "name" => "Checking",
         "mask" => "1111",
         "account_type" => "checking",
@@ -200,8 +200,8 @@ defmodule Backfill.Finance.BankAccountServiceTest do
 
       canonical2 = %{
         "source_system" => "stripe_financial_connections",
-        "source_id" => "fca_wells_#{System.unique_integer([:positive])}",
-        "institution_name" => "Wells Fargo",
+        "source_id" => "fca_sample_bank_#{System.unique_integer([:positive])}",
+        "institution_name" => "Sample Bank",
         "name" => "Checking",
         "mask" => "2222",
         "account_type" => "checking",
@@ -216,8 +216,8 @@ defmodule Backfill.Finance.BankAccountServiceTest do
 
       # Different GL accounts for different institutions
       assert gl_account1.id != gl_account2.id
-      assert gl_account1.name == "Chase - Checking"
-      assert gl_account2.name == "Wells Fargo - Checking"
+      assert gl_account1.name == "Example Bank - Checking"
+      assert gl_account2.name == "Sample Bank - Checking"
     end
 
     test "handles reconnection of same bank account (upsert)", %{tenant: tenant} do
@@ -228,7 +228,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
         "source_system" => "stripe_financial_connections",
         "source_id" => source_id,
         "connection_id" => connection_id,
-        "institution_name" => "Chase",
+        "institution_name" => "Example Bank",
         "name" => "Business Checking",
         "mask" => "1234",
         "account_type" => "checking",
@@ -287,21 +287,26 @@ defmodule Backfill.Finance.BankAccountServiceTest do
   describe "compose_gl_account_name/4" do
     test "composes name with institution and account name" do
       assert BankAccountService.compose_gl_account_name(
-               "Chase",
+               "Example Bank",
                "Business Checking",
                "checking",
                "1234"
-             ) == "Chase - Business Checking"
+             ) == "Example Bank - Business Checking"
     end
 
     test "uses type name when account name equals mask" do
-      assert BankAccountService.compose_gl_account_name("Chase", "1234", "checking", "1234") ==
-               "Chase - Checking"
+      assert BankAccountService.compose_gl_account_name(
+               "Example Bank",
+               "1234",
+               "checking",
+               "1234"
+             ) ==
+               "Example Bank - Checking"
     end
 
     test "uses type name when no account name" do
-      assert BankAccountService.compose_gl_account_name("Chase", nil, "checking", "1234") ==
-               "Chase - Checking"
+      assert BankAccountService.compose_gl_account_name("Example Bank", nil, "checking", "1234") ==
+               "Example Bank - Checking"
     end
 
     test "falls back to type + mask when no institution" do
@@ -430,7 +435,7 @@ defmodule Backfill.Finance.BankAccountServiceTest do
       canonical = %{
         "source_system" => "stripe_financial_connections",
         "source_id" => "fca_isolation_#{System.unique_integer([:positive])}",
-        "institution_name" => "Chase",
+        "institution_name" => "Example Bank",
         "name" => "Business Checking",
         "mask" => "1234",
         "account_type" => "checking",

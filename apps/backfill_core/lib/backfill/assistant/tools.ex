@@ -1,12 +1,13 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.Assistant.Tools do
-  @moduledoc "Small allowlist of actor-scoped reads and reviewable proposals. No model posting tool."
+  @moduledoc "Actor-scoped reads, review edits and draft proposals. No model posting tool."
   alias Backfill.Assistant
-  alias Backfill.Assistant.{Commands, FinanceInbox}
+  alias Backfill.Assistant.{BankFeed, Commands, FinanceInbox}
   alias Backfill.Domains.{Finance, Ledger}
 
   @string %{type: "string"}
+  @category_types %{type: "string", enum: ["expense", "deposit", "transfer_out", "transfer_in"]}
   @decimal %{type: "string", pattern: "^-?[0-9]+(\\.[0-9]+)?$"}
   @line %{
     type: "object",
@@ -24,7 +25,7 @@ defmodule Backfill.Assistant.Tools do
     [
       tool(
         "list_inbox_items",
-        "List Finance Inbox work: uploaded documents awaiting review (invoices, receipts, bank statements), bank transactions needing categorization, draft journal entries and payments, and import or posting errors. Returns ids for view_inbox_item; the user receives clickable items.",
+        "List Finance Inbox work: uploaded documents, bank transactions needing attention, draft journal entries and payments, and errors. For an account's pending transactions use list_bank_transactions. An open inbox item can represent a pending bank transaction.",
         %{
           category: %{
             type: "string",
@@ -99,15 +100,52 @@ defmodule Backfill.Assistant.Tools do
         ["query"]
       ),
       tool(
+        "find_bank_accounts",
+        "Find bank feed accounts by name, institution or last four digits. Use the matching id as bank_account_id for list_bank_transactions. Clarify ambiguous matches.",
+        %{query: @string},
+        []
+      ),
+      tool(
+        "list_bank_transactions",
+        "Read a page from the specified bank account's register. Defaults to all pending rows, including rows outside the Finance Inbox and rows that already have categories. Continue with next_cursor until it is null.",
+        %{
+          bank_account_id: @string,
+          status: %{type: "string", enum: ["pending", "posted", "reconciled", "excluded", "all"]},
+          cursor: @string
+        },
+        ["bank_account_id"]
+      ),
+      tool(
+        "categorize_bank_transactions",
+        "Save categories immediately on pending, unassigned transactions. Include only rows the user asked to categorize. Use IDs and exact updated_at values from the selected transaction or list_bank_transactions, and an active chart account for each category. Report the per-row results. Transactions remain pending for separate posting.",
+        %{
+          bank_account_id: @string,
+          transactions: %{
+            type: "array",
+            minItems: 1,
+            maxItems: 25,
+            items: %{
+              type: "object",
+              additionalProperties: false,
+              properties: %{
+                transaction_id: @string,
+                updated_at: @string,
+                account_id: @string,
+                transaction_type: @category_types
+              },
+              required: ["transaction_id", "updated_at", "account_id", "transaction_type"]
+            }
+          }
+        },
+        ["bank_account_id", "transactions"]
+      ),
+      tool(
         "suggest_category",
         "Show a category suggestion for the selected pending transaction. For expenses use an expense-type account, not the bank or credit-card funding account. For deposits use a revenue-type account. Transfers use bank or credit-card accounts. The account_id must match the category you recommend in your response. Does not change or post it.",
         %{
           transaction_id: @string,
           account_id: @string,
-          transaction_type: %{
-            type: "string",
-            enum: ["expense", "deposit", "transfer_out", "transfer_in"]
-          },
+          transaction_type: @category_types,
           reason: @string
         },
         ["transaction_id", "account_id", "transaction_type", "reason"]
@@ -190,6 +228,12 @@ defmodule Backfill.Assistant.Tools do
 
   defp run("view_inbox_item", input, actor, _turn, _selection),
     do: FinanceInbox.view(actor, input["id"], input["include_document"] == true)
+
+  defp run("find_bank_accounts", input, actor, _turn, _selection),
+    do: BankFeed.find_accounts(actor, input)
+
+  defp run("list_bank_transactions", input, actor, _turn, _selection),
+    do: BankFeed.list_transactions(actor, input)
 
   defp run("find_items", input, actor, _turn, _selection) do
     with {:ok, items} <- Finance.list_canonical_items(Assistant.opts(actor)) do
@@ -298,6 +342,7 @@ defmodule Backfill.Assistant.Tools do
   defp run(name, input, actor, turn, selection) do
     kind =
       %{
+        "categorize_bank_transactions" => :bank_categorization,
         "suggest_category" => :category,
         "draft_journal_entry" => :journal_entry,
         "draft_invoice" => :invoice,

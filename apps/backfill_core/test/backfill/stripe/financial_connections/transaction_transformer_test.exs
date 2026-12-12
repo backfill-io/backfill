@@ -225,7 +225,7 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformerTest do
       assert result["tenant_id"] == "tenant_uuid"
       assert result["name"] == "Business Checking"
       assert result["mask"] == "4567"
-      assert result["institution_name"] == "Chase"
+      assert result["institution_name"] == "Example Bank"
       assert result["account_type"] == "checking"
       assert result["status"] == "active"
     end
@@ -250,10 +250,10 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformerTest do
         base_fc_account()
         |> Map.delete("institution_name")
         |> Map.delete("institution_id")
-        |> Map.put("institution", %{"name" => "Chase", "id" => "chase_id"})
+        |> Map.put("institution", %{"name" => "Example Bank", "id" => "example_bank_id"})
 
       result = TransactionTransformer.to_bank_account(acct, tenant_id: "t")
-      assert result["institution_name"] == "Chase"
+      assert result["institution_name"] == "Example Bank"
     end
 
     test "derives account currency from the balance.current map key" do

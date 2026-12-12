@@ -63,6 +63,16 @@ defmodule Backfill.Assistant.RecordContext do
     end
   end
 
+  def selected_record(actor, %{"type" => "bank_account", "id" => id})
+      when is_binary(id) and id != "" do
+    with {:ok, account} <- Banking.get_bank_account(id, Assistant.opts(actor)) do
+      {:ok,
+       account
+       |> Map.take([:id, :name, :institution_name, :mask, :account_type, :currency])
+       |> Map.put(:type, "bank_account")}
+    end
+  end
+
   def selected_record(actor, %{"type" => type, "id" => id}) when is_binary(id) and id != "" do
     options = Assistant.opts(actor)
     options = if type == "journal_entry", do: Keyword.put(options, :load, [:lines]), else: options

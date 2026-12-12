@@ -22,7 +22,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
         tenant_id: tenant.id,
         source_system: "stripe_fc",
         source_id: "fca_#{System.unique_integer([:positive])}",
-        institution_name: "Chase",
+        institution_name: "Example Bank",
         name: "Business Checking",
         account_type: "checking",
         currency: "USD"
@@ -31,7 +31,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
       assert {:ok, account} = Ash.create(BankAccount, attrs, tenant: tenant.id)
 
       assert account.id != nil
-      assert account.institution_name == "Chase"
+      assert account.institution_name == "Example Bank"
       assert account.name == "Business Checking"
       assert account.account_type == "checking"
     end
@@ -41,8 +41,8 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
         tenant_id: tenant.id,
         source_system: "stripe_fc",
         source_id: "fca_cc_#{System.unique_integer([:positive])}",
-        institution_name: "American Express",
-        name: "Business Gold",
+        institution_name: "Example Card Issuer",
+        name: "Business Rewards",
         account_type: "credit_card",
         currency: "USD"
       }
@@ -57,7 +57,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
         tenant_id: tenant.id,
         source_system: "csv",
         source_id: "savings_#{System.unique_integer([:positive])}",
-        institution_name: "Logix FCU",
+        institution_name: "Example Credit Union",
         name: "Business Savings",
         account_type: "savings",
         currency: "USD"
@@ -92,7 +92,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
         tenant_id: tenant.id,
         source_system: "stripe_fc",
         source_id: "fca_balance_#{System.unique_integer([:positive])}",
-        institution_name: "Chase",
+        institution_name: "Example Bank",
         name: "Checking",
         account_type: "checking",
         currency: "USD",
@@ -135,7 +135,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
         tenant_id: tenant.id,
         source_system: "stripe_fc",
         source_id: "fca_gl_#{System.unique_integer([:positive])}",
-        institution_name: "Chase",
+        institution_name: "Example Bank",
         name: "Operating Account",
         account_type: "checking",
         currency: "USD",
@@ -183,7 +183,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
             tenant_id: tenant.id,
             source_system: "stripe_fc",
             source_id: "balance_#{System.unique_integer([:positive])}",
-            institution_name: "Chase",
+            institution_name: "Example Bank",
             name: "Checking",
             account_type: "checking",
             currency: "USD",
@@ -289,7 +289,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
             tenant_id: tenant.id,
             source_system: "test",
             source_id: "checking_#{System.unique_integer([:positive])}",
-            institution_name: "Chase",
+            institution_name: "Example Bank",
             name: "Checking",
             account_type: "checking",
             currency: "USD"
@@ -304,7 +304,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
             tenant_id: tenant.id,
             source_system: "test",
             source_id: "cc_#{System.unique_integer([:positive])}",
-            institution_name: "Amex",
+            institution_name: "Example Card Issuer",
             name: "Business Card",
             account_type: "credit_card",
             currency: "USD"
@@ -326,13 +326,13 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
     end
 
     test "filters by institution_name", %{tenant: tenant, credit_card: credit_card} do
-      amex_accounts =
+      issuer_accounts =
         BankAccount
-        |> Ash.Query.filter(institution_name == "Amex")
+        |> Ash.Query.filter(institution_name == "Example Card Issuer")
         |> Ash.read!(tenant: tenant.id)
 
-      assert length(amex_accounts) == 1
-      assert hd(amex_accounts).id == credit_card.id
+      assert length(issuer_accounts) == 1
+      assert hd(issuer_accounts).id == credit_card.id
     end
 
     test "tenant isolation" do
@@ -358,7 +358,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
             canonical: %{
               "source_system" => "plaid",
               "source_id" => "ingest-#{System.unique_integer([:positive])}",
-              "institution_name" => "Wells Fargo",
+              "institution_name" => "Sample Bank",
               "institution_id" => "ins_wf",
               "name" => "Business Checking",
               "mask" => "5678",
@@ -372,7 +372,7 @@ defmodule Backfill.Resources.Finance.BankAccountTest do
 
       assert {:ok, bank_account} = result
       assert bank_account.name == "Business Checking"
-      assert bank_account.institution_name == "Wells Fargo"
+      assert bank_account.institution_name == "Sample Bank"
       assert bank_account.mask == "5678"
     end
 

@@ -37,8 +37,8 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
             tenant_id: tenant.id,
             source_system: "test",
             source_id: "cc_#{System.unique_integer([:positive])}",
-            institution_name: "Chase",
-            name: "Chase Sapphire",
+            institution_name: "Example Bank",
+            name: "Example Bank Rewards Card",
             account_type: "credit_card",
             currency: "USD"
           },
@@ -60,7 +60,7 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
       bank_txn =
         create_bank_transaction!(tenant, checking,
           amount: Decimal.new("-500.00"),
-          description: "chase card autopay",
+          description: "example bank credit card autopay",
           posted_at: posted_at
         )
 
@@ -213,7 +213,7 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
       patterns = [
         "amex epay",
         "american express payment",
-        "chase card services",
+        "example bank card pmt",
         "visa payment",
         "mastercard pmt",
         "discover cc payment",
@@ -269,8 +269,8 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
             tenant_id: tenant.id,
             source_system: "test",
             source_id: "cc_#{System.unique_integer([:positive])}",
-            institution_name: "Chase",
-            name: "Chase Sapphire",
+            institution_name: "Example Bank",
+            name: "Example Bank Rewards Card",
             account_type: "credit_card",
             currency: "USD"
           },
@@ -290,7 +290,7 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
       bank_txn =
         create_bank_transaction!(tenant, checking,
           amount: Decimal.new("-500.00"),
-          description: "CHASE CARD PAYMENT",
+          description: "EXAMPLE BANK CARD PAYMENT",
           posted_at: posted_at
         )
 
@@ -335,8 +335,8 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
             tenant_id: tenant.id,
             source_system: "test",
             source_id: "cc_#{System.unique_integer([:positive])}",
-            institution_name: "Chase",
-            name: "Chase Sapphire",
+            institution_name: "Example Bank",
+            name: "Example Bank Rewards Card",
             account_type: "credit_card",
             currency: "USD"
           },
@@ -385,7 +385,7 @@ defmodule Backfill.Matching.CreditCardPaymentDetectorTest do
       bank_txn =
         create_bank_transaction!(tenant, checking,
           amount: Decimal.new("-500.00"),
-          description: "chase card autopay",
+          description: "example bank credit card autopay",
           posted_at: posted_at
         )
 

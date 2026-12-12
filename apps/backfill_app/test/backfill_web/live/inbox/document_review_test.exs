@@ -36,7 +36,7 @@ defmodule BackfillWeb.InboxLive.DocumentReviewTest do
       doc = render_review(metadata("invoice", %{}), @lines)
 
       attachment = doc |> LazyHTML.query_by_id("doc-review-source-attachment") |> text()
-      assert attachment =~ "805 Software LLC-F2958C9A-89-09-18-2026.pdf"
+      assert attachment =~ "Example Print Studio-TEST-INV-002.pdf"
       assert attachment =~ "0.08 MB"
       assert attachment =~ "This file will be attached to the new invoice."
     end
@@ -63,7 +63,7 @@ defmodule BackfillWeb.InboxLive.DocumentReviewTest do
       %{
         "document_type" => document_type,
         "currency" => "USD",
-        "filename" => "805 Software LLC-F2958C9A-89-09-18-2026.pdf",
+        "filename" => "Example Print Studio-TEST-INV-002.pdf",
         "content_type" => "application/pdf",
         DocumentExtractionEvidence.metadata_key() => %{"file" => %{"byte_size" => 81_234}}
       },

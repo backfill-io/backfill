@@ -19,8 +19,8 @@ defmodule BackfillWeb.SettingsLive.AiTab do
   def render(assigns) do
     ~H"""
     <div class="space-y-6">
-      <.settings_card title="In-app AI chat" description="Draft entries and invoices, review payment proposals, and ask about the current transaction.">
-        <p class="text-sm mb-3">When enabled, chat sends your messages, attached files, selected records, and chart of accounts to the configured AI provider. Accounting actions require your review.</p>
+      <.settings_card title="In-app AI chat" description="Categorize bank transactions, draft entries and invoices, and review payment proposals.">
+        <p class="text-sm mb-3">When enabled, chat sends your messages, attached files, chart of accounts, and records it reads for your request to the configured AI provider. When you ask chat to categorize bank transactions, it saves the categories and leaves the transactions pending. Posting entries and recording payments still require your approval.</p>
         <form id="assistant-settings" phx-change="toggle_assistant" phx-target={@myself}>
           <input type="hidden" name="assistant[enabled]" value="false" />
           <label class="flex gap-3 items-center text-sm">

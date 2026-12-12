@@ -594,13 +594,13 @@ defmodule BackfillWeb.InboxLive.DocumentReviewHandlersTest do
               "document_type" => "bank_statement",
               "transactions" => [
                 %{
-                  "date" => "2026-04-01",
-                  "amount" => "-26.00",
+                  "date" => "2025-02-03",
+                  "amount" => "-32.50",
                   "type" => "debit",
-                  "description" => "CLOUDFLARE"
+                  "description" => "EXAMPLE HOSTING"
                 },
                 %{
-                  "date" => "2026-04-02",
+                  "date" => "2025-02-04",
                   "amount" => "300.00",
                   "type" => "credit",
                   "description" => "Stripe payout"
@@ -637,14 +637,14 @@ defmodule BackfillWeb.InboxLive.DocumentReviewHandlersTest do
 
       assert length(imported) == 2
 
-      debit_entry = Enum.find(imported, &(&1.memo == "CLOUDFLARE"))
+      debit_entry = Enum.find(imported, &(&1.memo == "EXAMPLE HOSTING"))
       debit_lines = Enum.sort_by(debit_entry.lines, & &1.line_number)
 
       assert Enum.at(debit_lines, 0).account_id == expense_account.id
-      assert Decimal.equal?(Enum.at(debit_lines, 0).debit_amount, Decimal.new("26.00"))
+      assert Decimal.equal?(Enum.at(debit_lines, 0).debit_amount, Decimal.new("32.50"))
       assert Enum.at(debit_lines, 1).account_id == bank_gl_account.id
       assert is_nil(Enum.at(debit_lines, 1).account_code)
-      assert Decimal.equal?(Enum.at(debit_lines, 1).credit_amount, Decimal.new("26.00"))
+      assert Decimal.equal?(Enum.at(debit_lines, 1).credit_amount, Decimal.new("32.50"))
 
       credit_entry = Enum.find(imported, &(&1.memo == "Stripe payout"))
       credit_lines = Enum.sort_by(credit_entry.lines, & &1.line_number)

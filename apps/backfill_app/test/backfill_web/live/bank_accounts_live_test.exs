@@ -622,6 +622,91 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   describe "uncategorized bank feed" do
     setup [:create_gl_account, :create_bank_account]
 
+    test "chat categorization updates the open register and shows a receipt in chat", context do
+      alias Backfill.Assistant
+      alias Backfill.Assistant.Tools
+      alias Backfill.Domains.Assistant, as: Store
+
+      %{conn: conn, tenant: tenant, bank_account: bank, expense_gl_account: expense} = context
+      actor = conn.assigns.actor
+      {:ok, _} = Backfill.Tenants.update_tenant(tenant, %{assistant_enabled: true}, actor: actor)
+
+      {:ok, transaction: txn} =
+        create_bank_transaction(Map.put(context, :transaction_categorization, nil))
+
+      opts = Assistant.opts(actor)
+
+      {:ok, register, _html} = live_account(conn, bank)
+
+      assert has_element?(
+               register,
+               "#assistant-page-context[data-type='bank_account'][data-id='#{bank.id}']"
+             )
+
+      assert {:ok, %{type: "bank_account", id: id}} =
+               Assistant.selected_record(actor, %{"type" => "bank_account", "id" => bank.id})
+
+      assert id == bank.id
+      render_patch(register, ~p"/banking/#{bank.id}/transactions/#{txn.id}")
+      assert has_element?(register, "#detail-pane button[phx-click='post_transaction'][disabled]")
+
+      conversation =
+        Store.create_conversation!(%{tenant_id: tenant.id, title: "Categorize my account"}, opts)
+
+      message =
+        Store.create_message!(
+          %{tenant_id: tenant.id, conversation_id: conversation.id, role: :assistant},
+          opts
+        )
+
+      input = %{
+        "bank_account_id" => bank.id,
+        "transactions" => [
+          %{
+            "transaction_id" => txn.id,
+            "updated_at" => DateTime.to_iso8601(txn.updated_at),
+            "transaction_type" => "expense",
+            "account_id" => expense.id
+          }
+        ]
+      }
+
+      assert {:ok, %{status: :complete, result: %{"categorized_count" => 1}} = receipt} =
+               Tools.execute(
+                 "categorize_bank_transactions",
+                 input,
+                 actor,
+                 Map.put(message, :tool_index, 0),
+                 nil
+               )
+
+      refute has_element?(register, "#detail-pane button[phx-click='post_transaction'][disabled]")
+
+      Store.update_message!(
+        message,
+        %{data: %{"cards" => [%{"tool" => "categorize_bank_transactions", "result" => receipt}]}},
+        opts
+      )
+
+      {:ok, panel, _} = live_isolated(conn, BackfillWeb.ChatPanelLive, session: get_session(conn))
+      render_click(panel, "open")
+
+      panel
+      |> form("#assistant-history-form", %{"conversation_id" => conversation.id})
+      |> render_change()
+
+      assert has_element?(panel, "#proposal-#{receipt.proposal_id}", "1 categorized · 0 skipped")
+      assert has_element?(panel, "#proposal-#{receipt.proposal_id} details", expense.name)
+
+      assert has_element?(
+               panel,
+               ~s(a[href="/banking/#{bank.id}/transactions/#{txn.id}"]),
+               txn.description
+             )
+
+      refute has_element?(panel, "#proposal-#{receipt.proposal_id} button")
+    end
+
     test "Save & Post uses the displayed expense type and the selected account for an imported withdrawal",
          %{conn: conn, tenant: tenant, bank_account: bank, expense_gl_account: supplies} do
       opts = [tenant: tenant.id, actor: conn.assigns.actor]
@@ -1186,7 +1271,11 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       {:ok, view, _html} =
         live(conn, ~p"/banking/#{other_account.id}/transactions/#{transaction.id}")
 
-      assert has_element?(view, "#assistant-page-context[data-id='']")
+      assert has_element?(
+               view,
+               "#assistant-page-context[data-type='bank_account'][data-id='#{other_account.id}']"
+             )
+
       refute has_element?(view, "#detail-account-select-input")
     end
 
@@ -1292,7 +1381,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       {:ok, view, _html} = live(conn, detail_path)
 
       for {destination, expected_vendor_id, expected_detail_id} <- [
-            {other_account, nil, ""},
+            {other_account, nil, other_account.id},
             {account, vendor.id, transaction.id}
           ] do
         render_patch(view, detail_path)

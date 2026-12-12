@@ -90,16 +90,20 @@ defmodule Backfill.NavCountsTest do
           tenant: tenant.id
         )
 
-      txn =
-        create_txn!(tenant, bank_account, %{
-          status: "pending",
-          transaction_type: "expense"
-        })
+      for type <- ~w(expense refund credit_card_credit) do
+        txn = create_txn!(tenant, bank_account, %{status: "pending", transaction_type: type})
 
-      # Set expense_account_id via update (not accepted on create)
-      Ash.update!(txn, %{expense_account_id: gl_account.id}, tenant: tenant.id)
+        assert NavCounts.open_inbox(tenant.id) == 1
+        assert [%{id: id}] = Banking.list_bank_transactions_needing_attention!(tenant: tenant.id)
+        assert id == txn.id
 
-      assert NavCounts.open_inbox(tenant.id) == 0
+        Banking.categorize_bank_transaction!(txn, %{expense_account_id: gl_account.id},
+          tenant: tenant.id
+        )
+
+        assert NavCounts.open_inbox(tenant.id) == 0
+        assert [] == Banking.list_bank_transactions_needing_attention!(tenant: tenant.id)
+      end
     end
 
     test "combines inbox tasks and bank transactions", %{

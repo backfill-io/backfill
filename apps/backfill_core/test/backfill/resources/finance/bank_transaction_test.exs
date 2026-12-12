@@ -127,7 +127,7 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
           %{
             tenant_id: tenant.id,
             source_system: "manual",
-            source_id: "cloudflare_#{System.unique_integer([:positive])}",
+            source_id: "example_hosting_#{System.unique_integer([:positive])}",
             name: "Software hosting",
             type: "expense"
           },
@@ -138,8 +138,8 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
         Banking.create_bank_transaction_rule(
           %{
             tenant_id: tenant.id,
-            name: "Cloudflare hosting",
-            description_pattern: "CLOUDFLARE",
+            name: "Example hosting",
+            description_pattern: "EXAMPLE HOSTING",
             transaction_type: "expense",
             expense_account_id: expense_account.id,
             category: "Software subscription"
@@ -153,12 +153,12 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
         "bank_account_id" => bank_account.id,
         "canonical" => %{
           "source_system" => "stripe_financial_connections",
-          "source_id" => "fctxn_cloudflare_#{System.unique_integer([:positive])}",
-          "amount" => Decimal.new("-20.92"),
+          "source_id" => "fctxn_example_hosting_#{System.unique_integer([:positive])}",
+          "amount" => Decimal.new("-18.50"),
           "currency" => "USD",
-          "posted_at" => ~U[2026-07-01 06:00:00Z],
-          "description" => "CLOUDFLARE",
-          "merchant_name" => "CLOUDFLARE"
+          "posted_at" => ~U[2025-02-10 12:00:00Z],
+          "description" => "EXAMPLE HOSTING",
+          "merchant_name" => "EXAMPLE HOSTING"
         }
       }
 
@@ -227,7 +227,7 @@ defmodule Backfill.Resources.Finance.BankTransactionTest do
       assert transaction.transaction_type == "expense"
       assert transaction.expense_account_id == expense_account.id
       assert transaction.category == "Software subscription"
-      assert transaction.metadata["matched_rule"]["rule_name"] == "Cloudflare hosting"
+      assert transaction.metadata["matched_rule"]["rule_name"] == "Example hosting"
     end
   end
 

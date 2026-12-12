@@ -39,6 +39,7 @@ defmodule BackfillWeb.BankAccountsLive do
 
     if connected?(socket) && tenant do
       Phoenix.PubSub.subscribe(Backfill.PubSub, "tenant:#{tenant.id}:bank_accounts")
+      Phoenix.PubSub.subscribe(Backfill.PubSub, "bank_register:#{tenant.id}")
     end
 
     {:ok,
@@ -678,6 +679,26 @@ defmodule BackfillWeb.BankAccountsLive do
   end
 
   @impl true
+  def handle_info(
+        {:categories_saved, bank_id, ids},
+        %{assigns: %{selected_account: %{id: bank_id}}} = socket
+      ) do
+    socket = Data.load_filtered_transactions(socket)
+
+    # Preserve unrelated edits in an open detail pane when chat assigns a category.
+    with %{id: id} = previous <- socket.assigns.selected_transaction,
+         true <- id in ids,
+         {:ok, updated} <- Data.get_account_transaction(socket, id) do
+      form = refresh_category_fields(socket, previous, updated)
+      {:noreply, assign(socket, selected_transaction: updated, categorize_form: form)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_info({:categories_saved, _bank_id, _ids}, socket), do: {:noreply, socket}
+
+  @impl true
   def handle_info({:bank_account_updated, account_id}, socket) do
     was_syncing =
       socket.assigns.syncing_account_id == account_id or
@@ -749,6 +770,23 @@ defmodule BackfillWeb.BankAccountsLive do
   # Private helpers
   # ============================================================================
 
+  defp refresh_category_fields(socket, previous, updated) do
+    fields = [:transaction_type, :expense_account_id, :revenue_account_id, :transfer_account_id]
+
+    old = %{
+      previous
+      | transaction_type: categorization_type(previous, socket.assigns.selected_account)
+    }
+
+    Enum.reduce(fields, socket.assigns.categorize_form, fn field, form ->
+      key = Atom.to_string(field)
+
+      if form[key] == Map.get(old, field),
+        do: Map.put(form, key, Map.get(updated, field)),
+        else: form
+    end)
+  end
+
   defp refresh_bank_account(socket, account_id) do
     socket =
       socket
@@ -790,7 +828,9 @@ defmodule BackfillWeb.BankAccountsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id="assistant-page-context" phx-hook="AssistantContext" data-assistant-context data-type="bank_transaction" data-id={@selected_transaction_id || ""}></div>
+    <div id="assistant-page-context" phx-hook="AssistantContext" data-assistant-context
+      data-type={if @selected_transaction_id, do: "bank_transaction", else: "bank_account"}
+      data-id={@selected_transaction_id || (@selected_account && @selected_account.id) || ""}></div>
     <Layouts.app {assigns}>
       <div
         id="stripe-fc-link-launcher"

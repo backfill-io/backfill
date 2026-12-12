@@ -61,8 +61,8 @@ defmodule BackfillWeb.ChatPanelLive do
           <div :if={@empty} id="assistant-empty" class="flex min-h-full flex-col justify-end pb-5 gap-3">
             <.icon name="hero-chat-bubble-left-right" class="size-8 text-base-content/70" />
             <h2 class="text-xl font-semibold">Your accounting assistant</h2>
-            <p class="text-sm text-base-content/60">Ask about a transaction, or turn your notes into a draft.</p>
-            <button :for={prompt <- ["What needs attention in my Finance Inbox?", "Suggest a category for this transaction", "Help me draft a journal entry", "Create an invoice", "Record an invoice payment"]}
+            <p class="text-sm text-base-content/60">Categorize pending bank transactions, review your inbox, or turn your notes into a draft.</p>
+            <button :for={prompt <- ["What needs attention in my Finance Inbox?", "Categorize pending transactions for a bank account", "Suggest a category for this transaction", "Help me draft a journal entry", "Create an invoice", "Record an invoice payment"]}
               type="button" phx-click="starter" phx-value-text={prompt} class="text-left text-sm py-1 hover:text-primary">{prompt}</button>
           </div>
           <div id="assistant-messages" phx-update="stream" class="space-y-5">

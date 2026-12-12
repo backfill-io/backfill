@@ -22,8 +22,8 @@
   },
   "category": "cash",
   "display_name": "Business Checking",
-  "institution_name": "Chase",
-  "institution_id": "chase",
+  "institution_name": "Example Bank",
+  "institution_id": "example_bank",
   "last4": "4567",
   "ownership_refresh": null,
   "permissions": [

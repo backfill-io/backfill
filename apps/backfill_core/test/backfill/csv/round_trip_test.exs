@@ -235,7 +235,7 @@ defmodule Backfill.Csv.RoundTripTest do
     test "bank account survives round trip" do
       record = %{
         bank_account_id: "ba-1",
-        institution_name: "Chase",
+        institution_name: "Example Bank",
         name: "Operating Account",
         mask: "4321",
         account_type: "checking",
@@ -248,7 +248,7 @@ defmodule Backfill.Csv.RoundTripTest do
       }
 
       assert_csv_round_trip(BankAccount, record, [
-        {"institution_name", "Chase"},
+        {"institution_name", "Example Bank"},
         {"current_balance", "50000.00"},
         {"account_type", "checking"}
       ])

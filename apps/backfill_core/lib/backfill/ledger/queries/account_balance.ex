@@ -13,6 +13,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   import Ecto.Query, only: [from: 1, from: 2, subquery: 1]
 
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
@@ -249,6 +250,48 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
   # ============================================================================
   # ID-based functions (preferred - account_code is optional)
   # ============================================================================
+
+  @doc """
+  Returns functional balances by UUID for a list of already authorized accounts.
+
+  Accounts without activity have no key, so callers can distinguish them from a
+  posted zero balance. An account with unresolved currency has a nil balance.
+  """
+  def balances_as_of(_tenant_id, [], _as_of_date), do: %{}
+
+  def balances_as_of(tenant_id, accounts, %Date{} = as_of_date) when is_binary(tenant_id) do
+    types = Map.new(accounts, &{&1.id, &1.type})
+
+    query =
+      from(e in JournalEntry,
+        join: l in JournalEntryLine,
+        on: l.journal_entry_id == e.id and l.tenant_id == ^tenant_id,
+        where: e.tenant_id == ^tenant_id,
+        where: l.account_id in ^Map.keys(types),
+        where: e.status in ^@gl_statuses and e.entry_date <= ^as_of_date,
+        group_by: l.account_id,
+        select: %{
+          account_id: l.account_id,
+          debit_total: sum(l.functional_debit_amount),
+          credit_total: sum(l.functional_credit_amount)
+        },
+        select_merge: ^%{unresolved_count: CurrencyResolution.unresolved_entry_count()}
+      )
+
+    Repo.with_tenant(tenant_id, fn ->
+      Map.new(Repo.all(query), fn row ->
+        type = Map.fetch!(types, row.account_id)
+        {row.account_id, grouped_balance(tenant_id, as_of_date, type, row)}
+      end)
+    end)
+  end
+
+  defp grouped_balance(tenant_id, as_of_date, type, row) do
+    CurrencyResolution.ensure_resolved_count!(tenant_id, nil, as_of_date, row.unresolved_count)
+    calculate_balance(type, row.debit_total, row.credit_total)
+  rescue
+    UnresolvedCurrencyError -> nil
+  end
 
   @doc """
   Calculate the balance for an account by ID as of a specific date.

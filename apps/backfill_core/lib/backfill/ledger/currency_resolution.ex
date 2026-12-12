@@ -24,6 +24,11 @@ defmodule Backfill.Ledger.CurrencyResolution do
     end)
   end
 
+  @doc "Counts distinct unresolved entries in an Ecto aggregate over [entry, line] bindings."
+  def unresolved_entry_count do
+    dynamic([e, _l], filter(count(e.id, :distinct), ^unresolved_valuation(nil)))
+  end
+
   @doc "Enforces the currency guard for a reader's count of unresolved journal entries."
   def ensure_resolved_count!(_tenant_id, _start_date, _end_date, 0), do: :ok
 

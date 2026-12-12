@@ -29,7 +29,7 @@ defmodule BackfillWeb.Api.Accounts.Controller do
   @sort_fields %{
     "code" => :code,
     "name" => :name,
-    "type" => :account_type
+    "type" => :type
   }
 
   @doc """
@@ -45,30 +45,22 @@ defmodule BackfillWeb.Api.Accounts.Controller do
   def index(conn, params) do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
-    pagination_params = %{limit: limit, offset: offset} = H.pagination_params(params)
+    pagination_params = H.pagination_params(params)
 
     with {:ok, as_of_date} <- Data.parse_date(params["as_of_date"]),
          {:ok, type_filter} <- ListFilters.validate_account_type(params["type"]),
          {:ok, active_filter} <- Data.parse_boolean(params["active"], true),
          {:ok, sort} <- H.sort_param(params, @sort_fields, code: :asc) do
-      accounts =
-        Data.fetch_accounts_with_balances(
-          tenant_id,
-          as_of_date,
-          type_filter,
-          active_filter,
-          actor
-        )
-        |> H.sort_items(sort)
+      query = Data.account_query(type_filter, active_filter, sort, pagination_params)
 
-      paged_accounts = Enum.slice(accounts, offset, limit)
-      pagination = H.pagination(pagination_params, length(accounts), length(paged_accounts))
+      {accounts, pagination} =
+        H.read_page!(query, pagination_params, actor: actor, tenant: tenant_id)
 
       conn
       |> put_status(:ok)
       |> json(%{
         "object" => "list",
-        "data" => Enum.map(paged_accounts, &Data.serialize_account/1),
+        "data" => Data.serialize_accounts(accounts, tenant_id, as_of_date),
         "pagination" => pagination,
         "as_of_date" => Date.to_iso8601(as_of_date)
       })

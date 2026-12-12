@@ -6,6 +6,90 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimensionTest do
   alias Backfill.Domains.Ledger
   import Backfill.TenantsFixtures
   alias Backfill.Ledger.Reports.{IncomeStatement, IncomeStatementByDimension}
+  alias Backfill.Ledger.UnresolvedCurrencyError
+
+  test "runs one currency check and one grouped query per period regardless of segment count" do
+    tenant = tenant_fixture(with_default_chart: true)
+    [cash] = Ledger.get_account_by_slot!("cash", tenant: tenant.id)
+    [revenue] = Ledger.get_account_by_slot!("revenue", tenant: tenant.id)
+    [expense] = Ledger.get_account_by_slot!("expense", tenant: tenant.id)
+    start_date = ~D[2025-01-01]
+
+    for day <- 0..5 do
+      dimensions = %{"region" => "Region #{day}"}
+
+      create_posted_entry(tenant.id, Date.add(start_date, day), [
+        %{account_id: cash.id, debit_amount: 6},
+        %{account_id: revenue.id, credit_amount: 12, dimensions: dimensions},
+        %{account_id: revenue.id, debit_amount: 2, dimensions: dimensions},
+        %{account_id: expense.id, debit_amount: 5, dimensions: dimensions},
+        %{account_id: expense.id, credit_amount: 1, dimensions: dimensions}
+      ])
+    end
+
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.track_report_reads/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    for count <- [1, 6] do
+      end_date = Date.add(start_date, count - 1)
+      report = IncomeStatementByDimension.generate(tenant.id, start_date, end_date, "region")
+      assert length(report.segments) == count
+      assert Decimal.eq?(report.totals.net_income, count * 6)
+      assert [%{revenue: [income], expenses: [cost], comparative: nil} | _] = report.segments
+      assert Decimal.eq?(income.amount, 10)
+      assert Decimal.eq?(cost.amount, 4)
+      refute Map.has_key?(income, :dimension_value)
+      assert_period_reads(1)
+    end
+
+    comparison =
+      IncomeStatementByDimension.generate(tenant.id, ~D[2025-01-03], ~D[2025-01-06], "region",
+        comparative_start_date: start_date,
+        comparative_end_date: ~D[2025-01-02]
+      )
+
+    assert length(comparison.segments) == 6
+    assert Decimal.eq?(comparison.totals.net_income, 24)
+    assert [%{revenue: [], expenses: [], comparative: prior} | _] = comparison.segments
+    assert Decimal.eq?(prior.net_income, 6)
+    assert_period_reads(2)
+  end
+
+  test "rejects unresolved currency in a comparative period with no current activity" do
+    tenant = tenant_fixture(with_default_chart: true)
+    [cash] = Ledger.get_account_by_slot!("cash", tenant: tenant.id)
+    [revenue] = Ledger.get_account_by_slot!("revenue", tenant: tenant.id)
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant.id,
+        entry_date: ~D[2024-01-31],
+        status: :posted,
+        currency: "EUR",
+        lines: [
+          %{line_number: 1, account_id: cash.id, debit_amount: 10},
+          %{line_number: 2, account_id: revenue.id, credit_amount: 10}
+        ]
+      },
+      tenant: tenant.id
+    )
+
+    assert_raise UnresolvedCurrencyError, fn ->
+      IncomeStatementByDimension.generate(tenant.id, ~D[2025-01-01], ~D[2025-01-31], "class",
+        comparative_start_date: ~D[2024-01-01],
+        comparative_end_date: ~D[2024-01-31]
+      )
+    end
+  end
 
   test "groups no-code accounts by account_id instead of account_code" do
     tenant =
@@ -182,6 +266,9 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimensionTest do
 
       unallocated = Enum.find(report.segments, &(&1.dimension_value == "Unallocated"))
       assert Decimal.eq?(unallocated.total_revenue, Decimal.new(150))
+      assert [unallocated_revenue] = unallocated.revenue
+      assert Decimal.eq?(unallocated_revenue.credit_total, 150)
+      assert Decimal.eq?(unallocated_revenue.debit_total, 0)
       prior_only = Enum.find(report.segments, &(&1.dimension_value == "prior-only"))
       assert Decimal.eq?(prior_only.total_revenue, Decimal.new(0))
       assert Decimal.eq?(prior_only.comparative.total_revenue, Decimal.new(40))
@@ -208,6 +295,21 @@ defmodule Backfill.Ledger.Reports.IncomeStatementByDimensionTest do
                Decimal.new(50)
              )
     end
+  end
+
+  def track_report_reads(_event, _measurements, %{query: sql}, caller) do
+    if self() == caller and sql =~ ~r/^SELECT.*finance_journal_entry_lines/is do
+      send(caller, {:ledger_read, if(sql =~ "GROUP BY", do: :aggregate, else: :guard)})
+    end
+  end
+
+  defp assert_period_reads(periods) do
+    for _ <- 1..periods do
+      assert_received {:ledger_read, :guard}
+      assert_received {:ledger_read, :aggregate}
+    end
+
+    refute_received {:ledger_read, _}
   end
 
   defp create_posted_entry(tenant_id, entry_date, lines) do

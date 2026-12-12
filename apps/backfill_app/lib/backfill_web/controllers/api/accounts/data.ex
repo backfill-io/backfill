@@ -10,23 +10,43 @@ defmodule BackfillWeb.Api.Accounts.Data do
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Resources.Finance.Account
 
-  def serialize_account(%{id: id} = account) do
-    %{
-      "id" => id,
-      "object" => "account",
-      "data" => %{
-        "code" => account.code,
-        "name" => account.name,
-        "account_type" => account.account_type,
-        "is_active" => account.is_active,
-        "balance" => account.balance,
-        "normal_balance" => account.normal_balance
-      }
-    }
+  def account_query(type_filter, active_filter, sort, pagination) do
+    Account
+    |> filter(active == ^active_filter)
+    |> filter_type(type_filter)
+    |> select([:id, :code, :name, :type, :active])
+    |> sort(stable_sort(sort))
+    |> offset(pagination.offset)
+    |> limit(pagination.limit)
+  end
+
+  defp filter_type(query, nil), do: query
+  defp filter_type(query, type), do: filter(query, type == ^type)
+
+  defp stable_sort(sort) do
+    # The API sorts missing values like empty strings. Break remaining ties
+    # by the original code order and then by UUID for accounts without codes.
+    sort
+    |> Enum.map(fn
+      {field, :asc} -> {field, :asc_nils_first}
+      {field, :desc} -> {field, :desc_nils_last}
+    end)
+    |> Enum.concat(code: :asc, id: :asc)
+    |> Enum.uniq_by(&elem(&1, 0))
+  end
+
+  def serialize_accounts(accounts, tenant_id, as_of_date) do
+    balances = AccountBalance.balances_as_of(tenant_id, accounts, as_of_date)
+    Enum.map(accounts, &serialize_account(&1, balances))
   end
 
   def serialize_show(account, tenant_id) do
-    balance = get_account_balance(tenant_id, account.id, Date.utc_today())
+    [record] = serialize_accounts([account], tenant_id, Date.utc_today())
+    put_in(record, ["data", "description"], account.description)
+  end
+
+  defp serialize_account(account, balances) do
+    balance = Map.get(balances, account.id, Decimal.new(0))
 
     %{
       "id" => account.id,
@@ -36,46 +56,10 @@ defmodule BackfillWeb.Api.Accounts.Data do
         "name" => account.name,
         "account_type" => to_string(account.type),
         "is_active" => account.active,
-        "description" => account.description,
         "normal_balance" => normal_balance(account.type),
         "balance" => balance && Decimal.to_string(balance)
       }
     }
-  end
-
-  def fetch_accounts_with_balances(tenant_id, as_of_date, type_filter, active_filter, actor) do
-    query =
-      Account
-      |> then(fn query ->
-        if type_filter do
-          filter(query, type == ^type_filter)
-        else
-          query
-        end
-      end)
-      |> then(fn query ->
-        case active_filter do
-          nil -> query
-          active? -> filter(query, active == ^active?)
-        end
-      end)
-      |> sort(code: :asc)
-
-    accounts = Ash.read!(query, actor: actor, tenant: tenant_id)
-
-    Enum.map(accounts, fn account ->
-      balance = get_account_balance(tenant_id, account.id, as_of_date)
-
-      %{
-        id: account.id,
-        code: account.code,
-        name: account.name,
-        account_type: to_string(account.type),
-        is_active: account.active,
-        balance: balance && Decimal.to_string(balance),
-        normal_balance: normal_balance(account.type)
-      }
-    end)
   end
 
   def parse_date(nil), do: {:ok, Date.utc_today()}
@@ -96,15 +80,7 @@ defmodule BackfillWeb.Api.Accounts.Data do
   def parse_boolean(_, _default),
     do: {:error, {:invalid_payload, %{active: "must be true or false"}}}
 
-  defp get_account_balance(tenant_id, account_id, as_of_date) do
-    case AccountBalance.balance_as_of_by_id(tenant_id, account_id, as_of_date) do
-      %{balance: balance} -> balance
-      _ -> nil
-    end
-  rescue
-    _ -> nil
+  defp normal_balance(type) do
+    if AccountBalance.debit_normal?(type), do: "debit", else: "credit"
   end
-
-  defp normal_balance(type) when type in ["asset", "expense", :asset, :expense], do: "debit"
-  defp normal_balance(_), do: "credit"
 end

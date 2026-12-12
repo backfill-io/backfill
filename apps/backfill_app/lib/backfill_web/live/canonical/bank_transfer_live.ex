@@ -17,9 +17,6 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
 
   alias BackfillWeb.Live.Canonical.DocumentEditor
 
-  alias Backfill.Contracts.Surface.BankTransferProjectionData
-  alias Backfill.Contracts.Surface.BankTransferProjectionMetadata
-  alias Backfill.Csv.ResourceExporter
   alias Backfill.Domains.Banking
   alias Backfill.Finance.CashList
   alias Backfill.Inbound.Finance.BankTransferWorkflow
@@ -250,24 +247,6 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Failed to void transfer: #{inspect(reason)}")}
     end
-  end
-
-  @impl true
-  def handle_event("export_csv", _params, socket) do
-    Events.export_csv(socket, fn tenant_id ->
-      rows =
-        socket
-        |> build_export_query()
-        |> Ash.read!()
-        |> Enum.map(&BankTransferProjectionData.list_row/1)
-
-      ResourceExporter.export_rows(
-        "bank_transfers",
-        BankTransferProjectionMetadata.csv_headers(),
-        rows,
-        tenant_id
-      )
-    end)
   end
 
   # Filter events

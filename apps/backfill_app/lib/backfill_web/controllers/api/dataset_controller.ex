@@ -15,7 +15,7 @@ defmodule BackfillWeb.Api.DatasetController do
     - `GET /v1/datasets` - List all saved views as datasets
     - `GET /v1/datasets/:id` - Get dataset metadata and JSON Schema
     - `GET /v1/datasets/:id/data` - Get paginated data (JSON or CSV)
-    - `POST /v1/datasets/:id/export` - Trigger async CSV export
+    - `POST /v1/datasets/:id/export` - Create a CSV export
 
   ## Query Parameters for /data
 
@@ -34,7 +34,6 @@ defmodule BackfillWeb.Api.DatasetController do
   alias Backfill.Domains.Platform
   alias Backfill.SavedViews.DatasetExecutor
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
-  alias BackfillWeb.ExportPath
 
   action_fallback(BackfillWeb.Api.FallbackController)
 
@@ -170,37 +169,22 @@ defmodule BackfillWeb.Api.DatasetController do
       {:error, :unsupported_scope} ->
         {:error, {:invalid_payload, %{scope: "unsupported scope for data export"}}}
 
-      {:error, :period_required} ->
-        {:error, {:invalid_payload, %{period_id: "period_id filter is required for this scope"}}}
-
-      {:error, :period_not_found} ->
-        {:error, {:invalid_payload, %{period_id: "accounting period not found"}}}
-
-      {:error, {:invalid_payload, _errors}} = error ->
-        error
-
       {:error, reason} ->
-        if dataset_not_found?(reason) do
-          {:error, {:not_found, "Dataset not found"}}
-        else
-          {:error, reason}
-        end
+        dataset_error(reason)
     end
   end
 
   @doc """
   POST /v1/datasets/:id/export
 
-  Triggers an async CSV export for the dataset.
+  Creates a complete CSV export for the dataset.
   Returns export_id and download_url.
   """
   def export(conn, %{"id" => id}) do
     tenant = conn.assigns.current_tenant
 
     with {:ok, view} <- Platform.get_saved_view(id, tenant: tenant.id),
-         {:ok, result} <-
-           DatasetExecutor.execute(view, tenant.id, limit: 10_000, for_export: true),
-         {:ok, export_id, file_name} <- create_csv_export(tenant, view, result) do
+         {:ok, export_id, file_name, count} <- create_csv_export(view, conn.assigns.actor) do
       download_url = ExportDownloads.download_url(tenant.id, export_id, file_name)
 
       conn
@@ -212,25 +196,15 @@ defmodule BackfillWeb.Api.DatasetController do
           "download_url" => download_url,
           "dataset_id" => view.id,
           "dataset_name" => view.name,
-          "row_count" => result.total_count
+          "row_count" => count
         }
       })
     else
       {:error, :unsupported_scope} ->
         {:error, {:invalid_payload, %{scope: "unsupported scope for export"}}}
 
-      {:error, :period_required} ->
-        {:error, {:invalid_payload, %{period_id: "period_id filter is required for this scope"}}}
-
-      {:error, :period_not_found} ->
-        {:error, {:invalid_payload, %{period_id: "accounting period not found"}}}
-
       {:error, reason} ->
-        if dataset_not_found?(reason) do
-          {:error, {:not_found, "Dataset not found"}}
-        else
-          {:error, reason}
-        end
+        dataset_error(reason)
     end
   end
 
@@ -259,6 +233,24 @@ defmodule BackfillWeb.Api.DatasetController do
       nil -> meta
       value -> Map.put(meta, key, value)
     end
+  end
+
+  @filter_errors %{
+    period_required: %{period_id: "period_id filter is required for this scope"},
+    period_not_found: %{period_id: "accounting period not found"},
+    as_of_date_required: %{as_of_date: "as_of_date filter is required for this scope"},
+    date_range_required: %{filters: "start_date and end_date filters are required for this scope"},
+    invalid_date: %{filters: "report dates must be valid ISO dates"},
+    invalid_date_range: %{start_date: "must be on or before end_date"}
+  }
+
+  defp dataset_error(reason) when is_map_key(@filter_errors, reason),
+    do: {:error, {:invalid_payload, Map.fetch!(@filter_errors, reason)}}
+
+  defp dataset_error(reason) do
+    if dataset_not_found?(reason),
+      do: {:error, {:not_found, "Dataset not found"}},
+      else: {:error, reason}
   end
 
   defp dataset_not_found?(%Ash.Error.Query.NotFound{}), do: true
@@ -316,17 +308,11 @@ defmodule BackfillWeb.Api.DatasetController do
 
   defp slugify(_), do: "dataset"
 
-  defp create_csv_export(tenant, view, result) do
-    csv_content = DatasetExecutor.to_csv(view.scope, result.rows)
-    export_id = Ecto.UUID.generate()
-    file_name = "dataset_#{slugify(view.name)}_#{export_id}.csv"
-
-    ExportPath.write_export_file!(tenant.id, file_name, csv_content)
-
-    {:ok, export_id, file_name}
+  defp create_csv_export(view, actor) do
+    DatasetExecutor.export(view, actor, "dataset_#{slugify(view.name)}")
   rescue
     error ->
-      Logger.error(Exception.format(:error, error, __STACKTRACE__))
+      Logger.error("Dataset CSV export failed: #{inspect(error.__struct__)}")
       {:error, {:server_error, "Unable to export dataset"}}
   end
 end

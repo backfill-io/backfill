@@ -20,24 +20,104 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
       end
   """
 
+  alias Backfill.{Actor, Permissions}
+  alias Backfill.Csv.{ExportFile, ListExport}
+  alias Backfill.Workers.CsvExportWorker
   alias BackfillWeb.CsvExportDownloadController
   alias BackfillWeb.Helpers.ListPage.{Parsing, Sorting}
   alias BackfillWeb.ListViewConfig
+  alias BackfillWeb.Live.UserAuthHooks
 
-  @doc "Run the scoped export and deliver its signed download URL to the browser."
-  def export_csv(socket, export) do
-    tenant_id = socket.assigns.tenant.id
-    {:ok, id, name, count} = export.(tenant_id)
-    url = CsvExportDownloadController.download_url(tenant_id, id, name)
+  @doc "Export small lists immediately. Bound the synchronous path even if the page count is stale."
+  def export_csv(socket, contract, id_filters, build_query) do
+    UserAuthHooks.with_fresh_actor(socket, &start_export(&1, contract, id_filters, build_query))
+  rescue
+    _ -> deliver(socket, :error)
+  end
+
+  defp start_export(socket, contract, id_filters, build_query) do
+    assigns = socket.assigns
+    Permissions.authorize_tenant!(assigns.actor, assigns.tenant.id, "finance:read")
+    threshold = ExportFile.batch_size()
+
+    cond do
+      assigns[:pending_csv] ->
+        queued(socket)
+
+      assigns.total_count > threshold ->
+        enqueue(socket, contract, id_filters)
+
+      true ->
+        query = build_query.(socket)
+
+        case ListExport.export(contract, query, assigns.actor, max_rows: threshold) do
+          {:error, :max_rows_exceeded} -> enqueue(socket, contract, id_filters)
+          result -> deliver(socket, result)
+        end
+    end
+  end
+
+  defp enqueue(socket, contract, id_filters) do
+    assigns = socket.assigns
+    actor = assigns.actor
+    ids = Map.new(id_filters, fn {key, assign} -> {key, assigns[assign]} end)
+
+    args = %{
+      "export_id" => Ecto.UUID.generate(),
+      "tenant_id" => assigns.tenant.id,
+      "user_id" => Actor.user_id(actor),
+      "membership_id" => Actor.tenant_user_id(actor),
+      "impersonator_id" => actor.impersonator && actor.impersonator.id,
+      "table" => ListExport.table(contract),
+      "filters" => Map.merge(assigns.filters, ids),
+      "sort" => [assigns.sort_field, to_string(assigns.sort_dir)]
+    }
+
+    topic = CsvExportWorker.topic(args)
+    :ok = Phoenix.PubSub.subscribe(Backfill.PubSub, topic)
+
+    try do
+      Oban.insert!(CsvExportWorker.new(args))
+      socket |> Phoenix.Component.assign(:pending_csv, topic) |> queued()
+    rescue
+      _ ->
+        Phoenix.PubSub.unsubscribe(Backfill.PubSub, topic)
+        deliver(socket, :error)
+    end
+  end
+
+  defp queued(socket) do
+    {:noreply,
+     Phoenix.LiveView.put_flash(
+       socket,
+       :info,
+       "Preparing CSV. Keep this page open for the download."
+     )}
+  end
+
+  def export_finished(%{assigns: %{pending_csv: topic}} = socket, topic, result)
+      when is_binary(topic) do
+    Phoenix.PubSub.unsubscribe(Backfill.PubSub, topic)
+
+    socket
+    |> Phoenix.Component.assign(:pending_csv, nil)
+    |> Phoenix.LiveView.clear_flash(:info)
+    |> UserAuthHooks.with_fresh_actor(&deliver(&1, result))
+  end
+
+  def export_finished(socket, _, _), do: {:noreply, socket}
+
+  defp deliver(socket, {:ok, id, name, count}) do
+    url = CsvExportDownloadController.download_url(socket.assigns.tenant.id, id, name)
 
     {:noreply,
      socket
      |> Phoenix.LiveView.push_event("download_url", %{url: url})
      |> Phoenix.LiveView.put_flash(:success, "Exported #{count} records to CSV")}
-  rescue
-    error ->
-      {:noreply,
-       Phoenix.LiveView.put_flash(socket, :error, "Export failed: #{Exception.message(error)}")}
+  end
+
+  defp deliver(socket, _) do
+    {:noreply, Phoenix.LiveView.put_flash(socket, :error, "CSV export failed. Please try again.")}
   end
 
   def toggle_group(socket, %{"group" => group_key}) do

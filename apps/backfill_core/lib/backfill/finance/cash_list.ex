@@ -8,6 +8,7 @@ defmodule Backfill.Finance.CashList do
   alias Ash.Query
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
+  alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.{BankTransfer, Deposit, Payment}
 
   require Query
@@ -56,6 +57,21 @@ defmodule Backfill.Finance.CashList do
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> ListFilters.import_job(filters[:import_job_id])
     |> sort_payment(field, direction)
+  end
+
+  def latest_payment_payloads([], _tenant_id, _actor), do: %{}
+
+  def latest_payment_payloads(payments, tenant_id, actor) do
+    document_ids = Enum.map(payments, & &1.id)
+
+    CanonicalVersion
+    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
+    |> Query.filter(
+      document_id in ^document_ids and latest == true and
+        document_type in ["payment", "finance.payment"]
+    )
+    |> Ash.read!()
+    |> Map.new(fn version -> {version.document_id, version.payload || %{}} end)
   end
 
   defp transfer_search(query, value) when value in [nil, ""], do: query

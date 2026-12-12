@@ -244,8 +244,11 @@ defmodule BackfillWeb.Canonical.VendorBillLiveTest do
 
     test "exports exactly the approved bills shown by the status filter", %{
       conn: conn,
-      tenant: tenant
+      tenant: tenant,
+      user: user,
+      tenant_user: membership
     } do
+      conn = log_in_user(conn, user, tenant, membership, native_session: true)
       {:ok, view, html} = live(conn, ~p"/vendor-bills?status=approved")
       assert html =~ "BILL-TEST-001"
       assert html =~ "BILL-QBO-001"

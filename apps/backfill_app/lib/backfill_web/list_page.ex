@@ -40,8 +40,6 @@ defmodule BackfillWeb.ListPage do
   - `:push_url_replace` - Whether to use `replace: true` on push_patch in push_url_fn (default: false)
   """
 
-  alias Backfill.Csv.ResourceExporter
-
   alias BackfillWeb.Helpers.ListPage.{
     BulkActions,
     Events,
@@ -182,6 +180,7 @@ defmodule BackfillWeb.ListPage do
         {:noreply, socket}
       end
 
+      unquote(export_info_handler(opts.contract))
       unquote(filter_info_handler(opts))
       unquote_splicing(__default_helpers__(env, opts))
     end
@@ -530,9 +529,18 @@ defmodule BackfillWeb.ListPage do
   defp export_event(contract) do
     quote do
       defp __lp_dispatch__("export_csv", _params, socket) do
-        Events.export_csv(socket, fn tenant_id ->
-          ResourceExporter.export(unquote(contract), build_export_query(socket), tenant_id)
-        end)
+        Events.export_csv(socket, unquote(contract), @_lp_id_filters, &build_export_query/1)
+      end
+    end
+  end
+
+  defp export_info_handler(contract) when contract in [nil, false], do: nil
+
+  defp export_info_handler(_contract) do
+    quote do
+      @impl true
+      def handle_info({:csv_export, topic, result}, socket) do
+        Events.export_finished(socket, topic, result)
       end
     end
   end

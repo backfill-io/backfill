@@ -39,14 +39,14 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
 
   def apply_customer_filters(query, filters) do
     query
-    |> maybe_filter_entity_search(filters, "search")
-    |> maybe_filter_source(filters, "source_filter")
+    |> maybe_filter_entity_search(filters)
+    |> maybe_filter_source(filters, ["source", "source_filter"])
   end
 
   def apply_vendor_filters(query, filters) do
     query
-    |> maybe_filter_entity_search(filters, "search")
-    |> maybe_filter_source(filters, "source_filter")
+    |> maybe_filter_entity_search(filters)
+    |> maybe_filter_source(filters, ["source", "source_filter"])
   end
 
   def apply_account_filters(query, filters) do
@@ -69,9 +69,9 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
 
   def apply_item_filters(query, filters) do
     query
-    |> maybe_filter_item_search(filters, "search")
+    |> maybe_filter_item_search(filters)
     |> maybe_filter_item_type(filters)
-    |> maybe_filter_active(filters, "active_filter")
+    |> maybe_filter_active_any_key(filters, ["active", "active_filter"])
   end
 
   defp maybe_filter_quote_search(query, filters) do
@@ -250,8 +250,8 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     maybe_filter_date_field_to(query, filters, ["date_to", "to"], :credit_date)
   end
 
-  defp maybe_filter_entity_search(query, filters, key) do
-    case Map.get(filters, key) do
+  defp maybe_filter_entity_search(query, filters) do
+    case filter_value(filters, ["q", "search"]) do
       nil ->
         query
 
@@ -352,8 +352,8 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
   end
 
-  defp maybe_filter_item_search(query, filters, key) do
-    case Map.get(filters, key) do
+  defp maybe_filter_item_search(query, filters) do
+    case filter_value(filters, ["q", "search"]) do
       nil -> query
       "" -> query
       search -> where(query, [r], ilike(r.name, ^"%#{search}%") or ilike(r.sku, ^"%#{search}%"))
@@ -373,16 +373,6 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
           nil -> query
           item_type -> where(query, [r], r.item_type == ^item_type)
         end
-    end
-  end
-
-  defp maybe_filter_active(query, filters, key) do
-    case Map.get(filters, key) do
-      nil -> query
-      "" -> query
-      "true" -> where(query, [r], r.active == true)
-      "false" -> where(query, [r], r.active == false)
-      _ -> query
     end
   end
 

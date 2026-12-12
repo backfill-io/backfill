@@ -4,8 +4,11 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
   use BackfillWeb.ConnCase, async: true
 
   import Backfill.ApiClientsFixtures
+  import BackfillWeb.ReconciliationFixtures, only: [gl_account!: 2]
 
-  alias Backfill.Domains.Platform
+  alias Backfill.Domains.{Ledger, Platform}
+  alias Backfill.Repo
+  alias BackfillWeb.ExportPath
 
   describe "GET /v1/datasets" do
     test "returns empty list when no saved views", %{conn: conn} do
@@ -128,6 +131,264 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
 
       assert %{"status" => "error", "code" => "validation_error"} = json_response(conn, 422)
     end
+  end
+
+  describe "POST /v1/datasets/:id/export" do
+    test "reports-only credentials download all 10,001 filtered records in stable order", %{
+      conn: conn
+    } do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      view =
+        saved_view_fixture(client.tenant, %{
+          scope: :customers,
+          filters: %{"q" => "sample", "source" => "api"},
+          sort: %{"by" => "name", "order" => "desc"}
+        })
+
+      Repo.with_tenant(view.tenant_id, fn ->
+        Repo.query!(
+          """
+          INSERT INTO finance_customers (tenant_id, source_system, source_id, name)
+          SELECT $1, CASE WHEN n = 0 THEN 'manual' ELSE 'api' END,
+                 n::text, CASE WHEN n = 1 THEN 'Sample Customer Z'
+                               WHEN n = 10002 THEN 'Excluded Customer'
+                               ELSE 'Sample Customer A' END
+          FROM generate_series(0, 10002) n
+          """,
+          [Ecto.UUID.dump!(view.tenant_id)]
+        )
+      end)
+
+      assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => 10_001}} =
+               conn
+               |> bearer_auth(client)
+               |> post("/v1/datasets/#{view.id}/export")
+               |> json_response(201)
+
+      cleanup_export(view, id)
+      csv = build_conn() |> get(url) |> response(200)
+      [header, first | rest] = String.split(csv, "\n")
+      assert String.starts_with?(header, "id,name,")
+      assert first =~ ",Sample Customer Z,"
+      ids = Enum.map(rest, &hd(String.split(&1, ",", parts: 2)))
+      assert length(ids) == 10_000
+      assert ids == Enum.sort(Enum.uniq(ids))
+
+      page =
+        build_conn()
+        |> bearer_auth(client)
+        |> get("/v1/datasets/#{view.id}/data?format=csv&limit=2")
+        |> response(200)
+
+      assert page == Enum.join([header, first, hd(rest)], "\n")
+      assert build_conn() |> get(String.replace(url, id, Ecto.UUID.generate())) |> response(403)
+    end
+
+    test "exports a statement once with each summary and an accurate count", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      seed_statement(client.tenant.id)
+
+      view =
+        saved_view_fixture(client.tenant, %{
+          scope: :ledger_income_statement,
+          filters: %{"start_date" => "2026-01-01", "end_date" => "2026-01-31"}
+        })
+
+      assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => count}} =
+               conn
+               |> bearer_auth(client)
+               |> post("/v1/datasets/#{view.id}/export")
+               |> json_response(201)
+
+      cleanup_export(view, id)
+      csv = build_conn() |> get(url) |> response(200)
+      assert ["section,account_code,account_name,amount" | rows] = String.split(csv, "\n")
+      assert length(rows) == count
+      assert Enum.count(rows, &String.starts_with?(&1, "Summary,")) == 3
+      assert csv =~ "Revenue,,Sales,25"
+      assert csv =~ "Summary,,Net Income,25"
+    end
+
+    test "trial balance and balance sheet keep their report columns", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      seed_statement(client.tenant.id)
+
+      for {scope, header} <- [
+            {:ledger_trial_balance,
+             "account_code,account_name,account_type,debit_balance,credit_balance"},
+            {:ledger_balance_sheet, "section,account_code,account_name,balance"}
+          ] do
+        view =
+          saved_view_fixture(client.tenant, %{
+            scope: scope,
+            filters: %{"as_of_date" => "2026-02-28"}
+          })
+
+        assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => count}} =
+                 conn
+                 |> bearer_auth(client)
+                 |> post("/v1/datasets/#{view.id}/export")
+                 |> json_response(201)
+
+        cleanup_export(view, id)
+        csv = build_conn() |> get(url) |> response(200)
+        assert [^header | rows] = String.split(csv, "\n")
+        assert length(rows) == count
+        assert csv =~ ",Cash,"
+
+        if scope == :ledger_trial_balance do
+          assert csv =~ ",Cash,asset,25"
+          assert csv =~ ",Sales,revenue,0,25"
+        else
+          assert csv =~ "Assets,,Cash,25"
+          assert csv =~ "Summary,,Total Equity,25"
+        end
+      end
+    end
+
+    test "balance sheet data and export reconcile posted equity and both years of earnings", %{
+      conn: conn
+    } do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      tenant = client.tenant
+
+      gl_account!(tenant, %{code: "1000", name: "Cash"})
+      gl_account!(tenant, %{code: "4000", name: "Sales", type: "revenue", sub_type: "income"})
+
+      gl_account!(tenant, %{
+        code: "3000",
+        name: "Retained Earnings",
+        type: "equity",
+        sub_type: "retained_earnings"
+      })
+
+      for {date, credit, amount} <- [
+            {~D[2025-01-01], "3000", 10},
+            {~D[2025-11-01], "4000", 20},
+            {~D[2026-02-01], "4000", 30}
+          ] do
+        amount = Decimal.new(amount)
+
+        Ledger.create_journal_entry!(
+          %{
+            tenant_id: tenant.id,
+            entry_date: date,
+            status: :posted,
+            lines: [
+              %{tenant_id: tenant.id, line_number: 1, account_code: "1000", debit_amount: amount},
+              %{tenant_id: tenant.id, line_number: 2, account_code: credit, credit_amount: amount}
+            ]
+          },
+          tenant: tenant.id
+        )
+      end
+
+      view =
+        saved_view_fixture(tenant, %{
+          scope: :ledger_balance_sheet,
+          filters: %{"as_of_date" => "2026-02-28"}
+        })
+
+      path = "/v1/datasets/#{view.id}"
+      page = conn |> bearer_auth(client) |> get("#{path}/data?format=csv") |> response(200)
+
+      assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => 7}} =
+               build_conn() |> bearer_auth(client) |> post("#{path}/export") |> json_response(201)
+
+      cleanup_export(view, id)
+      assert build_conn() |> get(url) |> response(200) == page
+
+      amounts =
+        for line <- String.split(page, "\n"),
+            [section, _, name, amount] = String.split(line, ","),
+            section == "Equity" or name == "Total Equity" do
+          {name, Decimal.to_integer(Decimal.new(amount))}
+        end
+
+      assert amounts == [
+               {"Retained Earnings", 10},
+               {"Prior Period Earnings", 20},
+               {"Net Income", 30},
+               {"Total Equity", 60}
+             ]
+    end
+
+    test "invalid statement filters return validation errors and leave no file", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+
+      for {scope, filters} <- [
+            {:ledger_trial_balance, %{}},
+            {:ledger_balance_sheet, %{"as_of_date" => 123}},
+            {:ledger_income_statement,
+             %{"start_date" => "2026-12-31", "end_date" => "2026-01-01"}}
+          ] do
+        view = saved_view_fixture(client.tenant, %{scope: scope, filters: filters})
+        response = conn |> bearer_auth(client) |> post("/v1/datasets/#{view.id}/export")
+        assert %{"code" => "validation_error"} = json_response(response, 422)
+        assert File.ls!(Path.join(ExportPath.base_dir(), view.tenant_id)) == []
+      end
+    end
+
+    test "requires reports access, scopes the view to the tenant and rejects unsupported scopes",
+         %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["finance:read"]})
+      view = saved_view_fixture(client.tenant, %{scope: :account_register})
+      path = "/v1/datasets/#{view.id}/export"
+      assert conn |> bearer_auth(client) |> post(path) |> json_response(403)
+      assert build_conn() |> bearer_auth(api_client_fixture()) |> post(path) |> json_response(404)
+
+      allowed = api_client_fixture(%{tenant: client.tenant, scopes: ["reports:read"]})
+      assert build_conn() |> bearer_auth(allowed) |> post(path) |> json_response(422)
+      assert File.ls!(Path.join(ExportPath.base_dir(), view.tenant_id)) == []
+    end
+  end
+
+  defp seed_statement(tenant_id) do
+    [cash, sales] =
+      for {name, type} <- [{"Cash", "asset"}, {"Sales", "revenue"}] do
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tenant_id,
+            source_system: "manual",
+            source_id: name,
+            type: type,
+            name: name
+          },
+          tenant: tenant_id
+        )
+        |> Ledger.update_canonical_account!(%{code: nil}, tenant: tenant_id)
+      end
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant_id,
+        entry_date: ~D[2026-01-01],
+        status: :posted,
+        lines: [
+          %{
+            tenant_id: tenant_id,
+            line_number: 1,
+            account_id: cash.id,
+            debit_amount: Decimal.new("25")
+          },
+          %{
+            tenant_id: tenant_id,
+            line_number: 2,
+            account_id: sales.id,
+            credit_amount: Decimal.new("25")
+          }
+        ]
+      },
+      tenant: tenant_id
+    )
+  end
+
+  defp cleanup_export(view, id) do
+    path = Path.join([ExportPath.base_dir(), view.tenant_id, "dataset_test-dataset_#{id}.csv"])
+    on_exit(fn -> File.rm(path) end)
   end
 
   defp saved_view_fixture(tenant, attrs \\ %{}) do

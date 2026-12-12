@@ -5,6 +5,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Contracts.Surface.SalesReceiptProjectionMetadata
   alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.DocumentLine
@@ -218,7 +219,14 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       assert html =~ "draft" or html =~ "Draft"
     end
 
-    test "projects export rows from latest payload fields", %{conn: conn, tenant: tenant} do
+    test "projects export rows from latest payload fields", %{
+      conn: conn,
+      tenant: tenant,
+      user: user,
+      tenant_user: membership
+    } do
+      conn = log_in_user(conn, user, tenant, membership, native_session: true)
+
       {:ok, sales_receipt} =
         Backfill.FinanceFixtures.create_sales_receipt(
           %{
@@ -270,6 +278,22 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
 
       assert row["customer_name"] == "Payload Customer"
       assert row["amount"] == "150.00"
+
+      {:ok, view, _} = live(conn, ~p"/sales-receipts")
+      render_click(element(view, "[phx-click=export_csv]"))
+      assert_push_event(view, "download_url", %{url: url})
+      id = Path.basename(URI.parse(url).path)
+      path = Path.join([BackfillWeb.ExportPath.base_dir(), tenant.id, "sales_receipts_#{id}.csv"])
+      on_exit(fn -> File.rm(path) end)
+
+      csv = conn |> get(url) |> response(200)
+
+      assert String.starts_with?(
+               csv,
+               Backfill.Csv.encode_row(SalesReceiptProjectionMetadata.csv_headers())
+             )
+
+      assert csv =~ "Payload Customer"
     end
   end
 

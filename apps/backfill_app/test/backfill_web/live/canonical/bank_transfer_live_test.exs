@@ -10,6 +10,7 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Actor
+  alias Backfill.Contracts.Surface.BankTransferProjectionMetadata
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Ledger
   alias Backfill.Inbound.Finance.BankTransferWorkflow
@@ -134,6 +135,25 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
     assert {:noreply, show} = BankTransferLive.handle_params(params, "", show)
     assert show.assigns.selected_transfer == nil
     assert show.assigns.versions == []
+  end
+
+  test "exports projected transfer columns for both accounts", ctx do
+    transfer = create_draft_transfer(ctx)
+    conn = log_in_user(ctx.conn, ctx.user, ctx.tenant, ctx.tenant_user, native_session: true)
+    {:ok, view, _} = live(conn, ~p"/transfers")
+    render_click(element(view, "[phx-click=export_csv]"))
+    assert_push_event(view, "download_url", %{url: url})
+    id = Path.basename(URI.parse(url).path)
+
+    path =
+      Path.join([BackfillWeb.ExportPath.base_dir(), ctx.tenant.id, "bank_transfers_#{id}.csv"])
+
+    on_exit(fn -> File.rm(path) end)
+
+    [header, row] = ctx.conn |> get(url) |> response(200) |> String.split("\n", trim: true)
+    assert header == Backfill.Csv.encode_row(BankTransferProjectionMetadata.csv_headers())
+    assert row =~ transfer.from_account_id
+    assert row =~ transfer.to_account_id
   end
 
   describe "mount" do

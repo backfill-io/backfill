@@ -89,12 +89,17 @@ defmodule Backfill.SavedViews.DatasetExecutor do
         |> read_rows(project, mode)
 
       :report ->
-        Map.fetch!(scope_executors(), scope).(view.filters, tenant_id)
+        with {:ok, report} <- Map.fetch!(scope_executors(), scope).(view.filters, tenant_id) do
+          {:ok, %{report | rows: report_rows(report.rows, mode)}}
+        end
 
       :unsupported ->
         {:error, :unsupported_scope}
     end
   end
+
+  defp report_rows(rows, :stream), do: rows
+  defp report_rows(rows, {:page, limit, offset}), do: Enum.slice(rows, offset, limit)
 
   defp read_rows(query, project, :stream) do
     size = ExportFile.batch_size()

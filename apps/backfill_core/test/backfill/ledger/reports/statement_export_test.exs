@@ -4,14 +4,14 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
   use Backfill.DataCase, async: true
 
   alias Backfill.Domains.Ledger
-  alias Backfill.Ledger.Reports.{BalanceSheet, Export}
+  alias Backfill.Ledger.Reports.{BalanceSheet, Export, IncomeStatement}
   alias Backfill.TenantsFixtures
 
   setup do
     tenant = TenantsFixtures.tenant_fixture()
-    account(tenant, "1000", "Cash", "asset", "bank")
-    account(tenant, "4000", "Sales", "revenue", "income")
-    %{tenant: tenant}
+    cash = account(tenant, "1000", "Cash", "asset", "bank")
+    sales = account(tenant, "4000", "Sales", "revenue", "income")
+    %{tenant: tenant, cash: cash, sales: sales}
   end
 
   describe "balance sheet equity detail" do
@@ -93,6 +93,83 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
     end
   end
 
+  describe "account hierarchies" do
+    setup %{tenant: tenant, cash: cash, sales: sales} do
+      bank = account(tenant, "1100", "Cash:Bank", "asset", "bank", cash.id)
+      account(tenant, "1110", "Cash:Bank:Checking", "asset", "bank", bank.id)
+      goods = account(tenant, "4100", "Sales:Goods", "revenue", "income", sales.id)
+      account(tenant, "4110", "Sales:Goods:Retail", "revenue", "income", goods.id)
+
+      post(tenant, ~D[2026-02-01], "1000", "4000", 1)
+      post(tenant, ~D[2026-02-01], "1100", "4100", 2)
+      post(tenant, ~D[2026-02-01], "1110", "4110", 3)
+
+      %{report: IncomeStatement.generate(tenant.id, ~D[2026-02-01], ~D[2026-02-28])}
+    end
+
+    test "P&L CSV lists each account's own amount once", %{tenant: tenant, report: report} do
+      lines = csv_lines(tenant, Export.export_income_statement(tenant, report))
+
+      assert Enum.filter(
+               lines,
+               &String.starts_with?(&1, ["Income,", "Total Income,", "Net Income,"])
+             ) == [
+               "Income,4000,Sales,1",
+               "Income,4100,  Goods,2",
+               "Income,4110,    Retail,3",
+               "Total Income,,,6",
+               "Net Income,,,6"
+             ]
+    end
+
+    test "comparison CSV matches prior amounts at every level", %{tenant: tenant, report: report} do
+      post(tenant, ~D[2026-01-01], "1000", "4000", 1)
+      post(tenant, ~D[2026-01-01], "1100", "4100", 1)
+      post(tenant, ~D[2026-01-01], "1110", "4110", 2)
+      prior = IncomeStatement.generate(tenant.id, ~D[2026-01-01], ~D[2026-01-31])
+      lines = csv_lines(tenant, Export.export_income_statement(tenant, report, comparison: prior))
+
+      assert Enum.filter(
+               lines,
+               &String.starts_with?(&1, ["Income,", "Total Income,", "Net Income,"])
+             ) == [
+               "Income,4000,Sales,1,1,0,0.0%",
+               "Income,4100,  Goods,2,1,1,100.0%",
+               "Income,4110,    Retail,3,2,1,50.0%",
+               "Total Income,,,6,4,2,50.0%",
+               "Net Income,,,6,4,2,50.0%"
+             ]
+    end
+
+    test "P&L PDF separates postings from subtotals at each level", %{
+      tenant: tenant,
+      report: report
+    } do
+      assert_pdf_rows(tenant, Export.export_income_statement_pdf(tenant, report), "Income", [
+        "Sales $1.00 USD",
+        "Goods $2.00 USD",
+        "Retail $3.00 USD",
+        "Total for Goods $5.00 USD",
+        "Total for Sales $6.00 USD",
+        "Total Income $6.00 USD"
+      ])
+    end
+
+    test "balance sheet PDF separates postings from subtotals at each level", %{tenant: tenant} do
+      report = BalanceSheet.generate(tenant.id, ~D[2026-02-28])
+
+      assert_pdf_rows(tenant, Export.export_balance_sheet_pdf(tenant, report), "ASSETS", [
+        "Cash $1.00 USD",
+        "Bank $2.00 USD",
+        "Checking $3.00 USD",
+        "Total for Bank $5.00 USD",
+        "Total for Cash $6.00 USD",
+        "Total Bank $6.00 USD",
+        "Total Assets $6.00 USD"
+      ])
+    end
+  end
+
   defp equity_report(tenant) do
     post(tenant, ~D[2025-01-01], "1000", "3000", 10)
     post(tenant, ~D[2025-12-01], "1000", "4000", 20)
@@ -133,7 +210,7 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
     end
   end
 
-  defp account(tenant, code, name, type, sub_type) do
+  defp account(tenant, code, name, type, sub_type, parent_id \\ nil) do
     Ledger.create_canonical_account!(
       %{
         tenant_id: tenant.id,
@@ -143,6 +220,7 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
         name: name,
         type: type,
         sub_type: sub_type,
+        parent_account_id: parent_id,
         active: true
       },
       tenant: tenant.id

@@ -7,6 +7,7 @@ defmodule Backfill.PDF.BalanceSheetPDF do
 
   alias Backfill.Ledger.Reports.BalanceSheet
   alias Backfill.PDF.Helpers
+  alias Backfill.PDF.StatementRows
 
   @section_labels %{
     bank: "Bank",
@@ -162,72 +163,12 @@ defmodule Backfill.PDF.BalanceSheetPDF do
     #v(8pt)
     #block(inset: (x: 5pt), text(weight: "bold", size: 9pt, fill: rgb("#374151"))[#{escape(title)}])
     #v(5pt)
-    #{render_hierarchical_rows(rows, currency)}
+    #{StatementRows.render(rows, currency, 24)}
     #grid(
       columns: (1fr, 120pt),
       inset: (x: 5pt, y: 5pt),
       [#text(weight: "bold", size: 9pt, fill: rgb("#374151"))[Total #{escape(title)}]],
       [#align(right)[#text(weight: "bold", size: 9pt, fill: rgb("#374151"), font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(total, currency)}]]],
-    )
-    #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
-    """
-  end
-
-  defp render_hierarchical_rows(rows, currency) do
-    Enum.map_join(rows, "", fn row ->
-      children = Map.get(row, :children, [])
-
-      if children != [] do
-        parent_row = render_account_row(row.account_name, nil, 1, currency)
-
-        own_amount = Map.get(row, :balance, Decimal.new(0))
-
-        own_row =
-          if not Decimal.eq?(own_amount, Decimal.new(0)) do
-            name = Map.get(row, :display_name, row.account_name)
-            render_account_row(name, own_amount, 2, currency)
-          else
-            ""
-          end
-
-        child_rows =
-          Enum.map_join(children, "", fn child ->
-            name = Map.get(child, :display_name, child.account_name)
-            balance = Map.get(child, :balance, Decimal.new(0))
-            render_account_row(name, balance, 2, currency)
-          end)
-
-        children_total = Map.get(row, :children_total, Decimal.new(0))
-
-        subtotal_row = """
-        #grid(
-          columns: (1fr, 120pt),
-          inset: (x: 5pt, y: 6pt),
-          [#h(24pt) #text(weight: 600, size: 8pt)[Total for #{escape(row.account_name || "")}]],
-          [#align(right)[#text(weight: "bold", font: ("IBM Plex Mono", "Courier New"), size: 9pt)[#{Helpers.format_amount(children_total, currency)}]]],
-        )
-        #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
-        """
-
-        parent_row <> own_row <> child_rows <> subtotal_row
-      else
-        balance = Map.get(row, :balance, Decimal.new(0))
-        render_account_row(row.account_name, balance, 1, currency)
-      end
-    end)
-  end
-
-  defp render_account_row(name, amount, indent, currency) do
-    padding = if indent == 1, do: "24pt", else: "42pt"
-
-    amount_str = if amount, do: Helpers.format_amount(amount, currency), else: ""
-
-    """
-    #grid(
-      columns: (1fr, 120pt),
-      inset: (x: 5pt, y: 6pt),
-      [#h(#{padding}) #{escape(name || "")}],
-      [#align(right)[#text(size: 9pt, font: ("IBM Plex Mono", "Courier New"))[#{amount_str}]]],
     )
     #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
     """

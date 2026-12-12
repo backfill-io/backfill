@@ -449,7 +449,7 @@ defmodule Backfill.Ledger.Reports.Export do
       "% Change"
     ]
 
-    income_rows = flatten_section_rows_with_comparison("Income", report.income.rows, comp_map)
+    income_rows = flatten_section_rows("Income", report.income.rows, comp_map)
 
     income_total = [
       comparison_summary_row(
@@ -460,7 +460,7 @@ defmodule Backfill.Ledger.Reports.Export do
     ]
 
     cogs_rows =
-      flatten_section_rows_with_comparison("Cost of Goods Sold", report.cogs.rows, comp_map)
+      flatten_section_rows("Cost of Goods Sold", report.cogs.rows, comp_map)
 
     cogs_total =
       if Enum.empty?(report.cogs.rows),
@@ -473,7 +473,7 @@ defmodule Backfill.Ledger.Reports.Export do
     ]
 
     expense_rows =
-      flatten_section_rows_with_comparison("Expenses", report.expenses.rows, comp_map)
+      flatten_section_rows("Expenses", report.expenses.rows, comp_map)
 
     expense_total = [
       comparison_summary_row("Total Expenses", report.expenses.total, comparison.expenses.total)
@@ -489,7 +489,7 @@ defmodule Backfill.Ledger.Reports.Export do
     ]
 
     other_income_rows =
-      flatten_section_rows_with_comparison("Other Income", report.other_income.rows, comp_map)
+      flatten_section_rows("Other Income", report.other_income.rows, comp_map)
 
     other_income_total =
       if Enum.empty?(report.other_income.rows),
@@ -503,7 +503,7 @@ defmodule Backfill.Ledger.Reports.Export do
         ]
 
     other_expense_rows =
-      flatten_section_rows_with_comparison("Other Expenses", report.other_expenses.rows, comp_map)
+      flatten_section_rows("Other Expenses", report.other_expenses.rows, comp_map)
 
     other_expense_total =
       if Enum.empty?(report.other_expenses.rows),
@@ -569,20 +569,25 @@ defmodule Backfill.Ledger.Reports.Export do
     build_csv(all_rows)
   end
 
-  defp flatten_section_rows(_section, []), do: []
-
-  defp flatten_section_rows(section, rows) do
+  defp flatten_section_rows(section, rows, comp_map \\ nil, indent \\ "") do
     Enum.flat_map(rows, fn row ->
-      parent = [section, row.account_code, row.account_name || "", decimal_to_string(row.amount)]
+      name =
+        if indent == "",
+          do: row.account_name,
+          else: Map.get(row, :display_name) || row.account_name
 
-      children =
-        Map.get(row, :children, [])
-        |> Enum.map(fn child ->
-          name = Map.get(child, :display_name, child.account_name) || ""
-          [section, child.account_code, "  " <> name, decimal_to_string(child.amount)]
-        end)
+      name = indent <> (name || "")
 
-      [parent | children]
+      detail =
+        if comp_map do
+          prior = get_comp_amount(comp_map, row.account_id)
+          comparison_row(section, row.account_code, name, row.amount, prior)
+        else
+          [section, row.account_code, name, decimal_to_string(row.amount)]
+        end
+
+      children = Map.get(row, :children, [])
+      [detail | flatten_section_rows(section, children, comp_map, indent <> "  ")]
     end)
   end
 
@@ -1092,27 +1097,6 @@ defmodule Backfill.Ledger.Reports.Export do
 
   defp form_1099_exception_label(reason) do
     reason |> to_string() |> String.replace("_", " ")
-  end
-
-  defp flatten_section_rows_with_comparison(_section, [], _comp_map), do: []
-
-  defp flatten_section_rows_with_comparison(section, rows, comp_map) do
-    Enum.flat_map(rows, fn row ->
-      comp_amount = get_comp_amount(comp_map, row.account_id)
-
-      parent =
-        comparison_row(section, row.account_code, row.account_name || "", row.amount, comp_amount)
-
-      children =
-        Map.get(row, :children, [])
-        |> Enum.map(fn child ->
-          child_comp = get_comp_amount(comp_map, child.account_id)
-          name = Map.get(child, :display_name, child.account_name) || ""
-          comparison_row(section, child.account_code, "  " <> name, child.amount, child_comp)
-        end)
-
-      [parent | children]
-    end)
   end
 
   defp comparison_row(section, code, name, current, comp) do

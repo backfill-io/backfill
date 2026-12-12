@@ -45,11 +45,13 @@ defmodule BackfillWeb.AccountRegisterExportTest do
 
     view |> element("#list-page-pagination button[phx-click=next_page]") |> render_click()
     assert has_element?(view, "#list-page-pagination", "51–100")
+    assert has_element?(view, "a[href^='/downloads/csv_exports/']")
     assert download(ctx, view, count) == first
 
     # Although separated by more than one cursor batch, the two sides of the
     # reversal stay together at the original's position. Each keeps its balance.
     render_patch(view, path <> "&sort=desc&page=2")
+    refute has_element?(view, "a[href^='/downloads/csv_exports/']")
     [draft | rest] = download(ctx, view, count + 3)
     assert draft["memo"] == "Draft 1"
     assert Decimal.equal?(Decimal.new(draft["running_balance"]), -19 - count)
@@ -59,6 +61,26 @@ defmodule BackfillWeb.AccountRegisterExportTest do
     assert reversal_row["memo"] == "Reversal: Original 1"
     assert Decimal.equal?(Decimal.new(original_row["running_balance"]), -19)
     assert Decimal.equal?(Decimal.new(reversal_row["running_balance"]), -9 - count)
+  end
+
+  test "changing sort or dates hides the old register download", ctx do
+    credit!(ctx, ~D[2026-01-01], "First", [3])
+    credit!(ctx, ~D[2026-01-02], "Second", [5])
+    path = ~p"/ledger/accounts/#{ctx.cash.id}?start_date=2026-01-01&end_date=2026-01-31"
+    {:ok, view, _} = live(ctx.conn, path <> "&sort=asc")
+    assert [first, second] = download(ctx, view, 2)
+
+    view |> element("[phx-click=toggle_date_sort]") |> render_click()
+    refute has_element?(view, "a[href^='/downloads/csv_exports/']")
+    assert download(ctx, view, 2) == [second, first]
+
+    render_patch(
+      view,
+      ~p"/ledger/accounts/#{ctx.cash.id}?start_date=2026-01-01&end_date=2026-01-01"
+    )
+
+    refute has_element?(view, "a[href^='/downloads/csv_exports/']")
+    assert download(ctx, view, 1) == [first]
   end
 
   test "multi-line reversals keep every line in date and line order", ctx do
@@ -129,6 +151,7 @@ defmodule BackfillWeb.AccountRegisterExportTest do
     {:ok, view, _} = live(ctx.conn, path)
     download(ctx, view, 1)
     render_patch(view, path <> "&status=draft")
+    refute has_element?(view, "a[href^='/downloads/csv_exports/']")
     view |> element("button[phx-click=export_csv]") |> render_click()
 
     assert has_element?(view, "#flash-info", "No transactions to export")

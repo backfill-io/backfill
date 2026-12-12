@@ -12,7 +12,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   Data-loading functions accept and return a socket.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, send_update: 2]
-  import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3, changed?: 2]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -29,6 +29,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
 
   @carried_page_size 10
   @empty_carried_page %{number: 1, entries: [], ids: MapSet.new(), more?: false}
+  @export_filters [
+    :account_id,
+    :start_date,
+    :end_date,
+    :status_filter,
+    :sort_order,
+    :reconciliation
+  ]
 
   # ============================================================================
   # Data Loading (socket → socket)
@@ -55,6 +63,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   end
 
   def load_transactions(socket) do
+    socket = clear_stale_download(socket)
     account = socket.assigns.account
 
     if is_nil(account) do
@@ -97,6 +106,13 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       |> assign(:grouped_transactions, grouped)
       |> load_previously_reconciled_ids()
     end
+  end
+
+  # The CSV covers every page, so pagination and opening a row keep the download.
+  defp clear_stale_download(socket) do
+    if socket.assigns[:last_csv_export] && Enum.any?(@export_filters, &changed?(socket, &1)),
+      do: assign(socket, :last_csv_export, nil),
+      else: socket
   end
 
   defp refresh_open_reconciliation(%{assigns: %{reconciliation: nil}} = socket), do: socket

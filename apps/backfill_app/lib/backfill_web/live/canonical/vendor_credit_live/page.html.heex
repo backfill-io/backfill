@@ -38,7 +38,7 @@
         filter_config={VendorCreditListConfig.filter_config()}
         party="vendor"
         value={@vendor_filter}
-        options={@filter_vendors}
+        party_source={{:vendor, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -90,7 +90,7 @@
           line_items={@line_items}
           items={@items}
           account_options={@account_options}
-          party_options={@form_vendors}
+          party_source={{:vendor, @tenant.id, @actor}}
           classes={@classes}
           locations={@locations}
           dimension_class={@dimension_class}

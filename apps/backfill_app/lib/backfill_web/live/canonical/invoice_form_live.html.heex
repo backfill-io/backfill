@@ -55,11 +55,7 @@
             id="customer-select"
             name="invoice[customer_id]"
             value={@form_data["customer_id"]}
-            options={
-              Enum.map(@customers, fn c ->
-                %{id: c.id, name: c.name, secondary: c.company_name || c.email}
-              end)
-            }
+            party_source={{:customer, @tenant.id, @actor}}
             placeholder="Search customers..."
             on_select="customer_selected"
             add_new_label="Add new customer"

@@ -80,8 +80,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
       |> assign(:memo_line_items, [])
       |> assign(:credit_applications, [])
       |> assign(:customer_filter, nil)
-      |> assign(:filter_customers, [])
-      |> assign(:form_customers, [])
       |> assign(:from_invoice_id, nil)
       |> assign(:credit_memo_action_command_key, Ecto.UUID.generate())
       |> assign(:credit_memo_bulk_command_key, Ecto.UUID.generate())
@@ -128,7 +126,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
             "customer_id" => ""
           })
           |> assign(from_invoice_id: nil, memo_customer: nil)
-          |> Data.load_form_customers()
           |> maybe_load_from_invoice(params)
       end
 
@@ -264,7 +261,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
     {:noreply,
      socket
-     |> Data.load_form_customers()
      |> DocumentFormHelpers.put_form_field("customer_id", customer.id)}
   end
 
@@ -344,6 +340,7 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
       {:ok, invoice} ->
         line_items =
           DocumentLineItems.load_for_edit(invoice.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: &LineItemsEditor.initial_line_item/0
           )
           |> DocumentLineItems.identify_lines()
@@ -449,7 +446,11 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
 
     DocumentFormTotals.customer_draft(
       socket.assigns,
-      socket.assigns[:memo_customer],
+      DocumentFormHelpers.load_customer(
+        params["customer_id"],
+        socket.assigns.tenant.id,
+        socket.assigns.actor
+      ),
       params["customer_id"],
       "issued_at"
     )

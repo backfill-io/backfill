@@ -6,14 +6,13 @@ defmodule BackfillWeb.Canonical.VendorBillLive.EditorForm do
 
   alias BackfillWeb.Components.DocumentLineForm
   alias BackfillWeb.Components.LineItemsColumns
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Bill Form Component
   # ============================================================================
 
   attr(:form, :any, required: true)
-  attr(:vendors, :list, required: true)
+  attr(:party_source, :any, required: true)
   attr(:items, :list, required: true)
   attr(:account_options, :list, required: true)
   attr(:line_items, :list, required: true)
@@ -60,11 +59,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.EditorForm do
             id="vendor-select"
             name="bill[vendor_id]"
             value={@form[:vendor_id].value}
-            options={
-                  Enum.map(@vendors, fn v ->
-                    %{id: v.id, name: v.name || v.email || truncate_id(v.id), secondary: v.email}
-                  end)
-                }
+            party_source={@party_source}
             on_select="vendor_selected"
             target={:vendor_bill_vendor}
             required

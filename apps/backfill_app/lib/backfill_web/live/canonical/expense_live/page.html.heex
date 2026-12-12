@@ -54,7 +54,7 @@
         filter_config={ExpenseListConfig.filter_config()}
         party="vendor"
         value={@vendor_filter}
-        options={@filter_vendors}
+        party_source={{:vendor, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -104,7 +104,7 @@
                 expense_account_options={@expense_account_options}
                 payment_account_id={@payment_account_id}
                 payment_account_options={@payment_account_options}
-                vendors={@vendors}
+                party_source={{:vendor, @tenant.id, @actor}}
                 selected_vendor_id={@selected_vendor_id}
                 line_items={@line_items}
                 currency={@form[:currency].value}

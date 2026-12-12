@@ -38,7 +38,7 @@
         filter_config={PurchaseOrderListConfig.filter_config()}
         party="vendor"
         value={@vendor_filter}
-        options={@filter_vendors}
+        party_source={{:vendor, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -86,7 +86,7 @@
             account_options={@account_options}
             line_visible_columns={@line_visible_columns}
             line_column_picker_open={@line_column_picker_open}
-            form_vendors={@form_vendors}
+            party_source={{:vendor, @tenant.id, @actor}}
             classes={@classes}
             locations={@locations}
             dimension_class={@dimension_class}

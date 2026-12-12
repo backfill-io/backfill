@@ -28,9 +28,7 @@
               id="customer-select"
               name="payment[customer_id]"
               value={@selected_customer_id}
-              options={Enum.map(@customers, fn c ->
-                %{id: c.id, name: c.name || c.email || truncate_id(c.source_id), secondary: c.email}
-              end)}
+              party_source={@party_source}
               placeholder="Search customers..."
               on_select="customer_selected"
               add_new_label="Add new customer"

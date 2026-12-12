@@ -14,7 +14,8 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
     router: BackfillWeb.Router
 
   alias Ash.Query
-  alias Backfill.Domains.{Ledger, Procurement}
+  alias Backfill.Domains.Procurement
+  alias Backfill.Finance.DirectoryList
   alias Backfill.Inbound.Finance.BillPaymentWorkflow
   alias BackfillWeb.Helpers.ListPage.Parsing
   alias BackfillWeb.SettlementErrors
@@ -44,21 +45,6 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
       socket
     else
       prefill_from_bill(socket, bill_id)
-    end
-  end
-
-  def load_vendors(socket) do
-    case Ledger.list_canonical_vendors(
-           tenant: socket.assigns.tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
-      {:ok, vendors} ->
-        socket
-        |> assign(:vendors, vendors)
-        |> assign(:filter_vendors, Enum.map(vendors, &%{id: to_string(&1.id), name: &1.name}))
-
-      _ ->
-        assign(socket, :vendors, [])
     end
   end
 
@@ -133,7 +119,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
               |> Map.put("bill_id", to_string(bill.id))
               |> Map.put("amount", bill.total_amount && Decimal.to_string(bill.total_amount))
               |> Map.put("currency", bill.currency)
-              |> Map.put("vendor_id", vendor_uuid(socket.assigns.vendors, bill.vendor_id))
+              |> Map.put("vendor_id", vendor_uuid(socket, bill.vendor_id))
 
             socket
             |> assign(:selected_bill, bill)
@@ -165,7 +151,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
           |> Map.put("bill_id", to_string(bill.id))
           |> Map.put("amount", bill.total_amount && Decimal.to_string(bill.total_amount))
           |> Map.put("currency", bill.currency)
-          |> Map.put("vendor_id", vendor_uuid(socket.assigns.vendors, bill.vendor_id))
+          |> Map.put("vendor_id", vendor_uuid(socket, bill.vendor_id))
 
         socket
         |> assign(:selected_bill, bill)
@@ -232,12 +218,15 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value
 
-  defp vendor_uuid(vendors, reference) do
-    case Enum.find(vendors, fn vendor ->
-           to_string(vendor.id) == to_string(reference) or vendor.source_id == reference
-         end) do
-      nil -> reference || ""
-      vendor -> to_string(vendor.id)
+  defp vendor_uuid(socket, reference) do
+    case DirectoryList.selected_party(
+           :bill_vendor,
+           socket.assigns.tenant.id,
+           socket.assigns.actor,
+           reference
+         ) do
+      nil -> ""
+      vendor -> vendor.id
     end
   end
 

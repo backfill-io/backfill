@@ -167,7 +167,8 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
     {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
     socket = :sys.get_state(view.pid).socket
     assert socket.assigns.selected_deposit.id == deposit.id
-    assert socket.assigns.versions != []
+    assert is_nil(socket.assigns.versions)
+    assert socket.assigns.journal_entries == []
 
     restricted =
       Phoenix.Component.assign(

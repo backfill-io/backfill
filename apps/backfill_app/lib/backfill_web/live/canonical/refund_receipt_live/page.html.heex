@@ -77,7 +77,7 @@
           <EditorForm.refund_receipt_form
             form={@form}
             form_mode={@form_mode}
-            form_customers={@form_customers}
+            party_source={{:customer, @tenant.id, @actor}}
             line_items={@line_items}
             items={@items}
             classes={@classes}

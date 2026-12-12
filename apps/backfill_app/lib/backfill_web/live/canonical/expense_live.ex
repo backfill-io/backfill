@@ -84,7 +84,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
      |> assign(:saved_views, [])
      |> assign(:selected_view_id, nil)
      |> assign(:show_save_modal, false)
-     |> assign(:vendors, [])
      |> assign(:selected_vendor_id, nil)
      |> allow_upload(:receipt,
        accept: ~w(.jpg .jpeg .png .gif .webp .pdf),
@@ -94,7 +93,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
      |> assign(:expense_account_options, [])
      |> assign(:payment_account_options, [])
      |> assign(:vendor_filter, nil)
-     |> assign(:filter_vendors, [])
      |> assign(:classes, [])
      |> assign(:locations, [])
      |> assign(:dimension_class, nil)
@@ -106,7 +104,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
          socket
          |> Data.load_expense_accounts()
          |> Data.load_payment_account_options()
-         |> Data.load_vendors()
          |> load_dimensions()
          |> load_saved_views()
        else
@@ -407,7 +404,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
   def handle_info({:party_created, %{party: vendor, party_type: :vendor}}, socket) do
     {:noreply,
      socket
-     |> Data.load_vendors()
      |> assign(:selected_vendor_id, vendor.id)}
   end
 

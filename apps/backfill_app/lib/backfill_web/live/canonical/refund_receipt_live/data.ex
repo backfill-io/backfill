@@ -4,14 +4,12 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
   @moduledoc false
 
   alias BackfillWeb.Components.LineItemsEditor
-  alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   import Phoenix.Component, only: [assign: 3, to_form: 1]
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
   use BackfillWeb, :verified_routes
-  require Ash.Query
-  alias Ash.Query
   alias Backfill.Domains.Procurement
+  alias Backfill.Finance.DirectoryList
   alias Backfill.Finance.SalesList
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.ListPage.Pagination
@@ -58,7 +56,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id, actor: socket.assigns.actor) do
       customer = load_customer(receipt.customer_id, tenant.id, socket.assigns[:actor])
 
       socket
@@ -70,7 +68,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
       |> assign(:refund_customer, customer)
       |> DocumentDetail.assign_lines(
         detail,
-        receipt,
         :detail_line_items,
         :refund_receipt_detail_calculation
       )
@@ -109,6 +106,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
 
         line_items =
           DocumentLineItems.load_for_edit(receipt.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: &new_refund_line/0
           )
           |> ensure_form_line_identities()
@@ -127,24 +125,10 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
     end
   end
 
-  defdelegate load_form_customers(socket), to: DocumentFormHelpers
-
   defp load_customers_for_receipts(receipts, tenant_id, actor) do
-    customer_ids =
-      receipts
-      |> Enum.map(& &1.customer_id)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    if customer_ids == [] do
-      %{}
-    else
-      Backfill.Resources.Finance.Customer
-      |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-      |> Query.filter(id in ^customer_ids)
-      |> Ash.read!()
-      |> Map.new(&{&1.id, &1})
-    end
+    Backfill.Resources.Finance.Customer
+    |> DirectoryList.page_parties(tenant_id, actor, Enum.map(receipts, & &1.customer_id))
+    |> Map.new(&{&1.id, &1})
   end
 
   defp group_receipts(receipts, "status") do

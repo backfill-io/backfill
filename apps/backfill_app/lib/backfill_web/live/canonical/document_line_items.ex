@@ -8,7 +8,6 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
   latest canonical version payload when needed.
   """
 
-  alias Backfill.Documents.LinesPersistence
   alias Backfill.Domains.Document
   alias Backfill.Provenance.InvoiceLineIdentity
   alias Backfill.Resources.DocumentLine
@@ -43,30 +42,31 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
     unless InvoiceLineIdentity.unstable_ui_key?(key), do: key
   end
 
-  def load_for_detail(document_id, tenant_id, payload, opts \\ []) do
-    case load_persisted_lines(document_id, tenant_id, opts) do
-      [] ->
-        payload
-        |> payload_lines(opts)
-        |> Enum.map(&to_detail_line_from_payload/1)
-
-      lines ->
-        Enum.map(lines, &to_detail_line_from_document_line/1)
-    end
+  def for_detail(%{lines: [], payload: payload}) do
+    payload
+    |> payload_lines([])
+    |> Enum.map(&to_detail_line_from_payload/1)
   end
 
-  def load_for_edit(document_id, tenant_id, opts \\ []) do
+  def for_detail(%{lines: lines}), do: Enum.map(lines, &to_detail_line_from_document_line/1)
+
+  def load_for_edit(document_id, tenant_id, opts) do
     dimension_keys = Keyword.get(opts, :dimension_keys, @line_dimension_keys)
+    read_opts = [tenant: tenant_id, actor: Keyword.fetch!(opts, :actor)]
+    detail = Document.load_document_detail!(document_id, %{include_related?: false}, read_opts)
 
     lines =
-      case load_persisted_lines(document_id, tenant_id, opts) do
-        [] ->
-          document_id
-          |> load_latest_payload_lines(tenant_id, opts)
+      case detail do
+        %{latest_version: nil} ->
+          []
+
+        %{lines: [], latest_version: version} ->
+          version
+          |> version_lines(document_id, read_opts, opts)
           |> Enum.reject(&calculation_owned_payload_line?/1)
           |> Enum.map(&to_form_line_from_payload/1)
 
-        lines ->
+        %{lines: lines} ->
           lines
           |> Enum.reject(&calculation_owned_document_line?/1)
           |> Enum.map(&to_form_line_from_document_line(&1, dimension_keys))
@@ -172,35 +172,6 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
       "dimensions" => line["dimensions"] || %{}
     }
     |> Map.merge(Map.take(line, @detail_passthrough_fields))
-  end
-
-  defp load_persisted_lines(document_id, tenant_id, opts) do
-    case LinesPersistence.load_lines_for_document(document_id, tenant_id) do
-      {:ok, lines} when lines != [] ->
-        if Keyword.get(opts, :sort_persisted, true) do
-          Enum.sort_by(lines, & &1.line_number)
-        else
-          lines
-        end
-
-      _ ->
-        []
-    end
-  end
-
-  defp load_latest_payload_lines(document_id, tenant_id, opts) do
-    read_opts = [tenant: tenant_id] ++ Keyword.take(opts, [:actor])
-
-    query = [
-      sort: [latest: :desc, recorded_at: :desc],
-      limit: 1,
-      select: [:payload, :document_type, :parent_version_id]
-    ]
-
-    case Document.list_document_versions(document_id, [query: query] ++ read_opts) do
-      {:ok, [version]} -> version_lines(version, document_id, read_opts, opts)
-      _ -> []
-    end
   end
 
   # Older PO approvals store only a header. Only inherit lines when both line fields are absent.

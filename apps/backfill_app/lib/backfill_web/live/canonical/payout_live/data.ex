@@ -12,11 +12,10 @@ defmodule BackfillWeb.Canonical.PayoutLive.Data do
 
   alias Ash.Query
   alias Backfill.Documents.ListPage
-  alias Backfill.Domains.{Document, Stripe}
+  alias Backfill.Domains.Stripe
   alias Backfill.Resources.Finance
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
-  alias BackfillWeb.Helpers.JournalEntries
   alias BackfillWeb.Helpers.ListPage.Filtering
   alias BackfillWeb.Helpers.ListPage.Pagination
 
@@ -47,19 +46,15 @@ defmodule BackfillWeb.Canonical.PayoutLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, versions} <- Document.list_document_versions(payout.id, tenant: tenant.id),
-         {:ok, detail} <- DocumentDetail.load(payout.id, tenant.id) do
-      journal_entries = JournalEntries.load_for_versions(versions, tenant.id)
+         {:ok, detail} <- DocumentDetail.load(payout.id, tenant.id, actor: socket.assigns.actor) do
       linked_payments = load_linked_payments(payout.source_id, tenant.id, socket.assigns[:actor])
 
       socket
-      |> assign(:selected_payout, payout)
+      |> DocumentDetail.assign_detail(detail, :selected_payout, payout)
       |> assign(
         :page_title,
         "Payout • #{payout.source_id || BackfillWeb.Helpers.Formatting.truncate_id(payout.id)}"
       )
-      |> assign(:versions, versions)
-      |> assign(:journal_entries, journal_entries)
       |> assign(:linked_payments, linked_payments)
       |> assign(:payout_breakdown, nil)
       |> assign(

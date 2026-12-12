@@ -14,7 +14,7 @@ defmodule BackfillWeb.Components.DocumentLineForm do
   attr(:id, :string, required: true)
   attr(:name, :string, required: true)
   attr(:value, :string, default: nil)
-  attr(:options, :list, required: true)
+  attr(:party_source, :any, required: true)
   attr(:target, :atom, required: true)
   attr(:on_select, :string, required: true)
   attr(:label, :string, default: nil)
@@ -31,7 +31,7 @@ defmodule BackfillWeb.Components.DocumentLineForm do
         <label class="block text-sm font-medium text-base-content/70 mb-1">
           {@label || @title} <span :if={@required} class="text-error">*</span>
         </label>
-        <.live_component module={SearchableSelect} id={@id} name={@name} value={@value} options={@options}
+        <.live_component module={SearchableSelect} id={@id} name={@name} value={@value} party_source={@party_source}
           placeholder={"Search #{@type}s..."} on_select={@on_select} add_new_label={"Add new #{@type}"}
           add_new_event="open_party_creator" add_new_payload={%{party_type: @type, target: @target}} allow_clear={@allow_clear} />
       </div>

@@ -37,7 +37,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
 
   def load_payments(socket) do
     tenant = socket.assigns.tenant
-    query = export_query(socket) |> Query.load(:customer)
+    customer = Query.select(Backfill.Resources.Finance.Customer, [:id, :name, :source_id, :email])
+    query = export_query(socket) |> Query.load(customer: customer)
 
     Pagination.load(
       socket,
@@ -129,31 +130,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   # ============================================================================
   # Form Data Loading
   # ============================================================================
-
-  def load_filter_customers(socket) do
-    tenant = socket.assigns.tenant
-
-    case Finance.list_canonical_customers(tenant: tenant.id, actor: socket.assigns[:actor]) do
-      {:ok, customers} ->
-        assign(
-          socket,
-          :filter_customers,
-          Enum.map(customers, &%{id: to_string(&1.id), name: &1.name})
-        )
-
-      _ ->
-        socket
-    end
-  end
-
-  def load_form_customers(socket) do
-    tenant = socket.assigns.tenant
-
-    case Finance.list_canonical_customers(tenant: tenant.id, actor: socket.assigns[:actor]) do
-      {:ok, customers} -> assign(socket, :customers, customers)
-      _ -> assign(socket, :customers, [])
-    end
-  end
 
   def load_deposit_account_options(socket) do
     options =

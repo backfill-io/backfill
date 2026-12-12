@@ -3,6 +3,8 @@
 defmodule BackfillWeb.Helpers.ActivityHelpersTest do
   use BackfillWeb.ConnCase, async: false
 
+  alias Backfill.Actor
+  alias Backfill.Documents.Versioning
   alias Backfill.TenantsFixtures
   alias BackfillWeb.Helpers.ActivityHelpers
 
@@ -11,6 +13,41 @@ defmodule BackfillWeb.Helpers.ActivityHelpersTest do
     Backfill.Repo.put_tenant(tenant.id)
 
     {:ok, tenant: tenant}
+  end
+
+  test "the activity tab loads all version summaries with the current actor", %{tenant: tenant} do
+    invoice = %{id: Ecto.UUID.generate(), document_date: ~D[2025-03-04]}
+
+    [first, second] =
+      for amount <- ["10.00", "15.00"] do
+        {:ok, version} =
+          Versioning.create_version(invoice, "finance.invoice", tenant.id,
+            payload_map: %{"total_amount" => amount}
+          )
+
+        version
+      end
+
+    unloaded = socket(tenant, %{versions: nil})
+    assert {:noreply, loaded} = ActivityHelpers.open_activity(unloaded, "invoice", invoice.id)
+    assert loaded.assigns.active_tab == "activity"
+
+    assert [
+             %{type: :version, version_number: 2, data: latest},
+             %{type: :version, version_number: 1, data: initial}
+           ] = loaded.assigns.activity_timeline
+
+    assert latest.id == second.id
+    assert latest.latest
+    assert latest.parent_version_id == first.id
+    assert initial.id == first.id
+    refute initial.latest
+    refute Ash.Resource.selected?(latest, :payload)
+
+    foreign = Actor.for_api_client(TenantsFixtures.tenant_fixture(), scopes: ["finance:read"])
+    denied = Phoenix.Component.assign(loaded, :actor, foreign)
+    assert {:noreply, denied} = ActivityHelpers.open_activity(denied, "invoice", invoice.id)
+    assert denied.assigns.activity_timeline == []
   end
 
   describe "load_activity_timeline/4" do
@@ -52,7 +89,7 @@ defmodule BackfillWeb.Helpers.ActivityHelpersTest do
           %{
             __changed__: %{},
             tenant: tenant,
-            actor: nil
+            actor: Actor.for_api_client(tenant, scopes: ["finance:read"])
           },
           assigns
         )

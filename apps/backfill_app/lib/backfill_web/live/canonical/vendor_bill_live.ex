@@ -82,6 +82,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
      |> assign(:activity_timeline, [])
      |> assign(:bill_payments, [])
      |> assign(:vendors, [])
+     |> assign(:bill_vendor, nil)
      |> assign(:line_items, [])
      |> assign(:bill_line_items, [])
      |> assign(:items, [])
@@ -103,14 +104,11 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
      )
      |> assign(:vendor_bill_action_command_key, Ecto.UUID.generate())
      |> assign(:vendor_filter, nil)
-     |> assign(:filter_vendors, [])
      |> assign(:saved_views, [])
      |> DocumentFormTotals.assign_defaults()
      |> then(fn socket ->
        if connected?(socket) do
-         socket
-         |> Data.load_vendors()
-         |> load_saved_views()
+         load_saved_views(socket)
        else
          socket
        end
@@ -137,7 +135,9 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
           |> assign(:form_mode, :new)
           |> assign(
             :form,
-            to_form(default_form_data(socket.assigns.selected_tenant.functional_currency))
+            default_form_data(socket.assigns.selected_tenant.functional_currency)
+            |> Map.put("vendor_id", params["vendor_id"] || "")
+            |> to_form()
           )
           |> assign(
             :line_items,
@@ -459,14 +459,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
 
   @impl true
   def handle_info({:party_created, %{party: vendor, party_type: :vendor}}, socket) do
-    {:noreply,
-     socket
-     |> Data.load_vendors()
-     |> assign(
-       :form,
-       # Vendor bill selectors are keyed by canonical vendor source_id.
-       to_form(Map.put(socket.assigns.form.source, "vendor_id", vendor.source_id))
-     )}
+    {:noreply, DocumentFormHelpers.put_form_field(socket, "vendor_id", vendor.id)}
   end
 
   @impl true
@@ -489,7 +482,13 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
 
   defp build_calculation_draft(socket) do
     params = socket.assigns.form.params || %{}
-    vendor = Views.find_vendor(%{vendor_id: params["vendor_id"]}, socket.assigns[:vendors] || [])
+
+    vendor =
+      DocumentFormHelpers.load_vendor(
+        params["vendor_id"],
+        socket.assigns.tenant.id,
+        socket.assigns.actor
+      )
 
     DocumentFormTotals.vendor_draft(
       socket.assigns.line_items,

@@ -202,6 +202,57 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
       assert row["effective_date"] == "2026-05-01"
     end
 
+    test "list, order and detail use the invoice due date when there is no version", %{
+      conn: conn,
+      tenant: tenant,
+      invoice: invoice
+    } do
+      invoice
+      |> Ash.Changeset.for_update(:update, %{
+        due_date: ~D[2026-05-16],
+        effective_date: ~D[2026-04-01]
+      })
+      |> Ash.update!(tenant: tenant.id, authorize?: false)
+
+      {:ok, sooner} =
+        create_canonical_invoice(
+          %{
+            tenant_id: tenant.id,
+            source_system: "test",
+            source_id: Ecto.UUID.generate(),
+            document_type: "invoice",
+            document_number: "INV-DUE-FIRST",
+            approval_status: :approved,
+            payment_status: :unpaid,
+            currency: "USD",
+            total_amount: Decimal.new("10.00"),
+            document_date: ~D[2026-04-02],
+            effective_date: ~D[2026-04-02],
+            due_date: ~D[2026-05-10],
+            recorded_at: @recorded_at
+          },
+          tenant: tenant.id
+        )
+
+      html = invoices_index_html(conn, "/invoices?sort=due_date:asc")
+      {first, _} = :binary.match(html, sooner.document_number)
+      {second, _} = :binary.match(html, invoice.document_number)
+      assert first < second
+
+      cell =
+        html |> LazyHTML.from_fragment() |> LazyHTML.query_by_id("invoice-#{invoice.id}-due_date")
+
+      assert LazyHTML.text(cell) =~ "May 16, 2026"
+
+      detail =
+        conn
+        |> invoice_detail_html(invoice)
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query_by_id("invoice-detail-due-date")
+
+      assert LazyHTML.text(detail) =~ "May 16, 2026"
+    end
+
     test "sorts by latest invoice due date", %{
       conn: conn,
       tenant: tenant,

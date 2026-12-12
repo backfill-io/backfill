@@ -5,6 +5,7 @@ defmodule BackfillWeb.ListPageStateTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Documents.Versioning
   alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.FinanceFixtures
   alias Backfill.Inbound.Finance.QuoteWorkflow
@@ -144,7 +145,194 @@ defmodule BackfillWeb.ListPageStateTest do
     end
   end
 
-  test "a populated quote list reads customers once per render for rows and filter choices",
+  test "a large directory stays off the invoice page until searched, including on reconnect",
+       ctx do
+    seed_directory(ctx.tenant, 9_999)
+    customer = customer!(ctx.tenant, "Sample Customer")
+    recurring = customer!(ctx.tenant, "Recurring Customer")
+    invoice = invoice!(ctx.tenant, "SMALL-PAGE", customer.id)
+
+    for n <- 1..49, do: invoice!(ctx.tenant, "REPEAT-#{n}", recurring.id)
+
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.capture_directory/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    conn = get(ctx.conn, "/invoices")
+
+    assert html_response(conn, 200)
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query_by_id("invoice-#{invoice.id}-customer")
+           |> LazyHTML.text() =~ customer.name
+
+    assert_received {:directory, 2, query}
+    refute query =~ "metadata"
+    refute_received {:directory, _, _}
+
+    {:ok, view, _} = live(conn)
+    assert has_element?(view, "#invoice-#{invoice.id}-customer", customer.name)
+    assert length(assigns(view).invoices) == 50
+
+    assert Enum.sort(assigns(view).customers) ==
+             Enum.sort([
+               %{id: customer.id, name: customer.name},
+               %{id: recurring.id, name: recurring.name}
+             ])
+
+    assert_received {:directory, 2, _}
+    refute_received {:directory, _, _}
+
+    input = element(view, "#filter-customer-select-input")
+    render_focus(input)
+    assert_received {:directory, 50, query}
+    assert query =~ "LIMIT"
+    refute query =~ "metadata"
+    refute has_element?(view, "#filter-customer-select-dropdown [phx-value-id='#{customer.id}']")
+
+    render_hook(input, "search", %{"value" => "sAMpLe"})
+    assert_received {:directory, 1, _}
+
+    assert has_element?(
+             view,
+             "#filter-customer-select-input[aria-activedescendant=filter-customer-select-dropdown-option-0]"
+           )
+
+    render_hook(input, "keydown", %{"key" => "Enter"})
+
+    assert has_element?(
+             view,
+             "#filter-customer-select-input[data-selected-label='Sample Customer']"
+           )
+
+    assert assigns(view).customer_filter == customer.id
+    assert_received {:directory, 1, _}
+    assert_received {:directory, 1, _}
+    refute_received {:directory, _, _}
+
+    render_patch(view, "/invoices?customer_id=#{customer.id}&q=no-matches")
+    refute has_element?(view, "#invoice-#{invoice.id}-customer")
+    assert has_element?(view, "#filter-customer-select-input[value='Sample Customer']")
+    refute_received {:directory, _, _}
+  end
+
+  test "off-page invoice resolves its customer and defers ledger and history in both phases",
+       ctx do
+    customer = customer!(ctx.tenant, "Off-page customer")
+    invoice = invoice!(ctx.tenant, "OFF-PAGE", customer.id)
+    second = invoice!(ctx.tenant, "NEXT")
+
+    for description <- ["Original", "Corrected"] do
+      assert {:ok, _} =
+               Versioning.create_version(invoice, "finance.invoice", ctx.tenant.id,
+                 payload_map: %{
+                   "total_amount" => "100.00",
+                   "lines" => [
+                     %{"description" => description, "amount" => "100.00", "item_id" => "legacy"}
+                   ]
+                 }
+               )
+    end
+
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(handler, [:backfill, :repo, :query], &__MODULE__.capture_detail/4, self())
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    conn = get(ctx.conn, "/invoices/#{invoice.id}?q=no-matches")
+    assert html_response(conn, 200) =~ "Corrected"
+    assert_overview_reads()
+
+    {:ok, view, _} = live(conn)
+    assert assigns(view).customers == []
+    assert assigns(view).invoice_customer.id == customer.id
+    assert [%{"description" => "Corrected"}] = assigns(view).invoice_line_items
+    assert_overview_reads()
+
+    render_click(view, "change_tab", %{"tab" => "ledger"})
+    assert_received {:details, "finance_journal_entries", 0}
+    refute_received {:details, _, _}
+
+    render_click(view, "change_tab", %{"tab" => "activity"})
+    assert_received {:details, "canonical_versions", 2}
+    assert_received {:details, "audit_logs", _}
+    assert Enum.count(assigns(view).activity_timeline, &(&1.type == :version)) == 2
+
+    render_patch(view, "/invoices/#{second.id}?q=no-matches")
+    assert assigns(view).selected_invoice.id == second.id
+    refute Enum.any?(assigns(view).activity_timeline, &(&1.type == :version))
+  end
+
+  defp assert_overview_reads do
+    assert_received {:details, "canonical_versions", 1}
+    assert_received {:details, "document_lines", 0}
+    refute_received {:details, _, _}
+  end
+
+  def capture_detail(_, _, %{source: source, result: {:ok, %{num_rows: rows}}}, receiver)
+      when source in ~w(canonical_versions document_lines finance_journal_entries audit_logs) do
+    send(receiver, {:details, source, rows})
+  end
+
+  def capture_detail(_, _, _, _), do: :ok
+
+  test "invoice editor resolves deep links and only loads the chosen customer's addresses", ctx do
+    seed_directory(ctx.tenant)
+    customer = customer!(ctx.tenant, "Sample Editor Customer")
+    {:ok, view, _} = live(ctx.conn, "/invoices/new?customer_id=#{customer.id}")
+
+    assert has_element?(
+             view,
+             "#customer-select-input[data-selected-label='Sample Editor Customer']"
+           )
+
+    assert assigns(view).selected_customer.id == customer.id
+    assert is_list(assigns(view).selected_customer.addresses)
+    refute Map.has_key?(assigns(view), :customers)
+
+    input = element(view, "#customer-select-input")
+    render_hook(input, "search", %{"value" => "special_100%"})
+    render_hook(input, "keydown", %{"key" => "Enter"})
+    assert has_element?(view, "#customer-select-input[data-selected-label='Directory 9999']")
+    assert assigns(view).selected_customer.name == "Directory 9999"
+    assert is_list(assigns(view).selected_customer.addresses)
+  end
+
+  def capture_directory(
+        _,
+        _,
+        %{source: "finance_customers", query: query, result: {:ok, %{num_rows: count}}},
+        receiver
+      ) do
+    send(receiver, {:directory, count, query})
+  end
+
+  def capture_directory(_, _, _, _), do: :ok
+
+  defp seed_directory(tenant, count \\ 10_000) do
+    Backfill.Repo.with_tenant(tenant.id, fn ->
+      Backfill.Repo.query!(
+        """
+        INSERT INTO finance_customers (id, tenant_id, source_system, source_id, name, company_name, inserted_at, updated_at)
+        SELECT gen_random_uuid(), $1::text::uuid, 'test', 'directory-' || n, 'Directory ' || n,
+               CASE WHEN n = 9999 THEN 'special_100%' ELSE 'specialx1000' END, now(), now()
+        FROM generate_series(1, $2::integer) AS n
+        """,
+        [tenant.id, count]
+      )
+    end)
+  end
+
+  test "a populated quote list batches customer labels once per render",
        ctx do
     customer = customer!(ctx.tenant)
     actor = Backfill.Actor.new(ctx.user, ctx.tenant, ctx.tenant_user)

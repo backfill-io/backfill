@@ -19,7 +19,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.EditorForm do
   attr(:account_options, :list, default: [])
   attr(:line_visible_columns, :list, required: true)
   attr(:line_column_picker_open, :boolean, default: false)
-  attr(:form_vendors, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:classes, :list, default: [])
   attr(:locations, :list, default: [])
   attr(:dimension_class, :string, default: nil)
@@ -56,7 +56,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.EditorForm do
             id="form-vendor-select"
             name="po[vendor_id]"
             value={@form[:vendor_id].value}
-            options={@form_vendors}
+            party_source={@party_source}
             on_select="form_vendor_selected"
             target={:purchase_order_vendor}
             required

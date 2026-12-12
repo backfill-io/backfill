@@ -8,15 +8,19 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
   both audit events and canonical versions, then merge them into a single timeline.
   """
 
-  require Ash.Query
   require Logger
 
   alias Backfill.Audit.ActivityTimeline
-  alias Backfill.Domains.Platform
+  alias Backfill.Domains.{Document, Platform}
+
+  # Expanding a version fetches its diff separately. The timeline only needs summaries.
+  @version_fields ~w(id parent_version_id version_type latest recorded_at inserted_at changes
+                     total_amount currency)a
 
   def open_activity(socket, resource_type, resource_id) do
     {:noreply,
      socket
+     |> Phoenix.Component.assign(:activity_resource_type, resource_type)
      |> load_activity_timeline(resource_type, resource_id)
      |> Phoenix.Component.assign(:active_tab, "activity")}
   end
@@ -26,9 +30,7 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
   a timeline, and assigns to `@activity_timeline` on the socket.
   """
   def load_activity_timeline(socket, resource_type, resource_id, opts \\ []) do
-    tenant_id = socket.assigns.tenant.id
-    actor = socket.assigns[:actor]
-    ash_opts = ash_opts(tenant_id, actor)
+    ash_opts = [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor, authorize?: true]
 
     audit_events =
       case Platform.list_audit_logs_for_resource(resource_type, resource_id, ash_opts) do
@@ -43,32 +45,19 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
           []
       end
 
-    versions = versions_for_activity(socket, resource_id, tenant_id, actor, opts)
+    versions =
+      Keyword.get_lazy(opts, :versions, fn ->
+        socket.assigns[:versions] || load_versions(resource_id, ash_opts)
+      end)
 
     timeline = ActivityTimeline.build(audit_events, versions)
     Phoenix.Component.assign(socket, :activity_timeline, timeline)
   end
 
-  defp versions_for_activity(socket, resource_id, tenant_id, actor, opts) do
-    cond do
-      Keyword.has_key?(opts, :versions) ->
-        Keyword.fetch!(opts, :versions)
+  defp load_versions(resource_id, ash_opts) do
+    opts = Keyword.put(ash_opts, :query, select: @version_fields)
 
-      is_list(socket.assigns[:versions]) ->
-        socket.assigns.versions
-
-      true ->
-        load_versions(resource_id, tenant_id, actor)
-    end
-  end
-
-  defp load_versions(resource_id, tenant_id, actor) do
-    Backfill.Resources.CanonicalVersion
-    |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(document_id == ^resource_id)
-    |> Ash.Query.sort(inserted_at: :desc)
-    |> Ash.read(ash_opts(tenant_id, actor))
-    |> case do
+    case Document.list_document_versions(resource_id, opts) do
       {:ok, versions} ->
         versions
 
@@ -77,7 +66,4 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
         []
     end
   end
-
-  defp ash_opts(tenant_id, nil), do: [tenant: tenant_id, authorize?: false]
-  defp ash_opts(tenant_id, actor), do: [tenant: tenant_id, actor: actor]
 end

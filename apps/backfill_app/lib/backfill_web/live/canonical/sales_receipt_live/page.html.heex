@@ -38,7 +38,7 @@
         filter_config={SalesReceiptListConfig.filter_config()}
         party="customer"
         value={@customer_filter}
-        options={@filter_customers}
+        party_source={{:customer, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -92,7 +92,7 @@
               name="sales_receipt"
               form={@form}
               customer_id={@customer_id}
-              customer_options={@form_customers}
+              party_source={{:customer, @tenant.id, @actor}}
               customer_target={:sales_receipt_customer}
               recover="recover"
               line_items={@line_items}

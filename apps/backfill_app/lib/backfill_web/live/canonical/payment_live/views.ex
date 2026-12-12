@@ -166,7 +166,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   attr(:form, :any, required: true)
   attr(:form_mode, :atom, required: true)
-  attr(:customers, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:selected_customer_id, :string, default: "")
   attr(:invoice_page, :integer, required: true)
   attr(:more_invoices?, :boolean, required: true)

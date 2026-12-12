@@ -14,7 +14,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentEditor
-  alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [load_customer: 3, get_customer_name: 2]
@@ -63,14 +62,19 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(quote.id, tenant.id) do
-      customer = load_customer(detail.payload["customer_id"], tenant.id, socket.assigns[:actor])
+         {:ok, detail} <- DocumentDetail.load(quote.id, tenant.id, actor: socket.assigns.actor) do
+      customer =
+        load_customer(
+          detail.payload["customer_id"] || quote.customer_id,
+          tenant.id,
+          socket.assigns.actor
+        )
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_quote, quote)
       |> assign(:page_title, "Quote • #{quote.document_number || truncate_id(quote.id)}")
       |> assign(:quote_customer, customer)
-      |> DocumentDetail.assign_lines(detail, quote, :quote_line_items, :quote_detail_calculation)
+      |> DocumentDetail.assign_lines(detail, :quote_line_items, :quote_detail_calculation)
     else
       {:error, _} ->
         socket
@@ -94,7 +98,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
         |> DocumentEditor.edit_document_lines(:selected_quote, quote, form_data,
           dimension_keys: :accounting
         )
-        |> load_form_customers()
 
       {:error, _} ->
         socket
@@ -102,6 +105,4 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
         |> push_navigate(to: ~p"/quotes")
     end
   end
-
-  defdelegate load_form_customers(socket), to: DocumentFormHelpers
 end

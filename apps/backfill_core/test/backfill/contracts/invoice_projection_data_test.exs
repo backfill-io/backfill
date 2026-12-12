@@ -5,6 +5,13 @@ defmodule Backfill.Contracts.InvoiceProjectionDataTest do
 
   alias Backfill.Contracts.Surface.InvoiceProjectionData
 
+  test "lightweight list dates preserve the projection's due date fallbacks" do
+    invoice = %{due_date: ~D[2026-05-16], effective_date: ~D[2026-05-01]}
+    assert InvoiceProjectionData.due_at(invoice, ~D[2026-05-20]) == ~D[2026-05-20]
+    assert InvoiceProjectionData.due_at(invoice, nil) == ~D[2026-05-16]
+    assert InvoiceProjectionData.due_at(%{invoice | due_date: nil}, nil) == ~D[2026-05-01]
+  end
+
   test "projects payment due date and balance due from canonical list sources" do
     projection =
       InvoiceProjectionData.from_document(

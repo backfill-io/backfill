@@ -8,9 +8,10 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   use BackfillWeb, :verified_routes
   require Ash.Query
   alias Ash.Query
-  alias Backfill.Domains.Ledger
   alias Backfill.Domains.Procurement
+  alias Backfill.Finance.DirectoryList
   alias Backfill.Finance.PurchasingList
+  alias Backfill.Resources.Finance.Vendor
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
@@ -30,7 +31,18 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   end
 
   def load_bills(socket) do
-    Pagination.load(socket, build_export_query(socket), :bills)
+    Pagination.load(socket, build_export_query(socket), [bills: [], vendors: []], fn socket,
+                                                                                     bills ->
+      vendors =
+        DirectoryList.page_parties(
+          Vendor,
+          socket.assigns.tenant.id,
+          socket.assigns.actor,
+          Enum.map(bills, & &1.vendor_id)
+        )
+
+      socket |> assign(:bills, bills) |> assign(:vendors, vendors)
+    end)
   end
 
   def load_bill_detail(socket, bill_id) do
@@ -41,13 +53,22 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(bill.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(bill.id, tenant.id, actor: socket.assigns.actor) do
       bill_payments = load_bill_payments(bill.id, tenant.id, socket.assigns[:actor])
-      line_items = DocumentLineItems.load_for_detail(bill.id, tenant.id, detail.payload)
+      line_items = DocumentLineItems.for_detail(detail)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_bill, bill)
       |> assign(:page_title, "Vendor Bill • #{bill.document_number || truncate_id(bill.id)}")
+      |> assign(
+        :bill_vendor,
+        DirectoryList.selected_party(
+          :bill_vendor,
+          tenant.id,
+          socket.assigns.actor,
+          bill.vendor_id
+        )
+      )
       |> assign(:bill_payments, bill_payments)
       |> assign(:bill_line_items, line_items)
       |> assign(
@@ -61,21 +82,6 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
         |> assign(:selected_bill, nil)
         |> assign(:bill_line_items, [])
         |> assign(:bill_detail_calculation, nil)
-    end
-  end
-
-  def load_vendors(socket) do
-    case Ledger.list_canonical_vendors(
-           tenant: socket.assigns.tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
-      {:ok, vendors} ->
-        socket
-        |> assign(:vendors, vendors)
-        |> assign(:filter_vendors, Enum.map(vendors, &%{id: to_string(&1.id), name: &1.name}))
-
-      _ ->
-        assign(socket, :vendors, [])
     end
   end
 
@@ -111,6 +117,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
 
         lines =
           DocumentLineItems.load_for_edit(bill.id, socket.assigns.tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: fn -> LineItemsEditor.initial_line_item(0) end
           )
           |> DocumentLineItems.identify_lines()

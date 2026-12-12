@@ -3,104 +3,93 @@
 defmodule BackfillWeb.Helpers.JournalEntriesTest do
   use Backfill.DataCase, async: true
 
-  alias BackfillWeb.Helpers.JournalEntries
-  alias Backfill.Domains.Ledger
   import Backfill.TenantsFixtures
 
-  describe "load_for_versions/2" do
-    test "returns empty list for empty versions" do
-      tenant = tenant_fixture()
-      assert JournalEntries.load_for_versions([], tenant.id) == []
+  alias Backfill.Actor
+  alias Backfill.Documents.Versioning
+  alias Backfill.Domains.Ledger
+  alias BackfillWeb.Helpers.ListPage.Events
+  alias Phoenix.LiveView.Socket
+
+  test "the ledger tab includes older versions and their accounts only for the selected document" do
+    tenant = tenant_fixture()
+    invoice = %{id: Ecto.UUID.generate(), document_date: ~D[2025-03-04]}
+    account = account(tenant)
+    first = create_entry(tenant, account, invoice, "100.00")
+    second = create_entry(tenant, account, invoice, "110.00")
+    other = %{invoice | id: Ecto.UUID.generate()}
+    create_entry(tenant, account, other, "120.00")
+
+    socket = %Socket{
+      assigns: %{
+        __changed__: %{},
+        actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
+        tenant: tenant,
+        detail_record_key: :selected_invoice,
+        selected_invoice: invoice,
+        journal_entries: []
+      }
+    }
+
+    assert {:noreply, overview} = Events.change_tab(socket, %{"tab" => "overview"})
+    assert overview.assigns.journal_entries == []
+
+    assert {:noreply, ledger} = Events.change_tab(overview, %{"tab" => "ledger"})
+    assert ledger.assigns.active_tab == "ledger"
+    entries = ledger.assigns.journal_entries
+    assert Enum.sort(Enum.map(entries, & &1.id)) == Enum.sort([first.id, second.id])
+
+    for entry <- entries do
+      assert length(entry.lines) == 2
+      assert Enum.all?(entry.lines, &(&1.account.id == account.id && &1.account.name == "Cash"))
     end
 
-    test "returns empty list when versions have no journal entries" do
-      tenant = tenant_fixture()
-
-      # Create a fake version struct (no actual DB record needed)
-      versions = [
-        %{id: Ecto.UUID.generate()},
-        %{id: Ecto.UUID.generate()}
-      ]
-
-      assert JournalEntries.load_for_versions(versions, tenant.id) == []
+    for actor <- [
+          Actor.for_api_client(tenant, scopes: ["banking:read"]),
+          Actor.for_api_client(tenant_fixture(), scopes: ["finance:read"]),
+          nil
+        ] do
+      denied = Phoenix.Component.assign(ledger, :actor, actor)
+      assert {:noreply, result} = Events.change_tab(denied, %{"tab" => "ledger"})
+      assert result.assigns.journal_entries == []
     end
   end
 
-  describe "load_for_version_ids/2" do
-    test "returns empty list for empty version ids" do
-      tenant = tenant_fixture()
-      assert JournalEntries.load_for_version_ids([], tenant.id) == []
-    end
+  defp account(tenant) do
+    Ledger.create_canonical_account!(
+      %{
+        tenant_id: tenant.id,
+        name: "Cash",
+        type: "asset",
+        source_system: "manual",
+        source_id: "test_cash_#{Ecto.UUID.generate()}",
+        active: true
+      },
+      tenant: tenant.id
+    )
+  end
 
-    test "returns empty list when no matching journal entries exist" do
-      tenant = tenant_fixture()
-      version_ids = [Ecto.UUID.generate(), Ecto.UUID.generate()]
+  defp create_entry(tenant, account, invoice, amount) do
+    {:ok, version} =
+      Versioning.create_version(invoice, "finance.invoice", tenant.id,
+        payload_map: %{"total_amount" => amount}
+      )
 
-      assert JournalEntries.load_for_version_ids(version_ids, tenant.id) == []
-    end
+    line = %{tenant_id: tenant.id, account_id: account.id}
 
-    test "loads journal entries with accounts for version" do
-      tenant = tenant_fixture()
-
-      # Create an account
-      {:ok, account} =
-        Ledger.create_canonical_account(
-          %{
-            tenant_id: tenant.id,
-            name: "Cash",
-            code: "1000",
-            type: "asset",
-            source_system: "manual",
-            source_id: "test_cash_#{Ecto.UUID.generate()}",
-            active: true
-          },
-          tenant: tenant.id
-        )
-
-      # Create a journal entry directly (without a real canonical version)
-      version_id = Ecto.UUID.generate()
-
-      {:ok, entry} =
-        Ledger.create_journal_entry(
-          %{
-            tenant_id: tenant.id,
-            canonical_document_version_id: version_id,
-            entry_date: Date.utc_today(),
-            status: :posted,
-            memo: "Test entry",
-            lines: [
-              %{
-                tenant_id: tenant.id,
-                account_id: account.id,
-                line_number: 1,
-                debit_amount: Decimal.new("100.00"),
-                credit_amount: nil,
-                memo: "Debit"
-              },
-              %{
-                tenant_id: tenant.id,
-                account_id: account.id,
-                line_number: 2,
-                debit_amount: nil,
-                credit_amount: Decimal.new("100.00"),
-                memo: "Credit"
-              }
-            ]
-          },
-          tenant: tenant.id
-        )
-
-      # Load entries
-      [loaded_entry] = JournalEntries.load_for_version_ids([version_id], tenant.id)
-
-      assert loaded_entry.id == entry.id
-      assert loaded_entry.status == :posted
-      assert length(loaded_entry.lines) == 2
-
-      # Verify account is loaded on lines
-      line = hd(loaded_entry.lines)
-      assert line.account.name == "Cash"
-      assert line.account.code == "1000"
-    end
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tenant.id,
+        canonical_document_version_id: version.id,
+        entry_date: invoice.document_date,
+        status: :posted,
+        memo: "Test entry",
+        lines: [
+          Map.merge(line, %{line_number: 1, debit_amount: Decimal.new(amount)}),
+          Map.merge(line, %{line_number: 2, credit_amount: Decimal.new(amount)})
+        ]
+      },
+      tenant: tenant.id
+    )
   end
 end

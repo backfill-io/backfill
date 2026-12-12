@@ -38,7 +38,7 @@
         filter_config={CreditMemoListConfig.filter_config()}
         party="customer"
         value={@customer_filter}
-        options={@filter_customers}
+        party_source={{:customer, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -88,7 +88,7 @@
           form={@form}
           line_items={@line_items}
           items={@items}
-          party_options={@form_customers}
+          party_source={{:customer, @tenant.id, @actor}}
           classes={@classes}
           locations={@locations}
           dimension_class={@dimension_class}

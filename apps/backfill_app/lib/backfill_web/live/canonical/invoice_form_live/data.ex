@@ -13,8 +13,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
-  require Ash.Query
-
   alias Backfill.Domains.{Document, Finance, Procurement}
   alias Backfill.Provenance.InvoiceLineIdentity
   alias BackfillWeb.Canonical.InvoiceFormLive.Form
@@ -26,30 +24,9 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
   # Data Loading
   # ============================================================================
 
-  def load_customers(socket) do
-    tenant = socket.assigns.tenant
-
-    customers =
-      Backfill.Resources.Finance.Customer
-      |> Ash.Query.for_read(:read, %{}, actor: socket.assigns[:actor], tenant: tenant.id)
-      |> Ash.Query.sort(name: :asc)
-      |> Ash.Query.load(:addresses)
-      |> Ash.read!()
-
-    assign(socket, :customers, customers)
-  end
-
-  def load_items(socket) do
-    tenant = socket.assigns.tenant
-
-    items =
-      Backfill.Resources.Finance.Item
-      |> Ash.Query.filter(active == true)
-      |> Ash.Query.sort(name: :asc)
-      |> Ash.read!(tenant: tenant.id)
-
-    assign(socket, :items, items)
-  end
+  defdelegate load_items(socket),
+    to: BackfillWeb.Live.Canonical.DocumentFormHelpers,
+    as: :load_active_items
 
   def update_selected_customer(socket, customer_id) when customer_id in ["", nil] do
     form_data = Map.put(socket.assigns.form_data, "customer_id", nil)
@@ -60,7 +37,16 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
   end
 
   def update_selected_customer(socket, customer_id) do
-    customer = Enum.find(socket.assigns.customers, &(&1.id == customer_id))
+    customer =
+      case Finance.get_canonical_customer(customer_id,
+             tenant: socket.assigns.tenant.id,
+             actor: socket.assigns.actor,
+             load: [:addresses]
+           ) do
+        {:ok, customer} -> customer
+        {:error, _} -> nil
+      end
+
     form_data = Map.put(socket.assigns.form_data, "customer_id", customer_id)
 
     socket
@@ -82,7 +68,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
              actor: socket.assigns[:actor]
            ),
          {:ok, latest_version} <-
-           Document.get_latest_document_version(invoice.id, tenant: tenant.id) do
+           Document.get_latest_document_version(invoice.id,
+             tenant: tenant.id,
+             actor: socket.assigns.actor
+           ) do
       payload = latest_version.payload || %{}
       metadata = payload["metadata"] || %{}
 
@@ -97,7 +86,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
         "issued_at" => format_date_for_input(payload["issued_at"] || invoice.document_date),
         "due_at" => format_date_for_input(payload["due_at"] || invoice.effective_date),
         "terms" => terms,
-        "customer_id" => payload["customer_id"]
+        "customer_id" => payload["customer_id"] || invoice.customer_id
       }
 
       lines = parse_payload_lines(payload["lines"] || [], preserve_identity?: true)
@@ -152,7 +141,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
              actor: socket.assigns[:actor]
            ),
          {:ok, latest_version} <-
-           Document.get_latest_document_version(source_invoice.id, tenant: tenant.id) do
+           Document.get_latest_document_version(source_invoice.id,
+             tenant: tenant.id,
+             actor: socket.assigns.actor
+           ) do
       payload = latest_version.payload || %{}
       metadata = payload["metadata"] || %{}
 
@@ -179,14 +171,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
       lines = parse_payload_lines(payload["lines"] || [])
       lines = if Enum.empty?(lines), do: [initial_line_item(0)], else: lines
 
-      # Find selected customer
-      selected_customer =
-        if customer_id do
-          Enum.find(socket.assigns.customers, &(&1.id == customer_id))
-        else
-          nil
-        end
-
       socket
       |> assign(:invoice, nil)
       |> assign(:latest_version, nil)
@@ -194,7 +178,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
       |> assign(:line_items, lines)
       |> assign(:existing_attachment, nil)
       |> assign(:selected_id, nil)
-      |> assign(:selected_customer, selected_customer)
+      |> update_selected_customer(customer_id)
     else
       {:error, _} ->
         socket
@@ -242,13 +226,6 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
         "customer_id" => customer_id
       }
 
-      selected_customer =
-        if customer_id do
-          Enum.find(socket.assigns.customers, &(&1.id == customer_id))
-        else
-          nil
-        end
-
       socket
       |> assign(:invoice, nil)
       |> assign(:latest_version, nil)
@@ -256,7 +233,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
       |> assign(:line_items, lines)
       |> assign(:existing_attachment, nil)
       |> assign(:selected_id, nil)
-      |> assign(:selected_customer, selected_customer)
+      |> update_selected_customer(customer_id)
       |> assign(:from_quote_id, quote.id)
     else
       {:error, _} ->

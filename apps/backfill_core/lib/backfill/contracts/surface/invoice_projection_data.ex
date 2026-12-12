@@ -12,14 +12,18 @@ defmodule Backfill.Contracts.Surface.InvoiceProjectionData do
   alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
   alias Decimal, as: D
 
+  @doc "Resolve the invoice due date from a lightweight version read or a full projection."
+  def due_at(document, version_due_at) do
+    version_due_at || Map.get(document, :due_at) || Map.get(document, :due_date) ||
+      Map.get(document, :effective_date)
+  end
+
   def from_document(document, opts \\ []) do
     lines = Keyword.get(opts, :lines, Map.get(document, :document_lines, []))
     payload = Keyword.get(opts, :payload, %{}) || %{}
     rollups = resolve_rollups(document, lines, payload)
 
-    due_at =
-      map_get(payload, "due_at") || Map.get(document, :due_at) ||
-        Map.get(document, :due_date) || Map.get(document, :effective_date)
+    due_at = due_at(document, map_get(payload, "due_at"))
 
     %{
       "id" => Map.get(document, :id),

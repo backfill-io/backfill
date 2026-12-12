@@ -11,7 +11,7 @@ defmodule BackfillWeb.Helpers.RelatedDocumentsTest do
 
   alias Backfill.DocumentGraph
   alias Backfill.Repo
-  alias BackfillWeb.Helpers.RelatedDocuments
+  alias BackfillWeb.Helpers.DocumentDetail
 
   setup do
     tenant = tenant_fixture()
@@ -64,7 +64,10 @@ defmodule BackfillWeb.Helpers.RelatedDocumentsTest do
         )
 
       # Load related documents from the refund receipt's perspective
-      related = RelatedDocuments.load_related_documents(rr.id, tenant.id)
+      assert {:ok, %{related_documents: related}} =
+               DocumentDetail.load(rr.id, tenant.id,
+                 actor: Backfill.Actor.for_api_client(tenant, scopes: ["finance:read"])
+               )
 
       assert length(related) == 1
       [doc] = related
@@ -116,7 +119,10 @@ defmodule BackfillWeb.Helpers.RelatedDocumentsTest do
         )
 
       # Load related documents from the sales receipt's perspective
-      related = RelatedDocuments.load_related_documents(sr.id, tenant.id)
+      assert {:ok, %{related_documents: related}} =
+               DocumentDetail.load(sr.id, tenant.id,
+                 actor: Backfill.Actor.for_api_client(tenant, scopes: ["finance:read"])
+               )
 
       assert length(related) == 1
       [doc] = related

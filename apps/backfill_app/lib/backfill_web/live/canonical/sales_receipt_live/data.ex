@@ -8,9 +8,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   use BackfillWeb, :verified_routes
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
-  alias Backfill.Finance.DirectoryList
   alias Backfill.Finance.SalesList
-  alias Backfill.Resources.Finance.Customer
   alias BackfillWeb.Canonical.SalesReceiptLive.Views
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
@@ -25,19 +23,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   # ============================================================================
   # Data Loading
   # ============================================================================
-
-  def load_customers(socket) do
-    tenant = socket.assigns.tenant
-
-    customers =
-      DirectoryList.party_query(Customer, tenant.id, socket.assigns[:actor])
-      |> Ash.read!()
-
-    socket
-    |> assign(:customers, customers)
-    |> assign(:form_customers, DocumentFormHelpers.customer_options(customers))
-    |> assign(:filter_customers, Enum.map(customers, &%{id: &1.id, name: &1.name}))
-  end
 
   def load_editor_options(socket) do
     socket
@@ -104,15 +89,15 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(receipt.id, tenant.id, actor: socket.assigns.actor) do
       socket
+      |> assign(:active_tab, "overview")
       |> DocumentDetail.assign_detail(detail, :selected_sales_receipt, receipt)
       |> assign(
         :page_title,
         "Sales Receipt • #{receipt.receipt_number || Formatting.truncate_id(receipt.id)}"
       )
-      |> DocumentDetail.assign_lines(detail, receipt, :line_items, :receipt_detail_calculation)
-      |> assign(:active_tab, "overview")
+      |> DocumentDetail.assign_lines(detail, :line_items, :receipt_detail_calculation)
     else
       {:error, _} ->
         socket
@@ -144,6 +129,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
 
         line_items =
           DocumentLineItems.load_for_edit(receipt.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: &LineItemsEditor.initial_line_item/0
           )
           |> ensure_line_keys()

@@ -6,6 +6,7 @@ defmodule Backfill.Finance.DirectoryList do
   alias Ash.Query
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
+  alias Backfill.Permissions
   alias Backfill.Resources.Finance
   alias Backfill.Resources.Finance.{Account, Customer, Item, Vendor}
 
@@ -170,39 +171,113 @@ defmodule Backfill.Finance.DirectoryList do
     {records, count, balance}
   end
 
-  def page_parties(resource, tenant_id, actor, ids, cached_options)
-      when resource in [Customer, Vendor] do
-    ids = ids |> Enum.reject(&is_nil/1) |> MapSet.new()
+  @picker_limit 50
+  @party_resources %{customer: Customer, vendor: Vendor, bill_vendor: Vendor}
 
-    case cached_options do
-      [] ->
-        directory = parties(resource, tenant_id, actor, :all)
+  @doc "Only the labels referenced by the current page, never the whole directory."
+  def page_parties(resource, tenant_id, actor, ids) when resource in [Customer, Vendor] do
+    ids = for value <- ids, {:ok, id} <- [party_id(value)], uniq: true, do: id
 
-        {Enum.filter(directory, &MapSet.member?(ids, &1.id)),
-         Enum.map(directory, &Map.take(&1, [:id, :name]))}
-
-      options ->
-        {parties(resource, tenant_id, actor, MapSet.to_list(ids)), options}
+    if ids == [] do
+      []
+    else
+      resource
+      |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+      |> Query.filter(id in ^ids)
+      |> Query.select([:id, :name])
+      |> read_parties(tenant_id, actor)
+      |> Enum.map(&Map.take(&1, [:id, :name]))
     end
   end
 
-  def parties(resource, tenant_id, actor, ids \\ :all)
-  def parties(_resource, _tenant_id, _actor, []), do: []
+  @doc "Search the full directory, returning one bounded set of picker options."
+  def search_parties(type, tenant_id, actor, search) do
+    type
+    |> picker_query(tenant_id, actor)
+    |> picker_search(String.trim(search))
+    |> Query.sort(name: :asc, id: :asc)
+    |> Query.limit(@picker_limit)
+    |> read_parties(tenant_id, actor)
+    |> Enum.map(&option/1)
+  end
 
-  def parties(resource, tenant_id, actor, ids) do
-    case Ash.read(party_query(resource, tenant_id, actor, ids)) do
-      {:ok, parties} -> parties
-      {:error, _} -> []
+  @doc "Resolve an existing selection independently of the search window."
+  def selected_party(_type, _tenant_id, _actor, value) when value in [nil, ""], do: nil
+
+  # Legacy bills can reference vendor.source_id, which can itself look like a UUID.
+  # Prefer the canonical ID and keep this fallback out of UUID-only filters and forms.
+  def selected_party(:bill_vendor, tenant_id, actor, value) when is_binary(value) do
+    selected_party(:vendor, tenant_id, actor, value) ||
+      :vendor
+      |> picker_query(tenant_id, actor)
+      |> Query.filter(source_id == ^value)
+      |> selected_option(tenant_id, actor)
+  end
+
+  def selected_party(type, tenant_id, actor, value) do
+    case party_id(value) do
+      {:ok, id} ->
+        type
+        |> picker_query(tenant_id, actor)
+        |> Query.filter(id == ^id)
+        |> selected_option(tenant_id, actor)
+
+      :error ->
+        nil
     end
   end
 
-  def party_query(resource, tenant_id, actor, ids \\ :all) when resource in [Customer, Vendor] do
-    query = Query.for_read(resource, :read, %{}, tenant: tenant_id, actor: actor)
+  # Ecto.UUID.cast also accepts arbitrary 16-byte binaries, including legacy source IDs.
+  defp party_id(value) when byte_size(value) == 36, do: Ecto.UUID.cast(value)
+  defp party_id(_value), do: :error
 
-    case ids do
-      :all -> Query.sort(query, name: :asc)
-      ids -> Query.filter(query, id in ^ids)
+  defp selected_option(query, tenant_id, actor) do
+    # Older bills store a vendor source ID. Never guess across duplicate references.
+    case query |> Query.limit(2) |> read_parties(tenant_id, actor) do
+      [party] -> option(party)
+      _ -> nil
     end
+  end
+
+  defp picker_query(type, tenant_id, actor) do
+    @party_resources
+    |> Map.fetch!(type)
+    |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+    |> Query.select([:id, :name, :company_name, :email])
+  end
+
+  defp picker_search(query, ""), do: query
+
+  defp picker_search(query, search) do
+    escaped = String.replace(search, ["\\", "%", "_"], &("\\" <> &1))
+    pattern = "%#{escaped}%"
+
+    Query.filter(
+      query,
+      ilike(name, ^pattern) or ilike(email, ^pattern) or ilike(company_name, ^pattern)
+    )
+  end
+
+  defp option(party) do
+    secondary =
+      if is_struct(party, Customer), do: party.company_name || party.email, else: party.email
+
+    %{id: party.id, name: party.name || party.email || party.id, secondary: secondary}
+  end
+
+  defp read_parties(query, tenant_id, actor) do
+    with true <- Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read"),
+         {:ok, rows} <- Ash.read(query, authorize?: true) do
+      rows
+    else
+      _ -> []
+    end
+  end
+
+  def party_query(resource, tenant_id, actor) when resource in [Customer, Vendor] do
+    resource
+    |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+    |> Query.sort(name: :asc)
   end
 
   def customers(tenant_id, actor, filters, {field, direction}) do

@@ -138,6 +138,24 @@ defmodule Backfill.Finance.SalesList do
     |> sort_refund_receipt(field, direction)
   end
 
+  @doc "The invoice table needs the version due date, without decoding every line and attachment."
+  def invoice_dates([], _tenant_id, _actor), do: %{}
+
+  def invoice_dates(invoices, tenant_id, actor) do
+    ids = Enum.map(invoices, & &1.id)
+
+    CanonicalVersion
+    |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
+    |> Query.filter(document_id in ^ids and latest == true and document_type == "finance.invoice")
+    |> Query.select([:document_id, :effective_date])
+    |> Query.calculate(:due_at, :string, expr(fragment("?->>'due_at'", payload)))
+    |> Ash.read!(authorize?: true)
+    |> Map.new(fn version ->
+      due_at = version.calculations.due_at
+      {version.document_id, if(due_at in [nil, ""], do: version.effective_date, else: due_at)}
+    end)
+  end
+
   @invoice_sort_fields %{
     "document_date" => :document_date,
     "document_number" => :document_number,
@@ -155,9 +173,10 @@ defmodule Backfill.Finance.SalesList do
     Query.sort(query, [
       {calc(
          fragment(
-           "COALESCE((SELECT COALESCE(NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date, cv.effective_date) FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?)",
+           "COALESCE((SELECT COALESCE(NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date, cv.effective_date) FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?, ?)",
            id,
            tenant_id,
+           due_date,
            effective_date
          ),
          type: :date

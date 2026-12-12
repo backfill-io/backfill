@@ -191,6 +191,12 @@ defmodule Backfill.Resources.CanonicalVersion do
     end
   end
 
+  policies do
+    policy action(:load_document_detail) do
+      authorize_if({Backfill.Checks.HasPermission, permission: "finance:read"})
+    end
+  end
+
   actions do
     defaults([:read, :update, :destroy])
 
@@ -216,6 +222,13 @@ defmodule Backfill.Resources.CanonicalVersion do
       filter(expr(document_id == ^arg(:document_id) and recorded_at <= ^arg(:as_of)))
       prepare(build(sort: [recorded_at: :desc], limit: 1))
       get?(true)
+    end
+
+    action :load_document_detail, :map do
+      description("Load the current version, its exact lines and linked document summaries")
+      argument(:document_id, :uuid, allow_nil?: false)
+      argument(:include_related?, :boolean, allow_nil?: false, default: true)
+      run(Backfill.Resources.CanonicalVersion.LoadDocumentDetail)
     end
 
     action :compare_versions, :map do

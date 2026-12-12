@@ -82,7 +82,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
      |> assign(:customer_filter, nil)
      |> assign(:form_mode, nil)
      |> assign(:form, nil)
-     |> assign(:form_customers, [])
      |> assign(:line_items, [])
      |> assign(:items, [])
      |> assign(:detail_line_items, [])
@@ -136,7 +135,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
 
         :new ->
           socket
-          |> Data.load_form_customers()
           |> DocumentEditor.new_form(:selected_refund_receipt, &default_form_data/1)
           |> assign(:line_items, [Data.new_refund_line()])
           |> assign(:from_sales_receipt_id, nil)
@@ -146,7 +144,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
 
         :edit ->
           socket
-          |> Data.load_form_customers()
           |> Data.load_refund_receipt_for_edit(params["id"])
 
         :index ->
@@ -265,11 +262,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
         socket.assigns.selected_refund_receipt.id
       )
 
-  @impl true
-  def handle_event("change_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, :active_tab, tab)}
-  end
-
   # ============================================================================
   # Handle Info (from LiveComponents)
   # ============================================================================
@@ -289,7 +281,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
     {:noreply,
      socket
-     |> Data.load_form_customers()
      |> DocumentFormHelpers.put_form_field("customer_id", customer.id)}
   end
 
@@ -529,6 +520,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
       {:ok, sr} ->
         line_items =
           DocumentLineItems.load_for_edit(sr.id, tenant.id,
+            actor: socket.assigns.actor,
             empty_line_fun: fn ->
               %{
                 "line_ref" => Ecto.UUID.generate(),

@@ -106,7 +106,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
   # ============================================================================
 
   attr(:bill, :map, required: true)
-  attr(:vendors, :list, required: true)
+  attr(:vendor, :map, default: nil)
   attr(:line_items, :list, default: [])
 
   defp overview_tab(assigns) do
@@ -118,16 +118,15 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
           <div>
             <dt class="text-base-content/60">Vendor</dt>
             <dd class="font-medium">
-              <% vendor = find_vendor(@bill, @vendors) %>
-              <%= if vendor do %>
+              <%= if @vendor do %>
                 <.link
-                  navigate={~p"/vendors/#{vendor.id}"}
+                  navigate={~p"/vendors/#{@vendor.id}"}
                   class="text-sm text-primary hover:underline"
                 >
-                  {vendor.name}
+                  {@vendor.name}
                 </.link>
               <% else %>
-                {get_vendor_name(@bill, @vendors)}
+                {get_vendor_name(@bill, [])}
               <% end %>
             </dd>
           </div>

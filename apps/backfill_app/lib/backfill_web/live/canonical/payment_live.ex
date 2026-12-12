@@ -92,7 +92,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:payment_action_command_key, Ecto.UUID.generate())
      |> assign(:payment_bulk_command_key, Ecto.UUID.generate())
      |> assign(:return_to, nil)
-     |> assign(:customers, [])
      |> assign(:selected_customer_id, "")
      # Invoice allocation state
      |> assign(:invoice_page, 1)
@@ -111,14 +110,12 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:bulk_assigning_deposit_account, false)
      |> assign(:bulk_deposit_account_id, nil)
      |> assign(:customer_filter, nil)
-     |> assign(:filter_customers, [])
      |> assign(:payment_rows, %{})
      |> assign(:saved_views, [])
      |> then(fn socket ->
        if connected?(socket) do
          socket
          |> Data.load_deposit_account_options()
-         |> Data.load_filter_customers()
          |> load_saved_views()
        else
          socket
@@ -145,7 +142,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           return_to = params["return_to"]
 
           socket
-          |> Data.load_form_customers()
           |> assign(:form_mode, :new)
           |> assign(
             :form,
@@ -166,7 +162,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           payment_id = params["id"]
 
           socket
-          |> Data.load_form_customers()
           |> Data.load_payment_for_edit(payment_id)
 
         :index ->
@@ -330,7 +325,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
 
   @impl true
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
-    socket |> Data.load_form_customers() |> Form.select_customer(customer.id)
+    Form.select_customer(socket, customer.id)
   end
 
   @impl true

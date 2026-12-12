@@ -48,7 +48,7 @@
         filter_config={VendorBillListConfig.filter_config()}
         party="vendor"
         value={@vendor_filter}
-        options={@filter_vendors}
+        party_source={{:vendor, @tenant.id, @actor}}
       />
     </:filters>
 
@@ -92,7 +92,7 @@
           >
             <EditorForm.bill_form
               form={@form}
-              vendors={@vendors}
+              party_source={{:bill_vendor, @tenant.id, @actor}}
               items={@items}
               account_options={@account_options}
               line_items={@line_items}
@@ -133,13 +133,13 @@
                 actor={@actor}
               >
                 <:header_subtitle>
-                  Vendor: <% vendor = find_vendor(@selected_bill, @vendors) %>
-                  <%= if vendor do %>
+                  Vendor:
+                  <%= if @bill_vendor do %>
                     <.link
-                      navigate={~p"/vendors/#{vendor.id}"}
+                      navigate={~p"/vendors/#{@bill_vendor.id}"}
                       class="text-sm text-primary hover:underline"
                     >
-                      {vendor.name}
+                      {@bill_vendor.name}
                     </.link>
                   <% else %>
                     {get_vendor_name(@selected_bill, @vendors)}
@@ -212,7 +212,7 @@
                 <:overview_content>
                   <.overview_tab
                     bill={@selected_bill}
-                    vendors={@vendors}
+                    vendor={@bill_vendor}
                     line_items={@bill_line_items}
                   />
                 </:overview_content>

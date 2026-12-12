@@ -25,9 +25,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
   alias Backfill.Dimension.Settings
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
-  alias Backfill.Finance.DirectoryList
   alias Backfill.Money.Currency
-  alias Backfill.Resources.Finance.{Customer, Vendor}
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Components.PartyCreatorPane
   alias BackfillWeb.Helpers.DimensionLoader
@@ -407,32 +405,6 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
     end
   end
 
-  def load_form_customers(socket) do
-    customers =
-      DirectoryList.parties(
-        Customer,
-        socket.assigns.tenant.id,
-        socket.assigns[:actor]
-      )
-
-    assign(socket, :form_customers, customer_options(customers))
-  end
-
-  def load_form_vendors(socket) do
-    vendors =
-      DirectoryList.parties(
-        Vendor,
-        socket.assigns.tenant.id,
-        socket.assigns[:actor]
-      )
-
-    assign(
-      socket,
-      :form_vendors,
-      Enum.map(vendors, &%{id: &1.id, name: &1.name, secondary: &1.email})
-    )
-  end
-
   def load_vendor(id, _tenant_id, _actor) when id in [nil, ""], do: nil
 
   def load_vendor(id, tenant_id, actor) do
@@ -440,10 +412,6 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
       {:ok, vendor} -> vendor
       _ -> nil
     end
-  end
-
-  def customer_options(customers) do
-    Enum.map(customers, &%{id: &1.id, name: &1.name, secondary: &1.company_name || &1.email})
   end
 
   @doc "Resolves a customer display name from a record with `:customer_id` and a list of customers."

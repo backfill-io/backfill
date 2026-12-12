@@ -17,7 +17,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.EditorForm do
   attr(:expense_account_options, :list, default: [])
   attr(:payment_account_id, :string, default: nil)
   attr(:payment_account_options, :list, default: [])
-  attr(:vendors, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:selected_vendor_id, :string, default: nil)
   attr(:line_items, :list, default: [])
   attr(:currency, :string, default: nil)
@@ -61,9 +61,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.EditorForm do
             id="vendor-select"
             name="expense[vendor_id]"
             value={@selected_vendor_id}
-            options={
-                  Enum.map(@vendors, fn v -> %{id: v.id, name: v.name, secondary: v.email} end)
-                }
+            party_source={@party_source}
             on_select="vendor_selected"
             target={:expense_vendor}
             label="Vendor/Merchant"

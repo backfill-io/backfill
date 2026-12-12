@@ -84,9 +84,7 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
       |> assign(:credit_line_items, [])
       |> assign(:credit_applications, [])
       |> assign(:vendor_filter, nil)
-      |> assign(:filter_vendors, [])
       |> assign(:account_options, [])
-      |> assign(:form_vendors, [])
       |> assign(:vendor_credit_action_command_key, Ecto.UUID.generate())
       |> assign(:saved_views, [])
       |> DocumentEditor.init(:vendor_credit)
@@ -135,7 +133,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
             "description" => ""
           })
           |> assign(:credit_vendor, nil)
-          |> Data.load_form_vendors()
       end
 
     {:noreply, socket}
@@ -343,7 +340,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
   def handle_info({:party_created, %{party: vendor, party_type: :vendor}}, socket) do
     {:noreply,
      socket
-     |> Data.load_form_vendors()
      |> DocumentFormHelpers.put_form_field("vendor_id", vendor.id)}
   end
 
@@ -394,7 +390,13 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
 
   defp build_calculation_draft(socket) do
     params = socket.assigns.form.params || %{}
-    vendor = socket.assigns[:credit_vendor]
+
+    vendor =
+      DocumentFormHelpers.load_vendor(
+        params["vendor_id"],
+        socket.assigns.tenant.id,
+        socket.assigns.actor
+      )
 
     DocumentFormTotals.vendor_draft(
       socket.assigns.line_items,

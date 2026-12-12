@@ -82,10 +82,8 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
       |> assign(:current_page, :bill_payments)
       |> assign(:journal_entries, [])
       |> assign(:activity_timeline, [])
-      |> assign(:vendors, [])
       |> assign(:bills, [])
       |> assign(:vendor_filter, nil)
-      |> assign(:filter_vendors, [])
       |> assign(
         :form,
         to_form(
@@ -109,7 +107,6 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     socket =
       if connected?(socket) do
         socket
-        |> BillPaymentForm.load_vendors()
         |> BillPaymentForm.load_bills()
         |> load_saved_views()
       else
@@ -205,7 +202,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
         filter_config={BillPaymentListConfig.filter_config()}
         party="vendor"
         value={@vendor_filter}
-        options={@filter_vendors}
+        party_source={{:vendor, @tenant.id, @actor}}
       />
         </:filters>
 
@@ -251,7 +248,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
             >
               <.bill_payment_form
                 form={@form}
-                vendors={@vendors}
+                party_source={{:vendor, @tenant.id, @actor}}
                 bills={@bills}
                 selected_bill={@selected_bill}
                 bill_payment_form_command_token={@bill_payment_form_command_token}
@@ -354,7 +351,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   # ============================================================================
 
   attr(:form, :any, required: true)
-  attr(:vendors, :list, default: [])
+  attr(:party_source, :any, required: true)
   attr(:bills, :list, default: [])
   attr(:selected_bill, :map, default: nil)
   attr(:bill_payment_form_command_token, :string, required: true)
@@ -388,13 +385,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
                   id="vendor-select"
                   name="payment[vendor_id]"
                   value={@form[:vendor_id].value}
-                  options={Enum.map(@vendors, fn vendor ->
-                    %{
-                      id: to_string(vendor.id),
-                      name: vendor.name || vendor.email || Formatting.truncate_id(vendor.id),
-                      secondary: vendor.email
-                    }
-                  end)}
+                  party_source={@party_source}
                   placeholder="Search vendors..."
                   on_select="vendor_selected"
                 />
@@ -770,7 +761,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id) do
+         {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id, actor: socket.assigns.actor) do
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
       |> assign(

@@ -45,12 +45,12 @@ defmodule BackfillWeb.Live.Canonical.CreditAllocation do
   end
 
   defp load_documents(socket, credit) do
-    tenant = socket.assigns.tenant.id
+    opts = [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor]
 
     assign(socket,
       credit: credit,
-      documents: CreditList.open_documents(credit, tenant: tenant, actor: socket.assigns[:actor]),
-      existing_applications: CreditList.applications(credit, tenant)
+      documents: CreditList.open_documents(credit, opts),
+      existing_applications: CreditList.applications(credit, opts)
     )
   end
 

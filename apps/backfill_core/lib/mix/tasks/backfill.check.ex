@@ -50,7 +50,15 @@ defmodule Mix.Tasks.Backfill.Check do
       if System.get_env("BACKFILL_CREDO_BASELINE") do
         ["run", "--no-compile", "--no-start", "scripts/credo_diff.exs", base]
       else
-        ["credo", "diff", "--from-git-ref", base, "--strict"]
+        [
+          "credo",
+          "diff",
+          "--from-git-ref",
+          commit_sha!(base),
+          "--strict",
+          "--config-file",
+          ".credo.exs"
+        ]
       end
 
     [
@@ -84,5 +92,13 @@ defmodule Mix.Tasks.Backfill.Check do
       Mix.shell().info("#{label} took #{seconds}s")
       if status != 0, do: Mix.raise("#{label} failed with exit status #{status}")
     end)
+  end
+
+  # Credo checks out the base in its own clone, which has different remote refs.
+  defp commit_sha!(ref) do
+    case System.cmd("git", ["rev-parse", "--verify", "#{ref}^{commit}"], stderr_to_stdout: true) do
+      {revision, 0} -> String.trim(revision)
+      _ -> Mix.raise("could not resolve Credo base #{ref}")
+    end
   end
 end

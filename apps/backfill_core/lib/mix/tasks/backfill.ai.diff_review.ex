@@ -17,6 +17,7 @@ defmodule Mix.Tasks.Backfill.Ai.DiffReview do
   - `--base` — Check files changed since diverging from the given ref
   - `--json` — Output JSONL instead of human-readable text
   - `--only` — Comma-separated list of rule IDs to run
+  - `--include-baseline` — Include previously recorded BF002 warnings in output and exit status
   - `--fail-on` — Minimum severity to cause non-zero exit (default: `error`)
   """
   use Mix.Task
@@ -28,7 +29,14 @@ defmodule Mix.Tasks.Backfill.Ai.DiffReview do
   def run(args) do
     {opts, _rest} =
       OptionParser.parse!(args,
-        strict: [staged: :boolean, base: :string, json: :boolean, only: :string, fail_on: :string]
+        strict: [
+          staged: :boolean,
+          base: :string,
+          json: :boolean,
+          only: :string,
+          fail_on: :string,
+          include_baseline: :boolean
+        ]
       )
 
     json? = Keyword.get(opts, :json, false)
@@ -50,7 +58,10 @@ defmodule Mix.Tasks.Backfill.Ai.DiffReview do
     case Diff.changed_files(mode) do
       {:ok, files} ->
         start = System.monotonic_time(:millisecond)
-        findings = RuleRunner.run(files, runner_opts)
+
+        findings =
+          RuleRunner.run(files, [exclude_baseline: !opts[:include_baseline]] ++ runner_opts)
+
         elapsed = (System.monotonic_time(:millisecond) - start) / 1000
 
         if json? do

@@ -93,6 +93,7 @@ defmodule BackfillCore.MixProject do
       # Log correlation — adds trace_id/span_id to Logger metadata
       {:opentelemetry_logger_metadata, "~> 0.2"},
       # Dev/Test deps
+      {:credo, "~> 1.7", only: :test, runtime: false},
       {:boundary, "~> 0.10", runtime: false},
       {:ex_machina, "~> 2.7", only: :test},
       {:faker, "~> 0.17", only: :test},

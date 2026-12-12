@@ -6,23 +6,30 @@ defmodule Backfill.CI.CredoDiff do
   alias Credo.CLI.Command.Diff.{DiffCommand, Task.GetGitDiff}
   alias Credo.Execution
 
-  def run(base, cache) do
-    {revision, 0} = System.cmd("git", ["rev-parse", "--verify", "#{base}^{commit}"])
+  def run(ref, cache) do
+    {revision, 0} = System.cmd("git", ["rev-parse", "--verify", "#{ref}^{commit}"])
+    base = String.trim(revision)
 
     inputs = [
-      revision,
+      base,
       System.version(),
       :erlang.system_info(:system_version),
       File.read!("mix.lock"),
       File.read!(".credo.exs"),
-      File.read!(__ENV__.file)
+      File.read!(__ENV__.file),
+      Enum.map(
+        Path.wildcard("scripts/credo/*.ex") ++
+          Path.wildcard("apps/backfill_core/lib/backfill/harness/ash_*.ex"),
+        &File.read!/1
+      )
     ]
 
     fingerprint = :crypto.hash(:sha256, inputs)
     {:ok, _} = Application.ensure_all_started(:credo)
 
+    # Apply the same checks to both trees when a branch introduces a rule.
     exec =
-      ["diff", "--from-git-ref", base, "--strict"]
+      ["diff", "--from-git-ref", base, "--strict", "--config-file", ".credo.exs"]
       |> Execution.build()
       |> Execution.prepend_task(
         nil,
@@ -41,7 +48,7 @@ defmodule Backfill.CI.CredoDiff do
       tmp = cache <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(8))
       File.write!(tmp, :erlang.term_to_binary(data))
       File.rename!(tmp, cache)
-      IO.puts("Saved strict Credo baseline for #{String.trim(revision)}")
+      IO.puts("Saved strict Credo baseline for #{base}")
     end
 
     status = Execution.get_exit_status(exec)

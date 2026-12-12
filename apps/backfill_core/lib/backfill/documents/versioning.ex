@@ -101,13 +101,14 @@ defmodule Backfill.Documents.Versioning do
           {:ok, CanonicalVersion.t()} | {:error, term()}
   def create_correction_version_and_enqueue(record, document_type, tenant_id, opts \\ []) do
     opts =
-      Keyword.put_new(opts, :payload_map, correction_payload(record, document_type, tenant_id))
+      Keyword.put_new_lazy(opts, :payload_map, fn ->
+        correction_payload(record, document_type, tenant_id)
+      end)
 
     with {:ok, version} <- create_version(record, document_type, tenant_id, opts),
          {:ok, _lines} <-
-           LinesPersistence.copy_lines_to_version(record.id, version.id, tenant_id),
-         {:ok, version} <- enqueue_policies(version, tenant_id, opts) do
-      {:ok, version}
+           LinesPersistence.copy_lines_to_version(record.id, version.id, tenant_id) do
+      enqueue_policies(version, tenant_id, opts)
     end
   end
 

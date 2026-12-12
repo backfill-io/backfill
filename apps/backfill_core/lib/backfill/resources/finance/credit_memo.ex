@@ -15,9 +15,9 @@ defmodule Backfill.Resources.Finance.CreditMemo do
   use Backfill.ResourceAttachment, record_type: "credit_memo"
 
   alias Ash.Changeset
-  alias Backfill.Documents.Versioning
+  alias Backfill.Changes.VersionAfterMutation
   alias Backfill.Resources.Finance.CustomerResolver
-  alias Backfill.Resources.Finance.DocumentRejection
+  alias Backfill.Resources.Finance.{DocumentRejection, DocumentTransition}
 
   import Backfill.Resources.Finance.Lookups, only: [map_application_status: 1]
 
@@ -139,6 +139,8 @@ defmodule Backfill.Resources.Finance.CreditMemo do
         :billing_state,
         :billing_country_code
       ])
+
+      change(&DocumentTransition.guard_approval_change/2)
     end
 
     update :backfill_rollups do
@@ -167,7 +169,9 @@ defmodule Backfill.Resources.Finance.CreditMemo do
       end)
 
       change(fn changeset, _ctx ->
-        Changeset.force_change_attribute(changeset, :approval_status, :void)
+        changeset
+        |> DocumentTransition.guard_status()
+        |> Changeset.force_change_attribute(:approval_status, :void)
       end)
 
       change({Backfill.Changes.TombstoneAfterVoid, document_type: "credit_memo"})
@@ -181,24 +185,7 @@ defmodule Backfill.Resources.Finance.CreditMemo do
 
       accept([])
 
-      validate(fn changeset, _ctx ->
-        if changeset.data.approval_status == :draft do
-          :ok
-        else
-          {:error,
-           field: :approval_status,
-           message: "can only submit draft credit memos, got: #{changeset.data.approval_status}"}
-        end
-      end)
-
-      change(fn changeset, _ctx ->
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
-        changeset
-        |> Changeset.force_change_attribute(:approval_status, :pending_approval)
-        |> Changeset.force_change_attribute(:submitted_at, accepted_at)
-      end)
+      change(fn changeset, _ctx -> DocumentTransition.submit(changeset, "credit memos") end)
     end
 
     update :approve do
@@ -224,25 +211,9 @@ defmodule Backfill.Resources.Finance.CreditMemo do
       validate({Backfill.Validations.PostingReadiness, document_type: "credit_memo"})
 
       change(fn changeset, _ctx ->
-        approved_by = Changeset.get_argument(changeset, :approved_by)
-
-        accepted_at =
-          Changeset.get_argument(changeset, :provenance_accepted_at) || DateTime.utc_now()
-
         changeset
-        |> Changeset.filter(approval_status: changeset.data.approval_status)
-        |> Changeset.force_change_attribute(:approval_status, :approved)
-        |> Changeset.force_change_attribute(:approved_at, accepted_at)
-        |> Changeset.force_change_attribute(:approved_by, approved_by)
-        |> Changeset.after_action(fn changeset, memo ->
-          unless changeset.context[:provenance_credit_memo_writer?] do
-            create_version_and_enqueue_policies(memo,
-              actor: changeset.context[:private][:actor]
-            )
-          end
-
-          {:ok, memo}
-        end)
+        |> DocumentTransition.approve()
+        |> VersionAfterMutation.correction("finance.credit_memo", :provenance_credit_memo_writer?)
       end)
     end
 
@@ -451,15 +422,4 @@ defmodule Backfill.Resources.Finance.CreditMemo do
   defp map_approval_status("rejected"), do: :rejected
   defp map_approval_status("void"), do: :void
   defp map_approval_status(_), do: :approved
-
-  defp create_version_and_enqueue_policies(memo, opts) do
-    opts = Keyword.put_new(opts, :version_type, :correction)
-
-    Versioning.create_correction_version_and_enqueue(
-      memo,
-      "finance.credit_memo",
-      memo.tenant_id,
-      opts
-    )
-  end
 end

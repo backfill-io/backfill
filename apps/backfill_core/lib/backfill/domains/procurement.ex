@@ -9,6 +9,9 @@ defmodule Backfill.Domains.Procurement do
   """
   use Ash.Domain, otp_app: :backfill_core
 
+  alias Backfill.Resources.Finance.{PurchaseOrder, Quote}
+  alias Backfill.TenantContext
+
   authorization do
     authorize(:when_requested)
   end
@@ -104,4 +107,35 @@ defmodule Backfill.Domains.Procurement do
       define(:list_canonical_inventory_adjustments, action: :read)
     end
   end
+
+  @doc "Submit a draft order and approve it in the same transaction, including audit notifications."
+  def submit_and_approve_order(%resource{} = order, approved_by, opts)
+      when resource in [PurchaseOrder, Quote] do
+    tenant = Keyword.fetch!(opts, :tenant)
+
+    transaction_opts = Keyword.take(opts, [:tenant, :timeout, :return_notifications?])
+    # Both inner actions must return a two-tuple. Let Ash collect notifications
+    # for the caller only once the complete operation has committed.
+    action_opts = Keyword.delete(opts, :return_notifications?)
+
+    submit_and_approve = fn ->
+      with {:ok, pending} <- submit_order(order, action_opts),
+           {:ok, approved} <- approve_order(pending, approved_by, action_opts) do
+        approved
+      end
+    end
+
+    TenantContext.with(tenant, fn ->
+      Ash.transact(resource, submit_and_approve, transaction_opts)
+    end)
+  end
+
+  def submit_order(%PurchaseOrder{} = order, opts), do: submit_purchase_order(order, opts)
+  def submit_order(%Quote{} = quote, opts), do: submit_quote(quote, opts)
+
+  def approve_order(%PurchaseOrder{} = order, approved_by, opts),
+    do: approve_purchase_order(order, %{approved_by: approved_by}, opts)
+
+  def approve_order(%Quote{} = quote, approved_by, opts),
+    do: approve_quote(quote, %{approved_by: approved_by}, opts)
 end

@@ -20,6 +20,7 @@ defmodule Backfill.Resources.Finance.VendorCreditTest do
     defaults = %{
       tenant_id: tenant.id,
       currency: "USD",
+      credit_date: ~D[2026-01-15],
       total_amount: Decimal.new("500.00")
     }
 

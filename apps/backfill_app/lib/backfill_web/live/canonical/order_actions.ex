@@ -12,14 +12,14 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
   alias Backfill.Resources.Finance.{PurchaseOrder, Quote}
 
   def finish_create({:ok, %{document_id: id}}, kind, attrs, opts) do
-    %{read: read} = order(kind)
+    %{read: read, update: update} = order(kind)
 
     with {:ok, record} <- read.(id, opts) do
       attrs = Map.reject(attrs, fn {_field, value} -> is_nil(value) end)
 
       if map_size(attrs) == 0,
         do: {:ok, record},
-        else: Ash.update(record, attrs, [action: :update] ++ opts)
+        else: update.(record, attrs, opts)
     end
   end
 
@@ -34,15 +34,16 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
   def handle(socket, kind, action, id, refresh) do
     opts = [actor: socket.assigns[:actor], tenant: socket.assigns.tenant.id]
     order = order(kind)
+    reload = fn -> order.read.(id, opts) end
 
-    case order.read.(id, opts) do
+    case reload.() do
       {:ok, record} ->
         transition = transition(action, kind, socket)
 
         result = perform(record, transition, opts)
 
         socket =
-          case resolve_decision_conflict(result, record, action, opts) do
+          case resolve_decision_conflict(result, action, reload) do
             :ok ->
               socket |> refresh.() |> put_flash(:success, "#{order.label} deleted")
 
@@ -52,14 +53,14 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
               |> refresh.()
               |> put_flash(:success, "#{order.label} #{status(transition)}")
 
-            {:already_decided, current} ->
+            {:conflict, current} ->
               socket
               |> assign(order.selected, current)
               |> refresh.()
-              |> put_flash(:error, "This purchase order was already #{current.approval_status}.")
+              |> put_flash(:error, conflict_message(order.label, current))
 
-            {:error, reason} ->
-              put_flash(socket, :error, error_message(reason, transition, order.label))
+            {:error, _reason} ->
+              put_flash(socket, :error, error_message(transition, order.label))
           end
 
         {:noreply, socket}
@@ -73,36 +74,57 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
   # the saved outcome after a status conflict and a fresh, authorized read.
   defp resolve_decision_conflict(
          {:error, %Ash.Error.Invalid{errors: errors}} = result,
-         %PurchaseOrder{id: id},
          action,
-         opts
+         reload
        )
-       when action in [:approve, :approve_direct, :reject] do
-    with true <- Enum.any?(errors, &approval_status_conflict?/1),
-         {:ok, %{approval_status: status} = current} when status in [:approved, :rejected] <-
-           Procurement.get_canonical_purchase_order(id, opts) do
-      {:already_decided, current}
+       when action in [:submit, :approve, :approve_direct, :reject, :send, :accept, :expire] do
+    with true <- Enum.any?(errors, &status_conflict?/1),
+         {:ok, %{approval_status: status} = current}
+         when status in [:pending_approval, :approved, :rejected, :void] <- reload.() do
+      {:conflict, current}
     else
       _ -> result
     end
   end
 
-  defp resolve_decision_conflict(result, _record, _action, _opts), do: result
+  defp resolve_decision_conflict(result, _action, _reload), do: result
 
-  defp approval_status_conflict?(%Ash.Error.Changes.InvalidAttribute{field: :approval_status}),
-    do: true
+  defp conflict_message(_label, %Quote{status: :open}), do: "This quote was already sent."
 
-  defp approval_status_conflict?(%Ash.Error.Changes.StaleRecord{}), do: true
-  defp approval_status_conflict?(_error), do: false
+  defp conflict_message(_label, %Quote{status: status}) when status in [:accepted, :expired],
+    do: "This quote was already #{status}."
+
+  defp conflict_message(label, %{approval_status: status}) do
+    outcome =
+      case status do
+        :pending_approval -> "submitted for approval"
+        :void -> "voided"
+        decision -> decision
+      end
+
+    "This #{String.downcase(label)} was already #{outcome}."
+  end
+
+  defp status_conflict?(%Ash.Error.Changes.InvalidAttribute{field: field}),
+    do: field in [:approval_status, :status]
+
+  defp status_conflict?(%Ash.Error.Changes.StaleRecord{}), do: true
+  defp status_conflict?(_error), do: false
 
   defp order(:quote),
-    do: %{label: "Quote", selected: :selected_quote, read: &Procurement.get_canonical_quote/2}
+    do: %{
+      label: "Quote",
+      selected: :selected_quote,
+      read: &Procurement.get_canonical_quote/2,
+      update: &Procurement.update_quote/3
+    }
 
   defp order(:purchase_order),
     do: %{
       label: "Purchase order",
       selected: :selected_po,
-      read: &Procurement.get_canonical_purchase_order/2
+      read: &Procurement.get_canonical_purchase_order/2,
+      update: &Procurement.update_purchase_order/3
     }
 
   defp transition(:submit, kind, socket) do
@@ -132,13 +154,10 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
   defp status(:expire), do: "marked as expired"
   defp status({action, _email}) when action in [:approve, :submit_and_approve], do: "approved"
 
-  defp error_message(%Ash.Error.Invalid{} = error, {action, _email}, _label)
-       when action in [:approve, :submit_and_approve], do: Exception.message(error)
-
-  defp error_message(_reason, {_approval, _email}, label),
+  defp error_message({_approval, _email}, label),
     do: "Failed to approve #{String.downcase(label)}"
 
-  defp error_message(_reason, action, label), do: "Failed to #{action} #{String.downcase(label)}"
+  defp error_message(action, label), do: "Failed to #{action} #{String.downcase(label)}"
 
   defp perform(%Quote{} = quote, :send, opts), do: Procurement.send_quote(quote, opts)
   defp perform(%Quote{} = quote, :accept, opts), do: Procurement.accept_quote(quote, opts)
@@ -147,19 +166,20 @@ defmodule BackfillWeb.Live.Canonical.OrderActions do
   defp perform(record, :delete, opts),
     do: OrderDeletion.delete(record, opts)
 
-  defp perform(record, {:submit_and_approve, email}, opts) do
-    with {:ok, submitted} <- perform(record, :submit, opts),
-         do: perform(submitted, {:approve, email}, opts)
-  end
+  defp perform(record, {:submit_and_approve, email}, opts),
+    do: Procurement.submit_and_approve_order(record, email, opts)
 
-  defp perform(%resource{} = order, :submit, opts) when resource in [Quote, PurchaseOrder],
-    do: Ash.update(order, %{}, [action: :submit_for_approval] ++ opts)
+  defp perform(record, :submit, opts), do: Procurement.submit_order(record, opts)
 
-  defp perform(%resource{} = order, {:approve, email}, opts)
-       when resource in [Quote, PurchaseOrder],
-       do: Ash.update(order, %{approved_by: email}, [action: :approve] ++ opts)
+  defp perform(record, {:approve, email}, opts),
+    do: Procurement.approve_order(record, email, opts)
 
-  defp perform(%resource{} = order, action, opts)
-       when resource in [Quote, PurchaseOrder] and action in [:reject, :void],
-       do: Ash.update(order, %{}, [action: action] ++ opts)
+  defp perform(%Quote{} = quote, :reject, opts), do: Procurement.reject_quote(quote, opts)
+  defp perform(%Quote{} = quote, :void, opts), do: Procurement.void_quote(quote, opts)
+
+  defp perform(%PurchaseOrder{} = order, :reject, opts),
+    do: Procurement.reject_purchase_order(order, opts)
+
+  defp perform(%PurchaseOrder{} = order, :void, opts),
+    do: Procurement.void_purchase_order(order, opts)
 end

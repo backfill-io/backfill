@@ -142,6 +142,7 @@ defmodule Backfill.Validations.PostingReadinessTest do
         create_canonical_invoice(
           %{
             tenant_id: tenant.id,
+            document_date: ~D[2026-01-15],
             source_system: "test",
             source_id: "inv-#{System.unique_integer([:positive])}",
             document_type: "finance.invoice",
@@ -229,6 +230,7 @@ defmodule Backfill.Validations.PostingReadinessTest do
         create_canonical_vendor_bill(
           %{
             tenant_id: tenant.id,
+            bill_date: ~D[2026-01-15],
             source_system: "test",
             source_id: "bill-#{System.unique_integer([:positive])}",
             vendor_id: "vendor-1",
@@ -341,6 +343,7 @@ defmodule Backfill.Validations.PostingReadinessTest do
         create_canonical_credit_memo(
           %{
             tenant_id: tenant.id,
+            document_date: ~D[2026-01-15],
             source_system: "test",
             source_id: "cm-#{System.unique_integer([:positive])}",
             currency: "USD",
@@ -428,6 +431,7 @@ defmodule Backfill.Validations.PostingReadinessTest do
         create_vendor_credit(
           %{
             tenant_id: tenant.id,
+            credit_date: ~D[2026-01-15],
             currency: "USD",
             total_amount: Decimal.new("150.00")
           },

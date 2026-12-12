@@ -10,8 +10,10 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
 
   describe "GET /v1/accounts" do
     test "reads only page balances with fixed account and ledger query counts" do
-      tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
-      client = api_client_fixture(%{tenant: tenant, scopes: ["finance:read"]})
+      client = api_client_fixture(%{scopes: ["finance:read"]})
+      account_count = 22
+      for n <- 1..account_count, do: account_fixture(client.tenant, %{name: "Account #{n}"})
+
       handler = {__MODULE__, make_ref()}
 
       :ok =
@@ -24,10 +26,10 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
 
       on_exit(fn -> :telemetry.detach(handler) end)
 
-      for limit <- [1, 22] do
+      for limit <- [1, account_count] do
         response = list_accounts(client, "limit=#{limit}")
         assert length(response["data"]) == limit
-        assert response["pagination"]["total_count"] == 22
+        assert response["pagination"]["total_count"] == account_count
         assert response["pagination"]["has_more"] == (limit == 1)
         assert Enum.all?(response["data"], &(&1["data"]["balance"] == "0"))
 
@@ -43,8 +45,11 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
         refute_received {:ledger, _}
       end
 
-      assert %{"data" => [], "pagination" => %{"total_count" => 22, "has_more" => false}} =
-               list_accounts(client, "limit=1&page=23")
+      assert %{
+               "data" => [],
+               "pagination" => %{"total_count" => ^account_count, "has_more" => false}
+             } =
+               list_accounts(client, "limit=1&page=#{account_count + 1}")
 
       refute_received {:ledger, _}
     end

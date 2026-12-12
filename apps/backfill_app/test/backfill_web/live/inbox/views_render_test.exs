@@ -10,12 +10,12 @@ defmodule BackfillWeb.InboxLive.ViewsRenderTest do
   describe "detail_content/1" do
     test "renders bank transaction details in sections without monospace detail values" do
       transaction = %{
-        id: "47394e9f-951a-4656-be6c-f61683923f64",
-        merchant_name: "AUTOMATIC PAYMENT - THANK",
-        description: "AUTOMATIC PAYMENT - THANK",
-        amount: Decimal.new("3104.43"),
+        id: Ecto.UUID.generate(),
+        merchant_name: "Example Bank",
+        description: "EXAMPLE BANK CARD PAYMENT",
+        amount: Decimal.new("1250.50"),
         currency: "USD",
-        posted_at: ~D[2026-03-16],
+        posted_at: ~D[2025-01-15],
         status: :pending
       }
 
@@ -50,12 +50,12 @@ defmodule BackfillWeb.InboxLive.ViewsRenderTest do
 
     test "renders bank transaction categorize fields in grouped sections" do
       transaction = %{
-        id: "47394e9f-951a-4656-be6c-f61683923f64",
-        merchant_name: "CLOUDFLARE",
-        description: "CLOUDFLARE",
-        amount: Decimal.new("-26.00"),
+        id: Ecto.UUID.generate(),
+        merchant_name: "EXAMPLE HOSTING",
+        description: "EXAMPLE HOSTING",
+        amount: Decimal.new("-32.50"),
         currency: "USD",
-        posted_at: ~D[2026-03-20],
+        posted_at: ~D[2025-01-17],
         status: :pending
       }
 
@@ -83,7 +83,7 @@ defmodule BackfillWeb.InboxLive.ViewsRenderTest do
       assert LazyHTML.text(classification) =~ "Categorization"
       assert LazyHTML.text(details) =~ "Customer / Vendor"
       assert LazyHTML.text(automation) =~ "Save as rule"
-      assert LazyHTML.text(automation) =~ "using description \"CLOUDFLARE\""
+      assert LazyHTML.text(automation) =~ "using description \"EXAMPLE HOSTING\""
     end
 
     test "renders import error validation details instead of only the raw reason" do

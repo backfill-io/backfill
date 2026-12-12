@@ -536,19 +536,19 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
   end
 
   describe "extraction evidence JSONB round trip" do
-    # Jason encodes 4000.0 as "4.0e3"; JSONB stores it as numeric 4000 and
-    # returns an integer, so the persisted result differs from the hashed one.
+    # Jason encodes 5000.0 as "5.0e3". JSONB returns the value as an integer,
+    # so the persisted result differs from the hashed one.
     @round_total_invoice %{
       "document_type" => "invoice",
       "confidence" => "high",
-      "invoice_number" => "F2958C9A-86",
+      "invoice_number" => "TEST-INV-003",
       "currency" => "USD",
-      "subtotal" => 4000.0,
-      "total_amount" => 4000.0,
+      "subtotal" => 5000.0,
+      "total_amount" => 5000.0,
       "line_items" => [
-        %{"description" => "App Development", "quantity" => 10.25, "amount" => 2562.5},
-        %{"description" => "Weekly Calls", "quantity" => 3, "amount" => 1000.0},
-        %{"description" => "Lander Development", "quantity" => 0.5, "amount" => 437.5}
+        %{"description" => "Display panels", "quantity" => 2.25, "amount" => 1012.5},
+        %{"description" => "Frame sets", "quantity" => 6, "amount" => 3000.0},
+        %{"description" => "Vinyl lettering", "quantity" => 2.5, "amount" => 987.5}
       ]
     }
 
@@ -562,10 +562,10 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
 
       {task, upload} = committed_extraction!(tenant, @round_total_invoice, evidence)
 
-      assert task.metadata["total_amount"] === 4000
+      assert task.metadata["total_amount"] === 5000
 
       assert {:ok, %{result: result}} = DocumentExtractionEvidence.verify(task, upload)
-      assert result["subtotal"] === 4000
+      assert result["subtotal"] === 5000
     end
 
     test "verifies legacy mixed integer and float amounts independently after reload", %{
@@ -573,9 +573,9 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
     } do
       extracted = %{
         "document_type" => "invoice",
-        "total_amount" => 4000.0,
+        "total_amount" => 5000.0,
         "line_items" => [
-          %{"quantity" => 1000, "amount" => 1000},
+          %{"quantity" => 1000, "amount" => 2000},
           %{"quantity" => 1000.0, "amount" => 3000.0}
         ]
       }
@@ -587,12 +587,12 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
 
       {task, upload} = committed_extraction!(tenant, extracted, evidence)
 
-      assert task.metadata["total_amount"] === 4000
+      assert task.metadata["total_amount"] === 5000
       assert Enum.at(task.metadata["line_items"], 1)["quantity"] === 1000
       assert {:ok, _verified} = DocumentExtractionEvidence.verify(task, upload)
 
       # Numeric equivalence must not permit changes to amounts or other evidence.
-      for {key, value} <- [{"total_amount", 4001}, {"document_type", "receipt"}] do
+      for {key, value} <- [{"total_amount", 5001}, {"document_type", "receipt"}] do
         tampered = %{task | metadata: Map.put(task.metadata, key, value)}
 
         assert {:error, :document_approval_evidence_changed} =
@@ -605,7 +605,7 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
       # neither the unchanged nor the all-float fast path.
       extracted = %{
         "document_type" => "invoice",
-        "line_items" => [%{"amount" => 4000.0} | List.duplicate(%{"amount" => 1000}, 13)]
+        "line_items" => [%{"amount" => 5000.0} | List.duplicate(%{"amount" => 1000}, 13)]
       }
 
       evidence =
@@ -629,7 +629,7 @@ defmodule Backfill.Workers.DocumentExtractionWorkerTest do
 
       assert {:ok, _verified} = DocumentExtractionEvidence.verify(task, upload)
 
-      tampered_metadata = Map.put(task.metadata, "total_amount", 4001)
+      tampered_metadata = Map.put(task.metadata, "total_amount", 5001)
 
       assert {:error, :document_approval_evidence_changed} =
                DocumentExtractionEvidence.verify(%{task | metadata: tampered_metadata}, upload)

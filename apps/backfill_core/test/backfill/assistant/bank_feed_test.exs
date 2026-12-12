@@ -36,7 +36,7 @@ defmodule Backfill.Assistant.BankFeedTest do
 
   test "pages through the account's pending feed, including categorized rows outside the inbox",
        %{actor: actor, tenant: tenant, business_card: business_card} do
-    first = transaction!(business_card, ~U[2026-12-08 00:00:00Z])
+    first = transaction!(business_card, ~U[2025-04-16 00:00:00Z])
 
     gl =
       Ledger.create_canonical_account!(
@@ -57,7 +57,7 @@ defmodule Backfill.Assistant.BankFeedTest do
         tenant: tenant.id
       )
 
-    ties = for _ <- 1..25, do: transaction!(business_card, ~U[2026-12-01 00:00:00Z])
+    ties = for _ <- 1..25, do: transaction!(business_card, ~U[2025-04-15 00:00:00Z])
     excluded = transaction!(business_card)
     Banking.exclude_bank_transaction!(excluded, %{}, tenant: tenant.id)
     transaction!(account!(tenant, "Other Bank", "Checking", "9100"))
@@ -137,7 +137,7 @@ defmodule Backfill.Assistant.BankFeedTest do
     )
   end
 
-  defp transaction!(account, posted_at \\ ~U[2026-11-01 00:00:00Z]) do
+  defp transaction!(account, posted_at \\ ~U[2025-04-14 00:00:00Z]) do
     Banking.create_bank_transaction!(
       %{
         tenant_id: account.tenant_id,

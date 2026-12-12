@@ -67,8 +67,8 @@ defmodule BackfillWeb.Components.NavTest do
           bank_accounts: [
             %{
               id: bank_account_id,
-              name: "Chase Checking",
-              institution_name: "Chase",
+              name: "Example Bank Checking",
+              institution_name: "Example Bank",
               mask: "1234",
               account_type: "checking"
             }
@@ -83,7 +83,7 @@ defmodule BackfillWeb.Components.NavTest do
           ]
         )
 
-      assert html =~ "Chase Checking ...1234"
+      assert html =~ "Example Bank Checking ...1234"
       assert html =~ "Cash"
       assert html =~ ~s(href="/banking/#{bank_account_id}")
       assert html =~ ~s(href="/ledger/accounts/#{gl_account_id}?from=banking")

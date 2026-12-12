@@ -67,7 +67,7 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
         ResponseHelpers.needs_input(conn,
           message: "Select an account",
           options: [
-            %{key: "1", label: "Chase", value: "1000"},
+            %{key: "1", label: "Example Bank", value: "1000"},
             %{key: "2", label: "Savings", value: "1001"}
           ]
         )
@@ -82,11 +82,11 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
       conn =
         ResponseHelpers.needs_input(conn,
           message: "Describe the entry",
-          prompt: "e.g., owner draw 5k from Chase"
+          prompt: "e.g., owner draw 5k from Example Bank"
         )
 
       response = json_response(conn, 200)
-      assert response["prompt"] == "e.g., owner draw 5k from Chase"
+      assert response["prompt"] == "e.g., owner draw 5k from Example Bank"
     end
   end
 
@@ -128,8 +128,8 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
         ResponseHelpers.validation_error(conn, "Account not found",
           code: "not_found",
           suggestions: [
-            %{code: "1000", name: "Chase Checking"},
-            %{code: "1001", name: "Chase Savings"}
+            %{code: "1000", name: "Example Bank Checking"},
+            %{code: "1001", name: "Example Bank Savings"}
           ]
         )
 
@@ -173,8 +173,8 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
 
     test "includes suggestions when provided", %{conn: conn} do
       conn =
-        ResponseHelpers.not_found(conn, "Account 'Chase' not found",
-          suggestions: [%{code: "1000", name: "Chase Checking"}]
+        ResponseHelpers.not_found(conn, "Account 'Example Bank' not found",
+          suggestions: [%{code: "1000", name: "Example Bank Checking"}]
         )
 
       response = json_response(conn, 404)
@@ -252,12 +252,12 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
 
   describe "option/4" do
     test "builds option without description" do
-      opt = ResponseHelpers.option("1", "Chase Checking", "1000")
-      assert opt == %{key: "1", label: "Chase Checking", value: "1000"}
+      opt = ResponseHelpers.option("1", "Example Bank Checking", "1000")
+      assert opt == %{key: "1", label: "Example Bank Checking", value: "1000"}
     end
 
     test "builds option with description" do
-      opt = ResponseHelpers.option("1", "Chase", "1000", "Primary checking account")
+      opt = ResponseHelpers.option("1", "Example Bank", "1000", "Primary checking account")
       assert opt.description == "Primary checking account"
     end
   end

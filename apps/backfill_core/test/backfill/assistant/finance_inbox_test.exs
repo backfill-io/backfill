@@ -23,32 +23,32 @@ defmodule Backfill.Assistant.FinanceInboxTest do
   @invoice %{
     "document_type" => "invoice",
     "confidence" => "high",
-    "vendor_name" => "805 Software LLC",
-    "customer_name" => "iTEDIUM",
-    "invoice_number" => "F2958C9A-78",
-    "invoice_date" => "2026-06-26",
-    "due_date" => "2026-07-11",
-    "terms" => "15",
+    "vendor_name" => "Example Print Studio",
+    "customer_name" => "Sample Gallery",
+    "invoice_number" => "TEST-INV-001",
+    "invoice_date" => "2025-03-04",
+    "due_date" => "2025-04-03",
+    "terms" => "30",
     "currency" => "USD",
-    "total_amount" => 1875.0,
+    "total_amount" => 680.0,
     "line_items" => [
       %{
-        "description" => "GitHub PR Review & Feedback",
-        "quantity" => 3,
-        "unit_price" => 250.0,
-        "amount" => 750.0
+        "description" => "Poster layout",
+        "quantity" => 2,
+        "unit_price" => 80.0,
+        "amount" => 160.0
       },
       %{
-        "description" => "Weekly Calls & Email Follow-ups",
-        "quantity" => 3,
-        "unit_price" => 250.0,
-        "amount" => 750.0
+        "description" => "Exhibit labels",
+        "quantity" => 4,
+        "unit_price" => 80.0,
+        "amount" => 320.0
       },
       %{
-        "description" => "PRD Review & Feedback",
-        "quantity" => 1.5,
-        "unit_price" => 250.0,
-        "amount" => 375.0
+        "description" => "Print setup",
+        "quantity" => 2.5,
+        "unit_price" => 80.0,
+        "amount" => 200.0
       }
     ]
   }
@@ -105,7 +105,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     assert transaction_id == transaction.id
 
     assert {:ok, %{inbox_items: [%{id: ^task_id}]}} =
-             FinanceInbox.list(ctx.actor, %{"query" => "805 software"})
+             FinanceInbox.list(ctx.actor, %{"query" => "example print"})
 
     assert {:ok, %{inbox_items: [], total: 0}} =
              FinanceInbox.list(ctx.actor, %{"status" => "resolved"})
@@ -126,7 +126,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
 
     assert is_nil(task.description)
 
-    for input <- [%{}, %{"query" => "805 software"}] do
+    for input <- [%{}, %{"query" => "example print"}] do
       assert {:ok, %{inbox_items: [%{id: id}], total: 1}} =
                FinanceInbox.list(ctx.actor, input)
 
@@ -144,9 +144,9 @@ defmodule Backfill.Assistant.FinanceInboxTest do
                nil
              )
 
-    assert item.document["invoice_number"] == "F2958C9A-78"
+    assert item.document["invoice_number"] == "TEST-INV-001"
     assert length(item.document["line_items"]) == 3
-    assert %{"quantity" => "1.5", "rate" => "250.0"} = List.last(item.document["line_items"])
+    assert %{"quantity" => "2.5", "rate" => "80.0"} = List.last(item.document["line_items"])
     refute Map.has_key?(item.document, DocumentExtractionEvidence.metadata_key())
     assert {:ok, _} = Jason.encode(item)
 
@@ -162,7 +162,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
   test "applies products and services to invoice lines without breaking approval evidence",
        ctx do
     item = service_item!(ctx.actor, ctx.revenue)
-    customer = customer!(ctx.actor, "iTEDIUM")
+    customer = customer!(ctx.actor, @invoice["customer_name"])
     Phoenix.PubSub.subscribe(Backfill.PubSub, "inbox_task:#{ctx.task.id}")
 
     lines =
@@ -171,22 +171,22 @@ defmodule Backfill.Assistant.FinanceInboxTest do
           "item_id" => item.id,
           "description" => line["description"],
           "quantity" => to_string(line["quantity"]),
-          "rate" => "250"
+          "rate" => "80"
         }
       end)
 
     input = %{
       "task_id" => ctx.task.id,
       "customer_id" => customer.id,
-      "terms" => "net_15",
+      "terms" => "net_30",
       "lines" => lines
     }
 
     assert {:ok, %{proposal_id: proposal_id, result: result}} =
              Tools.execute("update_invoice_extraction", input, ctx.actor, ctx.turn, nil)
 
-    assert result["line_subtotal"] == "1875.00"
-    assert result["invoice_number"] == "F2958C9A-78"
+    assert result["line_subtotal"] == "680.00"
+    assert result["invoice_number"] == "TEST-INV-001"
     assert Enum.sort(result["fields"]) == ["customer_id", "line_items", "terms"]
 
     assert_receive {:inbox_task_updated, task_id, fields}
@@ -198,9 +198,9 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     assert draft["customer_id"] == customer.id
 
     assert Enum.map(draft["line_items"], &{&1["item_id"], &1["account_id"], &1["amount"]}) == [
-             {item.id, ctx.revenue.id, "750.00"},
-             {item.id, ctx.revenue.id, "750.00"},
-             {item.id, ctx.revenue.id, "375.00"}
+             {item.id, ctx.revenue.id, "160.00"},
+             {item.id, ctx.revenue.id, "320.00"},
+             {item.id, ctx.revenue.id, "200.00"}
            ]
 
     assert {:ok, %{result: extracted}} = DocumentExtractionEvidence.verify(task, ctx.upload)
@@ -209,7 +209,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     assert {:ok, %{document: document}} =
              Assistant.selected_record(ctx.actor, %{"type" => "inbox_task", "id" => task.id})
 
-    assert document["terms"] == "net_15"
+    assert document["terms"] == "net_30"
     assert "line_items" in document["corrected_fields"]
     assert hd(document["line_items"])["item_name"] == item.name
 
@@ -221,7 +221,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     assert {:ok, _} =
              Tools.execute(
                "update_invoice_extraction",
-               %{"task_id" => task.id, "notes" => "Invoice for 6/22 - 6/26"},
+               %{"task_id" => task.id, "notes" => "Spring exhibit prints"},
                ctx.actor,
                %{ctx.turn | tool_index: 1},
                nil
@@ -232,7 +232,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
         DocumentExtractionEvidence.review_draft_key()
       ]
 
-    assert draft["notes"] == "Invoice for 6/22 - 6/26"
+    assert draft["notes"] == "Spring exhibit prints"
     assert length(draft["line_items"]) == 3
   end
 
@@ -247,12 +247,12 @@ defmodule Backfill.Assistant.FinanceInboxTest do
       )
     end
 
-    line = %{"description" => "Review", "quantity" => "1", "rate" => "250"}
+    line = %{"description" => "Layout", "quantity" => "1", "rate" => "80"}
 
     assert {:error, _} = update.(%{"lines" => [Map.put(line, "rate", "NaN")]}, 0)
     assert {:error, _} = update.(%{"lines" => [Map.put(line, "item_id", Ash.UUID.generate())]}, 1)
     assert {:error, _} = update.(%{"currency" => "ZZZ"}, 2)
-    assert {:error, _} = update.(%{"invoice_date" => "06/26/2026"}, 3)
+    assert {:error, _} = update.(%{"invoice_date" => "03/04/2025"}, 3)
     assert {:error, _} = update.(%{"customer_id" => Ash.UUID.generate()}, 4)
 
     {receipt, _upload} =
@@ -370,12 +370,12 @@ defmodule Backfill.Assistant.FinanceInboxTest do
         canonical: %{
           "source_system" => "manual",
           "source_id" => Ecto.UUID.generate(),
-          "name" => "Advisory Services",
+          "name" => "Print services",
           "item_type" => "service",
           "is_sold" => true,
           "is_purchased" => false,
           "revenue_account_id" => revenue.id,
-          "unit_price" => "250.00"
+          "unit_price" => "80.00"
         }
       },
       Assistant.opts(actor)

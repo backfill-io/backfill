@@ -359,7 +359,7 @@ defmodule Backfill.Inbox.TaskGeneratorTest do
     } do
       extracted = %{
         "document_type" => "bank_statement",
-        "account_name" => "Chase Checking",
+        "account_name" => "Example Bank Checking",
         "statement_period_end" => "2025-01-31",
         "transactions" => [%{}, %{}, %{}],
         "ending_balance" => "5000.00"
@@ -371,7 +371,7 @@ defmodule Backfill.Inbox.TaskGeneratorTest do
                )
 
       assert task.title =~ "Bank Statement"
-      assert task.title =~ "Chase Checking"
+      assert task.title =~ "Example Bank Checking"
       assert task.title =~ "2025-01-31"
     end
 

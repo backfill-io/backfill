@@ -492,6 +492,35 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
   end
 
   describe "POST /v1/reports/income_statement/export" do
+    test "the comparison CSV includes prior-only sections and reconciles both totals", %{
+      conn: conn,
+      client: client,
+      tenant: tenant
+    } do
+      create_posted_entry(tenant.id, ~D[2026-01-15], [
+        %{account_code: "1000", debit_amount: Decimal.new(4)},
+        %{account_code: "4000", credit_amount: Decimal.new(4)}
+      ])
+
+      params = %{
+        "start_date" => "2026-02-01",
+        "end_date" => "2026-02-28",
+        "comparative_start_date" => "2026-01-01",
+        "comparative_end_date" => "2026-01-31"
+      }
+
+      assert %{"download_url" => url} =
+               conn
+               |> put_signature(client, "")
+               |> post(~p"/v1/reports/income_statement/export", params)
+               |> json_response(201)
+
+      csv = build_conn() |> get(url) |> response(200)
+      assert csv =~ "Income,4000,Sales Revenue,0,4,-4,-100.0%"
+      assert csv =~ "Total Income,,,0,4,-4,-100.0%"
+      assert csv =~ "Net Income,,,0,4,-4,-100.0%"
+    end
+
     test "exports income statement to CSV", %{conn: conn, client: client, tenant: tenant} do
       create_posted_entry(tenant.id, ~D[2025-01-15], [
         %{account_code: "1000", debit_amount: Decimal.new("100.00")},

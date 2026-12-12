@@ -63,6 +63,11 @@ defmodule Backfill.CsvTest do
       assert Csv.escape("\t=SUM(A1:A2)") == "'\t=SUM(A1:A2)"
     end
 
+    test "distinguishes calculated percentages from user text" do
+      assert Csv.escape({:percent, Decimal.new("-12.5")}) == "-12.5%"
+      assert Csv.escape("-12.5%") == "'-12.5%"
+    end
+
     test "does not formula-neutralize non-binary numbers" do
       assert Csv.escape(-42) == "-42"
       assert Csv.escape(Decimal.new("-12.34")) == "-12.34"

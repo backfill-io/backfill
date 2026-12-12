@@ -142,7 +142,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       view =
         saved_view_fixture(client.tenant, %{
           scope: :customers,
-          filters: %{"q" => "ed", "source" => "api"},
+          filters: %{"q" => "sample", "source" => "api"},
           sort: %{"by" => "name", "order" => "desc"}
         })
 
@@ -151,7 +151,9 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
           """
           INSERT INTO finance_customers (tenant_id, source_system, source_id, name)
           SELECT $1, CASE WHEN n = 0 THEN 'manual' ELSE 'api' END,
-                 n::text, CASE WHEN n = 1 THEN 'Zed' WHEN n = 10002 THEN 'Anna' ELSE 'Fred' END
+                 n::text, CASE WHEN n = 1 THEN 'Sample Customer Z'
+                               WHEN n = 10002 THEN 'Excluded Customer'
+                               ELSE 'Sample Customer A' END
           FROM generate_series(0, 10002) n
           """,
           [Ecto.UUID.dump!(view.tenant_id)]
@@ -168,7 +170,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       csv = build_conn() |> get(url) |> response(200)
       [header, first | rest] = String.split(csv, "\n")
       assert String.starts_with?(header, "id,name,")
-      assert first =~ ",Zed,"
+      assert first =~ ",Sample Customer Z,"
       ids = Enum.map(rest, &hd(String.split(&1, ",", parts: 2)))
       assert length(ids) == 10_000
       assert ids == Enum.sort(Enum.uniq(ids))

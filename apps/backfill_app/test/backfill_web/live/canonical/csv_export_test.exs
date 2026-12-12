@@ -28,7 +28,8 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
        } do
     customer = customer(tenant)
     count = ExportFile.batch_size() + 1
-    seed_invoices(tenant.id, customer.id, count)
+    width = byte_size(Integer.to_string(count))
+    seed_invoices(tenant.id, customer.id, count, width)
     {:ok, view, _} = live(conn, "/invoices?customer_id=#{customer.id}&sort=document_number:desc")
     button = element(view, "[phx-click=export_csv]")
     render_click(button)
@@ -55,7 +56,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     assert header == Backfill.Csv.encode_row(InvoiceProjectionMetadata.csv_headers())
     assert length(rows) == count
     assert hd(rows) =~ "INV-#{count}"
-    assert List.last(rows) =~ "INV-001"
+    assert List.last(rows) =~ "INV-#{String.pad_leading("1", width, "0")}"
     assert Enum.all?(rows, &String.contains?(&1, "2026-02-28"))
     assert Enum.all?(rows, &String.contains?(&1, customer.name))
 
@@ -200,7 +201,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     end)
   end
 
-  defp seed_invoices(tenant_id, customer_id, count) do
+  defp seed_invoices(tenant_id, customer_id, count, width) do
     Repo.with_tenant(tenant_id, fn ->
       Repo.query!(
         """
@@ -208,7 +209,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
           INSERT INTO finance_invoices (tenant_id, customer_id, source_system, source_id, document_type,
             document_number, currency, total_amount, document_date, effective_date, recorded_at)
           SELECT $1, CASE WHEN n > 0 THEN $2::uuid END, 'api', n::text, 'finance.invoice',
-            'INV-' || lpad(n::text, 3, '0'), 'USD', 10, '2026-02-01', '2026-02-01', now()
+            'INV-' || lpad(n::text, $4, '0'), 'USD', 10, '2026-02-01', '2026-02-01', now()
           FROM generate_series(0, $3::int) n RETURNING id
         )
         INSERT INTO canonical_versions (tenant_id, document_id, document_type, currency, total_amount,
@@ -216,7 +217,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
         SELECT $1, id, 'finance.invoice', 'USD', 10, '2026-02-01', id::text,
           '{"due_at":"2026-02-28T00:00:00Z"}', now(), now() FROM invoices
         """,
-        [Ecto.UUID.dump!(tenant_id), Ecto.UUID.dump!(customer_id), count]
+        [Ecto.UUID.dump!(tenant_id), Ecto.UUID.dump!(customer_id), count, width]
       )
     end)
   end

@@ -3,8 +3,10 @@
 defmodule Backfill.Ledger.Reports.StatementExportTest do
   use Backfill.DataCase, async: true
 
+  alias Backfill.Csv.ExportFile
   alias Backfill.Domains.Ledger
   alias Backfill.Ledger.Reports.{BalanceSheet, Export, IncomeStatement}
+  alias Backfill.SavedViews.DatasetExecutor
   alias Backfill.TenantsFixtures
 
   setup do
@@ -141,6 +143,21 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
              ]
     end
 
+    test "P&L dataset detail reconciles at every level in the page and full export", %{
+      tenant: tenant
+    } do
+      filters = %{"start_date" => "2026-02-01", "end_date" => "2026-02-28"}
+
+      assert_dataset(tenant, :ledger_income_statement, filters, [:amount], [
+        "Revenue,4000,Sales,1",
+        "Revenue,4100,Sales:Goods,2",
+        "Revenue,4110,Sales:Goods:Retail,3",
+        "Summary,,Total Revenue,6",
+        "Summary,,Total Expenses,0",
+        "Summary,,Net Income,6"
+      ])
+    end
+
     test "P&L PDF separates postings from subtotals at each level", %{
       tenant: tenant,
       report: report
@@ -167,6 +184,75 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
         "Total Bank $6.00 USD",
         "Total Assets $6.00 USD"
       ])
+    end
+  end
+
+  describe "statement datasets" do
+    setup %{tenant: tenant} do
+      account(tenant, "4200", "=Adjustment", "revenue", "income")
+      post(tenant, ~D[2025-12-01], "4200", "1000", "20.25")
+      post(tenant, ~D[2026-02-01], "4200", "1000", "30.50")
+      :ok
+    end
+
+    test "P&L losses are numeric in both CSVs and formula-like text stays escaped", %{
+      tenant: tenant
+    } do
+      filters = %{"start_date" => "2026-02-01", "end_date" => "2026-02-28"}
+
+      assert_dataset(tenant, :ledger_income_statement, filters, [:amount], [
+        "Revenue,4200,'=Adjustment,-30.50",
+        "Summary,,Total Revenue,-30.50",
+        "Summary,,Total Expenses,0",
+        "Summary,,Net Income,-30.50"
+      ])
+    end
+
+    test "balance sheet losses are numeric in detail and totals in both CSVs", %{tenant: tenant} do
+      assert_dataset(tenant, :ledger_balance_sheet, %{"as_of_date" => "2026-02-28"}, [:balance], [
+        "Assets,1000,Cash,-50.75",
+        "Equity,,Prior Period Earnings,-20.25",
+        "Equity,,Net Income,-30.50",
+        "Summary,,Total Assets,-50.75",
+        "Summary,,Total Liabilities,0",
+        "Summary,,Total Equity,-50.75"
+      ])
+    end
+
+    test "trial balance preserves numeric debits and credits and string JSON values", %{
+      tenant: tenant
+    } do
+      assert_dataset(
+        tenant,
+        :ledger_trial_balance,
+        %{"as_of_date" => "2026-02-28"},
+        [:debit_balance, :credit_balance],
+        [
+          "1000,Cash,asset,0,50.75",
+          "4200,'=Adjustment,revenue,50.75,0"
+        ]
+      )
+    end
+  end
+
+  defp assert_dataset(tenant, scope, filters, fields, expected) do
+    view = %{tenant_id: tenant.id, scope: scope, filters: filters}
+    actor = Backfill.Actor.for_api_client(tenant, scopes: ["reports:read"])
+    assert {:ok, %{rows: rows}} = DatasetExecutor.execute(view, tenant.id)
+    page = DatasetExecutor.to_csv(scope, rows)
+    assert {:ok, _id, name, count} = DatasetExecutor.export(view, actor, "statement")
+    path = Path.join([hd(ExportFile.base_dirs([])), tenant.id, name])
+    on_exit(fn -> File.rm(path) end)
+
+    assert File.read!(path) == page
+    assert count == length(expected)
+    assert tl(String.split(page, "\n")) == expected
+
+    json = rows |> Jason.encode!() |> Jason.decode!()
+
+    for {row, encoded} <- Enum.zip(rows, json), field <- fields do
+      assert %Decimal{} = amount = Map.fetch!(row, field)
+      assert encoded[Atom.to_string(field)] == Decimal.to_string(amount)
     end
   end
 

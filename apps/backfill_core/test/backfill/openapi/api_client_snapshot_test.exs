@@ -5,6 +5,10 @@ defmodule Backfill.OpenAPI.ApiClientSnapshotTest do
 
   alias Backfill.OpenAPI.Builder
 
+  test "the compiled specification matches the current contracts and routes" do
+    assert Backfill.OpenAPI.spec() == Builder.build_spec()
+  end
+
   test "generated TypeScript API client covers every OpenAPI operation" do
     expected_operation_ids =
       Builder.build_spec()

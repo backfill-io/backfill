@@ -35,6 +35,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert dataset["object"] == "dataset"
       assert dataset["data"]["name"] == "Test Dataset"
       assert dataset["data"]["scope"] == "invoices"
+      assert dataset["data"]["schema_version"] == "v1"
     end
 
     test "filters by scope", %{conn: conn} do
@@ -90,6 +91,8 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert response["id"] == view.id
       assert response["data"]["name"] == "Test Dataset"
       assert response["data"]["scope"] == "invoices"
+      assert response["data"]["schema_version"] == "v1"
+      assert response["data"]["sort"] == %{}
       assert Map.has_key?(response["data"], "json_schema")
     end
 
@@ -102,6 +105,51 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
         |> get("/v1/datasets/#{Ecto.UUID.generate()}")
 
       assert %{"status" => "error", "code" => "not_found"} = json_response(conn, 404)
+    end
+  end
+
+  test "an empty dataset export returns a created receipt and a download URL", %{conn: conn} do
+    client = api_client_fixture(%{scopes: ["reports:read"]})
+    view = saved_view_fixture(client.tenant)
+
+    receipt =
+      conn
+      |> bearer_auth(client)
+      |> post("/v1/datasets/#{view.id}/export")
+      |> json_response(201)
+
+    id = receipt["id"]
+
+    path =
+      Path.join([
+        BackfillWeb.ExportPath.base_dir(),
+        view.tenant_id,
+        "dataset_test-dataset_#{id}.csv"
+      ])
+
+    on_exit(fn -> File.rm(path) end)
+
+    assert receipt["object"] == "export"
+    assert receipt["data"]["row_count"] == 0
+    assert receipt["data"]["dataset_id"] == view.id
+    assert receipt["data"]["dataset_name"] == view.name
+    assert receipt["data"]["download_url"] =~ id
+  end
+
+  test "a missing dataset returns JSON 404 errors for both CSV queries and exports", %{conn: conn} do
+    client = api_client_fixture(%{scopes: ["reports:read"]})
+    path = "/v1/datasets/#{Ecto.UUID.generate()}"
+
+    query =
+      conn
+      |> bearer_auth(client)
+      |> put_req_header("accept", "text/csv, application/json")
+      |> get("#{path}/data?format=csv")
+
+    export = build_conn() |> bearer_auth(client) |> post("#{path}/export")
+
+    for result <- [query, export] do
+      assert %{"status" => "error", "code" => "not_found"} = json_response(result, 404)
     end
   end
 
@@ -130,6 +178,42 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
         |> get("/v1/datasets/#{id}/data?format=xml")
 
       assert %{"status" => "error", "code" => "validation_error"} = json_response(conn, 422)
+    end
+
+    test "an empty invoices view returns JSON pagination and a header-only CSV page", %{
+      conn: conn
+    } do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      view = saved_view_fixture(client.tenant, %{scope: :invoices})
+      path = "/v1/datasets/#{view.id}/data?limit=1&offset=2"
+
+      page = conn |> bearer_auth(client) |> get(path) |> json_response(200)
+
+      assert %{"object" => "dataset_query", "data" => []} = page
+
+      assert page["pagination"] == %{
+               "limit" => 1,
+               "offset" => 2,
+               "total_count" => 0,
+               "has_more" => false
+             }
+
+      assert page["meta"] == page["pagination"]
+
+      csv =
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("accept", "text/csv, application/json")
+        |> get("#{path}&format=csv")
+
+      assert response_content_type(csv, :csv) =~ "text/csv"
+
+      assert get_resp_header(csv, "content-disposition") == [
+               ~s(attachment; filename="test-dataset.csv")
+             ]
+
+      assert [header] = String.split(response(csv, 200), "\n")
+      assert String.starts_with?(header, "id,document_date,document_number,")
     end
   end
 

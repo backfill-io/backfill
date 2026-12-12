@@ -1049,6 +1049,25 @@ defmodule BackfillWeb.Api.CreditMemos.ControllerTest do
       assert response["data"]["approval_status"] == "pending_approval"
     end
 
+    test "approves a pending credit memo", %{conn: conn} do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+
+      memo =
+        conn
+        |> provenance_credit_memo_fixture(client)
+        |> submit_credit_memo_fixture(conn, client)
+
+      response =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/credit_memos/#{memo.id}/approve")
+        |> json_response(200)
+
+      assert response["id"] == memo.id
+      assert response["data"]["approval_status"] == "approved"
+    end
+
     test "rejects a pending credit memo", %{conn: conn} do
       client = api_client_fixture()
 

@@ -173,6 +173,8 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
     end
 
     test "balance sheet PDF separates postings from subtotals at each level", %{tenant: tenant} do
+      account(tenant, "1200", "Reserve:Checking", "asset", "bank")
+      post(tenant, ~D[2026-02-01], "1200", "4000", 4)
       report = BalanceSheet.generate(tenant.id, ~D[2026-02-28])
 
       assert_pdf_rows(tenant, Export.export_balance_sheet_pdf(tenant, report), "ASSETS", [
@@ -181,8 +183,9 @@ defmodule Backfill.Ledger.Reports.StatementExportTest do
         "Checking $3.00 USD",
         "Total for Bank $5.00 USD",
         "Total for Cash $6.00 USD",
-        "Total Bank $6.00 USD",
-        "Total Assets $6.00 USD"
+        "Reserve:Checking $4.00 USD",
+        "Total Bank $10.00 USD",
+        "Total Assets $10.00 USD"
       ])
     end
   end

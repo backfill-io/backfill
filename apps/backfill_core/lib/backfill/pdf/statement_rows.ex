@@ -6,11 +6,10 @@ defmodule Backfill.PDF.StatementRows do
   alias Backfill.PDF.Helpers
 
   def render(rows, currency, padding) do
-    Enum.map_join(rows, "", &render_node(&1, currency, padding))
+    Enum.map_join(rows, "", &render_node(&1, &1.account_name, currency, padding))
   end
 
-  defp render_node(row, currency, padding) do
-    name = Map.get(row, :display_name) || row.account_name
+  defp render_node(row, name, currency, padding) do
     amount = Map.get(row, :amount, Map.get(row, :balance, Decimal.new(0)))
 
     case Map.get(row, :children, []) do
@@ -26,9 +25,15 @@ defmodule Backfill.PDF.StatementRows do
             do: "",
             else: account_row(name, amount, child_padding, currency)
 
+        child_rows =
+          Enum.map_join(children, "", fn child ->
+            child_name = Map.get(child, :display_name) || child.account_name
+            render_node(child, child_name, currency, child_padding)
+          end)
+
         account_row(name, nil, padding, currency) <>
           own_row <>
-          render(children, currency, child_padding) <>
+          child_rows <>
           subtotal_row(name, row.children_total, padding, currency)
     end
   end

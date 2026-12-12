@@ -18,7 +18,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Resources.CanonicalUtils
   alias BackfillWeb.Api.Payments.Params, as: PaymentApiParams
-  alias BackfillWeb.Canonical.PaymentLive.Data
+  alias BackfillWeb.Canonical.PaymentLive.Invoices
   alias BackfillWeb.Helpers.ListPage.Parsing
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.SettlementErrors
@@ -27,159 +27,144 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
   # Form Event Handlers
   # ============================================================================
 
-  def handle_validate(%{"payment" => params}, socket) do
-    new_customer_id = params["customer_id"] || ""
-    old_customer_id = socket.assigns.selected_customer_id || ""
-    currency_changed? = params["currency"] != socket.assigns.form[:currency].value
-
-    socket =
-      if new_customer_id != old_customer_id or currency_changed? do
-        socket
-        |> assign(:form, to_form(params))
-        |> assign(:selected_customer_id, new_customer_id)
-        |> Data.load_customer_invoices(new_customer_id)
-        |> assign(:selected_invoices, MapSet.new())
-        |> assign(:allocations, %{})
-      else
-        socket
-        |> assign(:form, to_form(params))
-        |> assign(:selected_customer_id, new_customer_id)
-      end
-
-    {:noreply, socket}
+  def select_customer(socket, customer_id) do
+    params = Map.put(socket.assigns.form.source, "customer_id", customer_id)
+    handle_validate(%{"payment" => params}, socket)
   end
 
-  def handle_save(%{"payment" => params} = all_params, socket) do
-    allocations = socket.assigns.allocations
-    deposit_account_id = socket.assigns.deposit_account_id
-    customer_invoices = socket.assigns.customer_invoices
+  def handle_validate(%{"payment" => params}, socket) do
+    customer_id = params["customer_id"] || ""
 
-    over_allocated_invoice =
-      find_over_allocated_invoice(
-        allocations,
-        socket.assigns.original_allocations,
-        customer_invoices
-      )
+    changed? =
+      customer_id != socket.assigns.selected_customer_id or
+        params["currency"] != socket.assigns.form[:currency].value
 
-    cond do
-      is_nil(deposit_account_id) or deposit_account_id == "" ->
-        {:noreply, put_flash(socket, :error, "Deposit account is required")}
+    socket =
+      socket |> assign(:form, to_form(params)) |> assign(:selected_customer_id, customer_id)
 
-      is_nil(params["amount"]) or params["amount"] == "" ->
-        {:noreply, put_flash(socket, :error, "Amount is required")}
-
-      over_allocated_invoice != nil ->
-        {invoice, allocated, balance} = over_allocated_invoice
-        invoice_name = invoice.document_number || invoice.source_id
-
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Cannot allocate #{allocated} to invoice #{invoice_name} - only #{balance} is due"
-         )}
-
-      true ->
-        socket = assign(socket, :submitting, true)
-
-        actor = socket.assigns[:actor]
-
-        result =
-          case socket.assigns.form_mode do
-            :new ->
-              create_payment(
-                socket.assigns.tenant,
-                params,
-                allocations,
-                deposit_account_id,
-                actor,
-                socket.assigns.payment_form_command_key,
-                socket.assigns.allocation_ids
-              )
-
-            :edit ->
-              update_payment(
-                socket.assigns.tenant,
-                socket.assigns.selected_payment,
-                params,
-                allocations,
-                deposit_account_id,
-                actor,
-                socket.assigns.payment_form_command_key,
-                socket.assigns.allocation_ids
-              )
-          end
-
-        handle_save_result(result, socket, all_params["save_action"])
+    if changed? do
+      {:noreply,
+       socket
+       |> assign(:allocations, %{})
+       |> assign(:explicit_invoice_id, nil)
+       |> Invoices.load_page()}
+    else
+      {:noreply, socket}
     end
   end
 
-  def handle_toggle_invoice(%{"invoice-id" => invoice_id, "amount" => amount}, socket) do
-    selected = socket.assigns.selected_invoices
-    allocations = socket.assigns.allocations
+  def handle_save(%{"payment" => params} = all_params, socket) do
+    case validate_payment(socket.assigns, params) do
+      :ok ->
+        save_payment(socket, params, all_params["save_action"])
 
-    {new_selected, new_allocations} =
-      if MapSet.member?(selected, invoice_id) do
-        {MapSet.delete(selected, invoice_id), Map.delete(allocations, invoice_id)}
-      else
-        {MapSet.put(selected, invoice_id), Map.put(allocations, invoice_id, amount)}
-      end
+      {:unavailable, ids} ->
+        {:noreply, assign(socket, :unavailable_invoice_ids, ids)}
 
-    new_total = total_allocated(new_allocations)
-    form_params = Map.put(socket.assigns.form.source, "amount", Decimal.to_string(new_total))
-
-    {:noreply,
-     socket
-     |> assign(:selected_invoices, new_selected)
-     |> assign(:allocations, new_allocations)
-     |> assign(:form, to_form(form_params))}
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
   end
 
-  def handle_update_allocation(%{"invoice-id" => invoice_id, "value" => value}, socket) do
-    allocations = socket.assigns.allocations
+  defp validate_payment(assigns, params) do
+    cond do
+      assigns.unresolved_allocations? ->
+        {:error, "Cannot save because an existing invoice allocation could not be resolved."}
 
-    new_allocations =
-      if value == "" || value == "0" || value == "0.00" do
-        Map.delete(allocations, invoice_id)
-      else
-        Map.put(allocations, invoice_id, value)
+      assigns.deposit_account_id in [nil, ""] ->
+        {:error, "Deposit account is required"}
+
+      params["amount"] in [nil, ""] ->
+        {:error, "Amount is required"}
+
+      true ->
+        Invoices.validate(assigns, params)
+    end
+  end
+
+  defp save_payment(socket, params, save_action) do
+    allocations = socket.assigns.allocations
+    deposit_account_id = socket.assigns.deposit_account_id
+    socket = assign(socket, :submitting, true)
+
+    actor = socket.assigns[:actor]
+
+    result =
+      case socket.assigns.form_mode do
+        :new ->
+          create_payment(
+            socket.assigns.tenant,
+            params,
+            allocations,
+            deposit_account_id,
+            actor,
+            socket.assigns.payment_form_command_key,
+            socket.assigns.allocation_ids
+          )
+
+        :edit ->
+          update_payment(
+            socket.assigns.tenant,
+            socket.assigns.selected_payment,
+            params,
+            allocations,
+            deposit_account_id,
+            actor,
+            socket.assigns.payment_form_command_key,
+            socket.assigns.allocation_ids
+          )
       end
 
-    new_total = total_allocated(new_allocations)
-    form_params = Map.put(socket.assigns.form.source, "amount", Decimal.to_string(new_total))
+    handle_save_result(result, socket, save_action)
+  end
 
-    {:noreply,
-     socket
-     |> assign(:allocations, new_allocations)
-     |> assign(:form, to_form(form_params))}
+  def handle_toggle_invoice(%{"invoice-id" => id}, socket) do
+    case Enum.find(socket.assigns.customer_invoices, &(&1.id == id)) do
+      nil ->
+        {:noreply, socket}
+
+      invoice ->
+        amount =
+          if Map.has_key?(socket.assigns.allocations, id),
+            do: "",
+            else: Decimal.to_string(invoice.available)
+
+        update_allocation(socket, id, amount)
+    end
+  end
+
+  def handle_update_allocation(%{"invoice-id" => id, "value" => value}, socket) do
+    if Enum.any?(socket.assigns.customer_invoices, &(&1.id == id)) do
+      update_allocation(socket, id, value)
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp update_allocation(socket, id, value) do
+    allocations = socket.assigns.allocations
+
+    allocations =
+      with {:ok, amount} <- Decimal.cast(value),
+           true <- Decimal.positive?(amount) and not Decimal.inf?(amount) do
+        Map.put(allocations, id, Decimal.to_string(amount))
+      else
+        _ -> Map.delete(allocations, id)
+      end
+
+    amount = Decimal.to_string(total_allocated(allocations))
+    form = to_form(Map.put(socket.assigns.form.source, "amount", amount))
+
+    {:noreply, socket |> assign(:allocations, allocations) |> assign(:form, form)}
   end
 
   def handle_auto_apply(_params, socket) do
-    payment_amount =
-      CanonicalUtils.to_decimal(socket.assigns.form[:amount].value) || Decimal.new(0)
-
-    invoices = socket.assigns.customer_invoices
-
-    {allocations, selected, _remaining} =
-      invoices
-      |> Enum.sort_by(& &1.document_date)
-      |> Enum.reduce({%{}, MapSet.new(), payment_amount}, fn invoice, {allocs, sel, remaining} ->
-        if Decimal.gt?(remaining, Decimal.new(0)) do
-          balance_due = Map.get(invoice, :balance_due) || invoice.total_amount
-          to_apply = Decimal.min(remaining, balance_due)
-          new_remaining = Decimal.sub(remaining, to_apply)
-
-          {Map.put(allocs, invoice.id, Decimal.to_string(to_apply)), MapSet.put(sel, invoice.id),
-           new_remaining}
-        else
-          {allocs, sel, remaining}
-        end
-      end)
+    amount = CanonicalUtils.to_decimal(socket.assigns.form[:amount].value) || Decimal.new(0)
 
     {:noreply,
      socket
-     |> assign(:selected_invoices, selected)
-     |> assign(:allocations, allocations)}
+     |> assign(:unavailable_invoice_ids, [])
+     |> assign(:allocations, Invoices.auto_apply(socket.assigns, amount))}
   end
 
   # ============================================================================
@@ -233,47 +218,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
   # ============================================================================
   # Private Helpers
   # ============================================================================
-
-  defp find_over_allocated_invoice(allocations, original_allocations, customer_invoices) do
-    Enum.find_value(allocations, fn {invoice_id, allocated_str} ->
-      invoice = Enum.find(customer_invoices, &(&1.id == invoice_id))
-
-      if invoice do
-        allocated = parse_allocation_amount(allocated_str)
-
-        current_amount =
-          original_allocations
-          |> Map.get(invoice_id)
-          |> parse_allocation_amount()
-
-        balance_due =
-          Decimal.add(
-            Map.get(invoice, :balance_due) || invoice.total_amount,
-            current_amount
-          )
-
-        if Decimal.gt?(allocated, balance_due) do
-          {invoice, Decimal.to_string(allocated), Decimal.to_string(balance_due)}
-        else
-          nil
-        end
-      else
-        nil
-      end
-    end)
-  end
-
-  defp parse_allocation_amount(nil), do: Decimal.new(0)
-  defp parse_allocation_amount(""), do: Decimal.new(0)
-
-  defp parse_allocation_amount(str) when is_binary(str) do
-    case Decimal.parse(str) do
-      {decimal, _} -> decimal
-      :error -> Decimal.new(0)
-    end
-  end
-
-  defp parse_allocation_amount(%Decimal{} = d), do: d
 
   defp handle_save_result(result, socket, save_action) do
     case result do

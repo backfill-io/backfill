@@ -164,6 +164,57 @@ defmodule Backfill.Resources.Finance.Invoice do
   actions do
     defaults([:read])
 
+    read :eligible_for_payment do
+      description("Open invoices for a customer, including the payment's existing applications")
+      argument(:customer_id, :uuid, allow_nil?: false)
+      argument(:functional_currency, :string, allow_nil?: false)
+      argument(:allocated_ids, {:array, :uuid}, default: [])
+      argument(:priority_ids, {:array, :uuid}, default: [])
+
+      filter(
+        expr(
+          customer_id == ^arg(:customer_id) and currency == ^arg(:functional_currency) and
+            (id in ^arg(:allocated_ids) or
+               (approval_status in [:draft, :approved] and
+                  (is_nil(payment_status) or payment_status in [:unpaid, :partially_paid]) and
+                  (balance_due > 0 or (is_nil(balance_due) and total_amount > 0))))
+        )
+      )
+
+      prepare(fn query, _context ->
+        require Ash.Sort
+
+        # Prioritize initial selections only for display. Auto-apply always uses date order.
+        oldest = [document_date: :asc_nils_last, id: :asc]
+
+        case Ash.Query.get_argument(query, :priority_ids) do
+          [] ->
+            Ash.Query.sort(query, oldest)
+
+          ids ->
+            Ash.Query.sort(query, [{Ash.Sort.expr_sort(id in ^ids, :boolean), :desc} | oldest])
+        end
+      end)
+
+      prepare(
+        build(
+          select: [
+            :id,
+            :source_id,
+            :document_number,
+            :document_date,
+            :currency,
+            :balance_due,
+            :approval_status,
+            :payment_status,
+            :total_amount
+          ]
+        )
+      )
+
+      pagination(offset?: true, keyset?: true, required?: false)
+    end
+
     destroy :destroy do
       primary?(true)
       require_atomic?(false)

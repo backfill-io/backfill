@@ -82,12 +82,25 @@
           expanded={@detail_expanded}
           on_toggle_expand="toggle_detail_expand"
         >
+          <div :if={@unavailable_invoice_ids != []} class="alert alert-warning" role="alert">
+            <span>Some selected invoices are no longer eligible. Review the payment before saving.</span>
+            <button
+              type="button"
+              id="payment-remove-unavailable"
+              class="btn btn-sm"
+              phx-click="remove_unavailable_invoices"
+            >
+              Remove unavailable selections
+            </button>
+          </div>
           <.payment_form
             form={@form}
             form_mode={@form_mode}
             customers={@customers}
             selected_customer_id={@selected_customer_id}
             customer_invoices={@customer_invoices}
+            invoice_page={@invoice_page}
+            more_invoices?={@more_invoices?}
             allocations={@allocations}
             deposit_account_id={@deposit_account_id}
             deposit_account_options={@deposit_account_options}

@@ -23,6 +23,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias BackfillWeb.Canonical.PaymentLive.Data
   alias BackfillWeb.Canonical.PaymentLive.Form
+  alias BackfillWeb.Canonical.PaymentLive.Invoices
   alias BackfillWeb.Canonical.PaymentLive.Views
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.ListPage.Events
@@ -99,12 +100,15 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:customers, [])
      |> assign(:selected_customer_id, "")
      # Invoice allocation state
-     |> assign(:all_invoices, [])
+     |> assign(:invoice_page, 1)
+     |> assign(:unavailable_invoice_ids, [])
+     |> assign(:more_invoices?, false)
+     |> assign(:explicit_invoice_id, nil)
      |> assign(:customer_invoices, [])
-     |> assign(:selected_invoices, MapSet.new())
      |> assign(:allocations, %{})
      |> assign(:original_allocations, %{})
      |> assign(:allocation_ids, %{})
+     |> assign(:unresolved_allocations?, false)
      # Deposit account state
      |> assign(:deposit_account_id, nil)
      |> assign(:deposit_account_options, [])
@@ -147,7 +151,6 @@ defmodule BackfillWeb.Canonical.PaymentLive do
 
           socket
           |> Data.load_form_customers()
-          |> Data.load_all_invoices()
           |> assign(:form_mode, :new)
           |> assign(
             :form,
@@ -157,21 +160,18 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           )
           |> assign(:selected_payment, nil)
           |> assign(:selected_id, nil)
-          |> assign(:selected_customer_id, customer_id)
-          |> assign(:selected_invoices, MapSet.new())
           |> assign(:allocations, %{})
           |> assign(:original_allocations, %{})
           |> assign(:allocation_ids, %{})
+          |> assign(:unresolved_allocations?, false)
           |> assign(:return_to, return_to)
-          |> Data.load_customer_invoices(customer_id)
-          |> Data.prefill_from_invoice(invoice_id)
+          |> Invoices.load_new(customer_id, invoice_id)
 
         :edit ->
           payment_id = params["id"]
 
           socket
           |> Data.load_form_customers()
-          |> Data.load_all_invoices()
           |> Data.load_payment_for_edit(payment_id)
 
         :index ->
@@ -319,6 +319,16 @@ defmodule BackfillWeb.Canonical.PaymentLive do
     do: Form.handle_save(params, socket)
 
   @impl true
+  def handle_event("remove_unavailable_invoices", _, socket) do
+    allocations = Map.drop(socket.assigns.allocations, socket.assigns.unavailable_invoice_ids)
+    {:noreply, socket |> assign(:allocations, allocations) |> Invoices.load_page()}
+  end
+
+  @impl true
+  def handle_event("invoice_page", %{"direction" => direction}, socket),
+    do: {:noreply, Invoices.change_page(socket, direction)}
+
+  @impl true
   def handle_event("toggle_invoice", params, socket),
     do: Form.handle_toggle_invoice(params, socket)
 
@@ -340,16 +350,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
 
   @impl true
   def handle_info({"customer_selected", %{id: customer_id}}, socket) do
-    current = socket.assigns.form.source
-    form_data = Map.put(current, "customer_id", customer_id)
-
-    {:noreply,
-     socket
-     |> assign(:form, to_form(form_data))
-     |> assign(:selected_customer_id, customer_id)
-     |> Data.load_customer_invoices(customer_id)
-     |> assign(:selected_invoices, MapSet.new())
-     |> assign(:allocations, %{})}
+    Form.select_customer(socket, customer_id)
   end
 
   @impl true
@@ -362,17 +363,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
 
   @impl true
   def handle_info({:party_created, %{party: customer, party_type: :customer}}, socket) do
-    current = socket.assigns.form.source
-    form_data = Map.put(current, "customer_id", customer.id)
-
-    {:noreply,
-     socket
-     |> Data.load_form_customers()
-     |> assign(:form, to_form(form_data))
-     |> assign(:selected_customer_id, customer.id)
-     |> Data.load_customer_invoices(customer.id)
-     |> assign(:selected_invoices, MapSet.new())
-     |> assign(:allocations, %{})}
+    socket |> Data.load_form_customers() |> Form.select_customer(customer.id)
   end
 
   @impl true

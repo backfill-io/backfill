@@ -281,15 +281,26 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
         }
       })
 
-      # Update allocation
-      html =
-        view
-        |> render_hook("update_allocation", %{
-          "invoice-id" => invoice.source_id,
-          "value" => "250.00"
-        })
+      # A legacy source ID is not a form selection.
+      render_hook(view, "update_allocation", %{
+        "invoice-id" => invoice.source_id,
+        "value" => "250.00"
+      })
 
-      assert html =~ "250"
+      refute has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="250.00"]))
+
+      view
+      |> element("#payment-invoice-#{invoice.id} input[type=number]")
+      |> render_blur(%{"value" => "250.00"})
+
+      assert has_element?(view, ~s(#payment-form input[name="payment[amount]"][value="250.00"]))
+      assert has_element?(view, "#payment-invoice-#{invoice.id} input[checked]")
+
+      view
+      |> element("#payment-invoice-#{invoice.id} [phx-click=toggle_invoice]")
+      |> render_click()
+
+      refute has_element?(view, "#payment-invoice-#{invoice.id} input[checked]")
     end
 
     test "excludes paid invoices from the invoice list", %{
@@ -297,7 +308,6 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
       tenant: tenant,
       customer: customer
     } do
-      # Create a paid invoice for the same customer
       {:ok, _paid_invoice} =
         create_canonical_invoice(
           %{
@@ -350,13 +360,14 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
       assert html =~ "Payment"
     end
 
-    test "submits an actor-attributed atomic Payment and Invoice application", %{
-      conn: conn,
-      customer: customer,
-      invoice: invoice,
-      tenant: tenant,
-      user: user
-    } do
+    test "submits an actor-attributed atomic payment with the selected invoice on another page",
+         %{
+           conn: conn,
+           customer: customer,
+           invoice: invoice,
+           tenant: tenant,
+           user: user
+         } do
       TenantsFixtures.create_default_chart(tenant.id)
 
       deposit_account =
@@ -365,27 +376,27 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
         |> Ash.Query.filter(slot == "cash")
         |> Ash.read_one!(tenant: tenant.id, authorize?: false)
 
-      {:ok, view, _html} = live(conn, ~p"/payments/new")
+      for _ <- 1..50 do
+        create_canonical_invoice!(
+          %{
+            tenant_id: tenant.id,
+            customer_id: customer.id,
+            source_system: "test",
+            source_id: Ecto.UUID.generate(),
+            document_type: "invoice",
+            currency: "USD",
+            total_amount: Decimal.new(1),
+            document_date: Date.add(invoice.document_date, -1)
+          },
+          tenant: tenant.id
+        )
+      end
 
-      view
-      |> render_hook("validate", %{
-        "payment" => %{
-          "customer_id" => customer.id,
-          "amount" => "500.00",
-          "currency" => "USD",
-          "payment_method" => "check",
-          "occurred_at" => Date.to_iso8601(Date.utc_today())
-        }
-      })
-
+      {:ok, view, _html} = live(conn, ~p"/payments/new?invoice_id=#{invoice.id}")
+      assert has_element?(view, "#payment-invoice-#{invoice.id} input[checked]")
       send(view.pid, {"deposit_account_selected", %{id: deposit_account.id}})
-      render(view)
-
-      view
-      |> render_hook("toggle_invoice", %{
-        "invoice-id" => invoice.id,
-        "amount" => "500.00"
-      })
+      view |> element("#payment-invoices-next") |> render_click()
+      refute has_element?(view, "#payment-invoice-#{invoice.id}")
 
       view
       |> form("#payment-form", %{

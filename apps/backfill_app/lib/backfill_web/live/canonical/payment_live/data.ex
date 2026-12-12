@@ -23,6 +23,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
 
+  alias BackfillWeb.Canonical.PaymentLive.{Allocations, Invoices}
+
   # ============================================================================
   # Payment Loading
   # ============================================================================
@@ -64,9 +66,13 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
-         {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id) do
+         {:ok, detail} <-
+           DocumentDetail.load(payment.id, tenant.id, actor: socket.assigns[:actor]) do
       allocations =
-        load_payment_allocations(payment, detail.versions, tenant.id, socket.assigns[:actor])
+        Allocations.load(payment, detail.payload, detail.related_documents,
+          tenant: tenant.id,
+          actor: socket.assigns[:actor]
+        )
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
@@ -86,133 +92,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         |> assign(:selected_payment, nil)
         |> assign(:payment_detail_calculation, nil)
     end
-  end
-
-  # ============================================================================
-  # Allocation Loading
-  # ============================================================================
-
-  defp load_payment_allocations(payment, versions, tenant_id, actor) do
-    case load_allocations_from_edges(payment.id, tenant_id, actor) do
-      [] ->
-        load_allocations_from_metadata(payment, versions, tenant_id, actor)
-
-      edges ->
-        edges
-    end
-  end
-
-  defp load_allocations_from_edges(payment_id, tenant_id, actor) do
-    case Document.get_edges_from_document(payment_id, tenant: tenant_id, actor: actor) do
-      {:ok, edges} ->
-        edges
-        |> Enum.filter(fn edge ->
-          edge.edge_type == :settles and edge.target_document_type == "invoice" and
-            get_in(edge.metadata || %{}, ["application_status"]) != "withdrawn"
-        end)
-        |> Enum.map(fn edge ->
-          invoice = find_invoice_by_id(edge.target_document_id, tenant_id, actor)
-          amount = get_in(edge.metadata, ["amount"])
-
-          %{
-            invoice_source_id: invoice && invoice.source_id,
-            invoice: invoice,
-            amount: amount || (invoice && invoice.total_amount)
-          }
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp load_allocations_from_metadata(payment, versions, tenant_id, actor) do
-    latest_version = Enum.find(versions, & &1.latest) || List.first(versions)
-    payload = if latest_version, do: latest_version.payload || %{}, else: %{}
-
-    allocation_map =
-      case payload["metadata"] do
-        %{"allocations" => allocs} when is_map(allocs) -> allocs
-        _ -> if payment.invoice_id, do: %{payment.invoice_id => payment.amount}, else: %{}
-      end
-
-    Enum.map(allocation_map, fn {invoice_source_id, amount} ->
-      invoice = find_invoice_by_source_id(invoice_source_id, tenant_id, actor)
-
-      %{
-        invoice_source_id: invoice_source_id,
-        invoice: invoice,
-        amount: amount
-      }
-    end)
-  end
-
-  # ============================================================================
-  # Invoice Lookups
-  # ============================================================================
-
-  def find_invoice_by_id(invoice_id, tenant_id, actor) do
-    case Finance.get_canonical_invoice(invoice_id, tenant: tenant_id, actor: actor) do
-      {:ok, invoice} -> invoice
-      _ -> nil
-    end
-  end
-
-  def find_invoice_by_source_id(source_id, tenant_id, actor) do
-    Backfill.Resources.Finance.Invoice
-    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> Query.filter(source_id == ^source_id)
-    |> Query.limit(1)
-    |> Ash.read!()
-    |> List.first()
-  end
-
-  def prefill_from_invoice(socket, nil), do: socket
-  def prefill_from_invoice(socket, ""), do: socket
-
-  def prefill_from_invoice(socket, invoice_id) do
-    tenant_id = socket.assigns.tenant.id
-
-    case find_invoice_by_id(invoice_id, tenant_id, socket.assigns[:actor]) do
-      nil ->
-        socket
-
-      invoice ->
-        balance_due = calculate_invoice_balance(invoice, tenant_id, socket.assigns[:actor])
-        amount_str = Decimal.to_string(balance_due)
-        invoice_key = invoice.id
-
-        socket =
-          socket
-          |> assign(:selected_customer_id, invoice.customer_id || "")
-          |> assign(
-            :form,
-            Phoenix.Component.to_form(%{
-              "amount" => amount_str,
-              "currency" => invoice.currency,
-              "customer_id" => invoice.customer_id || "",
-              "occurred_at" => Date.to_iso8601(Date.utc_today()),
-              "payment_method" => "",
-              "reference_number" => ""
-            })
-          )
-          |> load_customer_invoices(invoice.customer_id || "")
-
-        if Enum.any?(socket.assigns.customer_invoices, &(&1.id == invoice_key)) do
-          socket
-          |> assign(:selected_invoices, MapSet.new([invoice_key]))
-          |> assign(:allocations, %{invoice_key => amount_str})
-        else
-          socket
-        end
-    end
-  end
-
-  def calculate_invoice_balance(invoice, _tenant_id, _actor) do
-    # Use the balance_due maintained by InvoiceBalanceService, which accounts
-    # for both payments and credit memo applications via :settles edges.
-    (invoice.balance_due || invoice.total_amount || Decimal.new(0))
-    |> Decimal.max(Decimal.new(0))
   end
 
   # ============================================================================
@@ -297,53 +176,6 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
     assign(socket, :deposit_account_options, options)
   end
 
-  def load_all_invoices(socket) do
-    tenant = socket.assigns.tenant
-
-    invoices =
-      Backfill.Resources.Finance.Invoice
-      |> Query.for_read(:read, %{}, actor: socket.assigns[:actor], tenant: tenant.id)
-      |> Query.filter(approval_status in [:draft, :approved])
-      |> Query.sort(document_date: :asc)
-      |> Query.limit(200)
-      |> Ash.read!()
-
-    invoices_with_balance =
-      Enum.map(invoices, fn invoice ->
-        balance = calculate_invoice_balance(invoice, tenant.id, socket.assigns[:actor])
-        Map.put(invoice, :balance_due, balance)
-      end)
-
-    assign(socket, :all_invoices, invoices_with_balance)
-  end
-
-  def load_customer_invoices(socket, "") do
-    assign(socket, :customer_invoices, [])
-  end
-
-  def load_customer_invoices(socket, nil) do
-    assign(socket, :customer_invoices, [])
-  end
-
-  def load_customer_invoices(socket, customer_id) do
-    form_mode = socket.assigns[:form_mode]
-    current_allocations = socket.assigns[:allocations] || %{}
-    currency = socket.assigns.form[:currency].value
-    functional_currency = socket.assigns.tenant.functional_currency
-
-    customer_invoices =
-      socket.assigns.all_invoices
-      |> Enum.filter(fn invoice ->
-        currency == functional_currency and invoice.customer_id == customer_id and
-          invoice.currency == currency and
-          ((invoice.payment_status != :paid and
-              Decimal.gt?(invoice.balance_due, Decimal.new(0))) or
-             (form_mode == :edit and Map.has_key?(current_allocations, invoice.id)))
-      end)
-
-    assign(socket, :customer_invoices, customer_invoices)
-  end
-
   def load_payment_for_edit(socket, payment_id) do
     case Finance.get_canonical_payment(payment_id,
            tenant: socket.assigns.tenant.id,
@@ -353,7 +185,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         latest_payload = latest_payment_payload(socket, payment)
         form_data = payment_form_data(payment, latest_payload)
 
-        {allocations, allocation_ids} =
+        {allocations, allocation_ids, unresolved?} =
           edit_allocations(
             payment,
             latest_payload,
@@ -361,6 +193,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
             socket.assigns[:actor]
           )
 
+        # Pending instructions have not reduced the invoice balance yet.
+        applied = if payment.status == :completed, do: allocations, else: %{}
         customer_id = payment.customer_id || ""
 
         socket
@@ -370,10 +204,11 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         |> assign(:selected_id, payment_id)
         |> assign(:selected_customer_id, customer_id)
         |> assign(:allocations, allocations)
-        |> assign(:original_allocations, allocations)
+        |> assign(:original_allocations, applied)
         |> assign(:allocation_ids, allocation_ids)
-        |> assign(:selected_invoices, MapSet.new(Map.keys(allocations)))
-        |> load_customer_invoices(customer_id)
+        |> assign(:unresolved_allocations?, unresolved?)
+        |> assign(:explicit_invoice_id, nil)
+        |> Invoices.load_page()
         |> assign(:deposit_account_id, payment.deposit_account_id)
 
       {:error, _} ->
@@ -408,67 +243,20 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   end
 
   defp edit_allocations(payment, latest_payload, tenant_id, actor) do
-    edges = load_allocations_from_edges(payment.id, tenant_id, actor)
+    opts = [tenant: tenant_id, actor: actor]
+    edges = Document.get_edges_from_document!(payment.id, %{edge_type: :settles}, opts)
+    rows = Allocations.load(payment, latest_payload, edges, opts)
 
-    if edges == [] do
-      legacy_edit_allocations(payment, latest_payload, tenant_id, actor)
-    else
-      allocations =
-        Map.new(edges, fn allocation ->
-          {allocation.invoice.id, to_string(allocation.amount)}
-        end)
+    resolved =
+      for %{invoice: %{id: id}} = row <- rows,
+          {:ok, amount} <- [Decimal.cast(row.amount)],
+          Decimal.positive?(amount) and not Decimal.inf?(amount),
+          do: {id, Decimal.to_string(amount), row.allocation_id}
 
-      {allocations, active_allocation_ids(payment.id, tenant_id, actor)}
-    end
-  end
+    allocations = Map.new(resolved, fn {id, amount, _} -> {id, amount} end)
+    allocation_ids = Map.new(resolved, fn {id, _, allocation_id} -> {id, allocation_id} end)
 
-  defp active_allocation_ids(payment_id, tenant_id, actor) do
-    case Document.get_edges_from_document(payment_id, tenant: tenant_id, actor: actor) do
-      {:ok, payment_edges} ->
-        payment_edges
-        |> Enum.filter(fn edge ->
-          edge.edge_type == :settles and edge.target_document_type == "invoice" and
-            get_in(edge.metadata || %{}, ["application_status"]) != "withdrawn"
-        end)
-        |> Map.new(fn edge ->
-          {edge.target_document_id, get_in(edge.metadata || %{}, ["allocation_id"])}
-        end)
-
-      _error ->
-        %{}
-    end
-  end
-
-  defp legacy_edit_allocations(payment, latest_payload, tenant_id, actor) do
-    allocation_map =
-      case get_in(latest_payload, ["metadata", "allocations"]) do
-        allocations when is_map(allocations) -> allocations
-        _none when not is_nil(payment.invoice_id) -> %{payment.invoice_id => payment.amount}
-        _none -> %{}
-      end
-
-    allocations =
-      Enum.reduce(allocation_map, %{}, fn {reference, amount}, exact ->
-        invoice =
-          find_invoice_by_id(reference, tenant_id, actor) ||
-            find_invoice_by_source_id(reference, tenant_id, actor)
-
-        if invoice, do: Map.put(exact, invoice.id, to_string(amount)), else: exact
-      end)
-
-    allocation_ids =
-      latest_payload
-      |> Map.get("allocations", [])
-      |> Enum.reduce(%{}, fn allocation, ids ->
-        invoice_id = allocation["invoice_id"]
-        allocation_id = allocation["allocation_id"]
-
-        if is_binary(invoice_id) and is_binary(allocation_id),
-          do: Map.put(ids, invoice_id, allocation_id),
-          else: ids
-      end)
-
-    {allocations, allocation_ids}
+    {allocations, allocation_ids, map_size(allocations) != length(rows)}
   end
 
   # ============================================================================

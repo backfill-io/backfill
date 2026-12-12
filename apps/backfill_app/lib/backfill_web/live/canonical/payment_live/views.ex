@@ -168,6 +168,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   attr(:form_mode, :atom, required: true)
   attr(:customers, :list, default: [])
   attr(:selected_customer_id, :string, default: "")
+  attr(:invoice_page, :integer, required: true)
+  attr(:more_invoices?, :boolean, required: true)
   attr(:customer_invoices, :list, default: [])
   attr(:allocations, :map, default: %{})
   attr(:deposit_account_id, :string, default: nil)
@@ -364,7 +366,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
       <%= if Enum.any?(@allocations) do %>
         <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
           <h3 class="text-sm font-medium text-base-content mb-4">Applied to Invoices</h3>
-          <table class="w-full text-sm">
+          <table id="payment-applied-invoices" class="w-full text-sm">
             <thead>
               <tr class="text-xs text-base-content/60 uppercase tracking-wider border-b border-neutral">
                 <th class="text-left pb-2">Invoice</th>

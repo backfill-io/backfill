@@ -317,6 +317,21 @@ defmodule Backfill.Connectors.Csv.ExportsTest do
     assert File.read!(path) =~ "2025-06-15,'+123,'-note,posted,,20,-20,USD,USD,,20,-20\n"
   end
 
+  test "skipping an empty register export leaves the previous file untouched", %{base_dir: dir} do
+    opts = [base_dir: dir, file_name: "register.csv"]
+    {_, path, 0} = Exports.export_account_register!(@tenant_id, [], opts)
+    assert File.read!(path) =~ "running_balance"
+
+    File.write!(path, "previous export")
+    empty = Stream.filter([:excluded], fn _ -> false end)
+
+    assert :empty =
+             Exports.export_account_register!(@tenant_id, empty, [skip_empty?: true] ++ opts)
+
+    assert File.read!(path) == "previous export"
+    assert File.ls!(Path.dirname(path)) == ["register.csv"]
+  end
+
   test "a failed stream publishes no partial file", %{base_dir: base_dir} do
     entries =
       Stream.map([make_entry(), :fail], fn

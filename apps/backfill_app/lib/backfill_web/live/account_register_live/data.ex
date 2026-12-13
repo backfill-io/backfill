@@ -589,15 +589,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         fn transactions ->
           Exports.export_account_register!(
             assigns.tenant,
-            reconciliation_order(socket, transactions)
+            reconciliation_order(socket, transactions),
+            skip_empty?: true
           )
         end
       )
 
     case result do
-      {:ok, {_id, path, 0}} ->
-        File.rm(path)
-
+      {:ok, :empty} ->
         {:noreply,
          socket |> assign(:last_csv_export, nil) |> put_flash(:info, "No transactions to export")}
 

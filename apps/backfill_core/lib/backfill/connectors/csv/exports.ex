@@ -42,7 +42,8 @@ defmodule Backfill.Connectors.Csv.Exports do
   Exports one row per journal line. Set :include_empty_entries? to also emit
   entry fields for journals with no lines, leaving the line columns empty.
 
-  Returns `{export_id, file_path, count}`.
+  Returns `{export_id, file_path, count}`. With `:skip_empty?` enabled, an empty
+  stream returns `:empty` without publishing a file.
   """
   def export_journal_entries!(tenant, entries, opts \\ []) do
     id = Ecto.UUID.generate()
@@ -50,15 +51,13 @@ defmodule Backfill.Connectors.Csv.Exports do
     include_empty? = Keyword.get(opts, :include_empty_entries?, false)
     groups = Stream.map(entries, &entry_rows(&1, include_empty?))
 
-    {path, count} =
-      ExportFile.write_groups!(resolve_tenant_id(tenant), name, csv_headers(), groups, opts)
-
-    {id, path, count}
+    write_export!(tenant, id, name, csv_headers(), groups, opts)
   end
 
   @doc """
   Exports register transactions with their running balances.
-  Returns `{export_id, file_path, count}`.
+  Returns `{export_id, file_path, count}`. With `:skip_empty?` enabled, an empty
+  stream returns `:empty` without publishing a file.
   """
   def export_account_register!(tenant, transactions, opts \\ []) do
     id = Ecto.UUID.generate()
@@ -73,16 +72,14 @@ defmodule Backfill.Connectors.Csv.Exports do
 
     groups = Stream.map(transactions, &[format_register_row(&1, currency)])
 
-    {path, count} =
-      ExportFile.write_groups!(
-        resolve_tenant_id(tenant),
-        name,
-        register_csv_headers(),
-        groups,
-        opts
-      )
+    write_export!(tenant, id, name, register_csv_headers(), groups, opts)
+  end
 
-    {id, path, count}
+  defp write_export!(tenant, id, name, headers, groups, opts) do
+    case ExportFile.write_groups!(resolve_tenant_id(tenant), name, headers, groups, opts) do
+      :empty -> :empty
+      {path, count} -> {id, path, count}
+    end
   end
 
   defp register_csv_headers do

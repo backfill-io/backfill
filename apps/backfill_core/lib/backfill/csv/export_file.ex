@@ -74,20 +74,22 @@ defmodule Backfill.Csv.ExportFile do
 
   @doc "Write groups of CSV rows, counting each source record once even if it has many lines."
   def write_groups!(tenant_id, name, headers, groups, opts) do
-    {:ok, path, count} =
-      stage(tenant_id, name, opts, fn file ->
-        write_line(file, headers)
+    write = fn file ->
+      write_line(file, headers)
 
-        count =
-          Enum.reduce(groups, 0, fn group, count ->
-            Enum.each(group, &write_line(file, &1))
-            count + 1
-          end)
+      count =
+        Enum.reduce(groups, 0, fn group, count ->
+          Enum.each(group, &write_line(file, &1))
+          count + 1
+        end)
 
-        {:ok, count}
-      end)
+      if count == 0 and Keyword.get(opts, :skip_empty?, false), do: :empty, else: {:ok, count}
+    end
 
-    {path, count}
+    case stage(tenant_id, name, opts, write) do
+      :empty -> :empty
+      {:ok, path, count} -> {path, count}
+    end
   end
 
   defp write_line(file, values), do: :ok = IO.binwrite(file, [Csv.encode_row(values), "\n"])

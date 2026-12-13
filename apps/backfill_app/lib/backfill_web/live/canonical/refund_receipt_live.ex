@@ -53,7 +53,9 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
     saved_views: %{
       scope: :refund_receipts,
       base_path: "/refund-receipts",
+      url_keys: %{"customer_filter" => "customer_id"},
       filter_keys: %{
+        "customer_id" => {:assign, :customer_filter},
         "status" => :status,
         "from" => :date_from,
         "to" => :date_to

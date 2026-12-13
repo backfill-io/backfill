@@ -684,7 +684,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
   defp maybe_filter_search(query, search) do
     like = "%#{search}%"
-    Query.filter(query, ilike(document_number, ^like) or ilike(source_id, ^like))
+
+    Query.filter(
+      query,
+      ilike(document_number, ^like) or ilike(source_id, ^like) or
+        exists(customer, tenant_id == ^query.tenant and ilike(name, ^like))
+    )
   end
 
   defp maybe_filter_status(query, nil), do: query

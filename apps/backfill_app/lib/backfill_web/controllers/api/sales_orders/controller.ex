@@ -107,6 +107,7 @@ defmodule BackfillWeb.Api.SalesOrders.Controller do
 
     case SalesOrder
          |> filter(id == ^id)
+         |> Ash.Query.load(:document_lines)
          |> Ash.read_one(actor: actor, tenant: tenant_id) do
       {:ok, nil} ->
         {:error, {:not_found, "Sales order not found"}}
@@ -114,12 +115,21 @@ defmodule BackfillWeb.Api.SalesOrders.Controller do
       {:ok, record} ->
         update_attrs = Params.normalize_update_attrs(params)
 
-        case Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
-          {:ok, updated} ->
-            render_sales_order(conn, :ok, tenant_id, actor, updated.id)
+        changeset =
+          Ash.Changeset.for_update(record, :update, update_attrs, actor: actor, tenant: tenant_id)
 
-          {:error, error} ->
-            {:error, {:invalid_payload, H.format_ash_error(error)}}
+        if record.document_lines != [] and
+             Ash.Changeset.changing_attribute?(changeset, :total_amount) do
+          errors = %{"total_amount" => ["conflicts with the saved line amounts"]}
+          {:error, {:invalid_payload, errors}}
+        else
+          case Ash.update(changeset, actor: actor, tenant: tenant_id) do
+            {:ok, updated} ->
+              render_sales_order(conn, :ok, tenant_id, actor, updated.id)
+
+            {:error, error} ->
+              {:error, {:invalid_payload, H.format_ash_error(error)}}
+          end
         end
 
       {:error, _} ->

@@ -259,7 +259,13 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
         query
 
       search ->
-        where(query, [r], ilike(r.name, ^"%#{search}%") or ilike(r.source_id, ^"%#{search}%"))
+        pattern = "%#{search}%"
+
+        where(
+          query,
+          [r],
+          ilike(r.name, ^pattern) or ilike(r.email, ^pattern) or ilike(r.source_id, ^pattern)
+        )
     end
   end
 
@@ -354,9 +360,20 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
 
   defp maybe_filter_item_search(query, filters) do
     case filter_value(filters, ["q", "search"]) do
-      nil -> query
-      "" -> query
-      search -> where(query, [r], ilike(r.name, ^"%#{search}%") or ilike(r.sku, ^"%#{search}%"))
+      nil ->
+        query
+
+      "" ->
+        query
+
+      search ->
+        pattern = "%#{search}%"
+
+        where(
+          query,
+          [r],
+          ilike(r.name, ^pattern) or ilike(r.sku, ^pattern) or ilike(r.description, ^pattern)
+        )
     end
   end
 

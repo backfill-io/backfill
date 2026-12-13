@@ -70,7 +70,7 @@ defmodule BackfillWeb.ChatPanelLive do
               <div class="text-xs font-medium text-base-content/50">{if message.role == :user, do: "You", else: "Backfill"}</div>
               <%= if message.role == :assistant do %>
                 <div class="chat-markdown text-sm leading-relaxed break-words overflow-x-auto">
-                  {(message.text || "") |> MDEx.to_html!(extension: [table: true, strikethrough: true]) |> HtmlSanitizeEx.markdown_html() |> raw()}
+                  {assistant_markdown(message.text)}
                 </div>
               <% else %>
                 <div class="whitespace-pre-wrap text-sm leading-relaxed break-words">{message.text}</div>
@@ -335,6 +335,15 @@ defmodule BackfillWeb.ChatPanelLive do
     do: {:noreply, socket |> assign(:running, false) |> assign(:error, message)}
 
   def handle_info(_, socket), do: {:noreply, socket}
+
+  # Only the Markdown allowlist sanitizer's output is passed to raw/1.
+  # sobelow_skip ["XSS.Raw"]
+  defp assistant_markdown(text) do
+    (text || "")
+    |> MDEx.to_html!(extension: [table: true, strikethrough: true])
+    |> HtmlSanitizeEx.markdown_html()
+    |> raw()
+  end
 
   defp send_turn(socket, text) do
     actor = socket.assigns.actor

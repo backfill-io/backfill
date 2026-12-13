@@ -71,7 +71,7 @@ defmodule BackfillApp.MixProject do
       {:ecto_psql_extras, "~> 0.8"},
       {:logger_json, "~> 7.0"},
       {:inet_cidr, "~> 1.0.0"},
-      {:sobelow, github: "sobelow/sobelow", only: [:dev, :test], runtime: false},
+      {:sobelow, "~> 0.19.0", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
       {:sentry, "~> 12.0"},
       # OpenTelemetry instrumentation for Bandit + Phoenix

@@ -6,28 +6,22 @@ defmodule BackfillWeb.Router do
   import Phoenix.LiveDashboard.Router
   import Oban.Web.Router
 
-  @csp_header [
-                "default-src 'self'",
-                "script-src 'self' https://js.stripe.com https://*.js.stripe.com",
-                "style-src 'self' 'unsafe-inline'",
-                "img-src 'self' data:",
-                "font-src 'self'",
-                "connect-src 'self' https://api.stripe.com",
-                "frame-src 'self' https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com",
-                "form-action 'self'",
-                "object-src 'none'",
-                "base-uri 'self'"
-              ]
-              |> Enum.join("; ")
-
-  # CSP for download endpoints served inside iframes (e.g. PDF preview).
-  # Adds frame-ancestors 'self' so the browser allows same-origin embedding.
-  @downloads_csp_header [
-                          "default-src 'none'",
-                          "connect-src 'self'",
-                          "frame-ancestors 'self'"
-                        ]
-                        |> Enum.join("; ")
+  # Escaped newlines keep the policy on a single HTTP header line.
+  @browser_headers %{
+    "content-security-policy" => """
+    default-src 'self'; \
+    script-src 'self' https://js.stripe.com https://*.js.stripe.com; \
+    style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data:; \
+    font-src 'self'; \
+    connect-src 'self' https://api.stripe.com; \
+    frame-src 'self' https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; \
+    form-action 'self'; \
+    object-src 'none'; \
+    base-uri 'self'\
+    """,
+    "x-frame-options" => "DENY"
+  }
 
   pipeline :browser do
     plug(:accepts, ["html"])
@@ -37,10 +31,7 @@ defmodule BackfillWeb.Router do
     plug(:put_root_layout, html: {BackfillWeb.Layouts, :root})
     plug(:protect_from_forgery)
 
-    plug(:put_secure_browser_headers, %{
-      "content-security-policy" => @csp_header,
-      "x-frame-options" => "DENY"
-    })
+    plug(:put_secure_browser_headers, @browser_headers)
 
     plug(:put_script_nonce)
     plug(Sentry.Plug.LiveViewContext)
@@ -82,6 +73,8 @@ defmodule BackfillWeb.Router do
     # Idempotency runs in each controller after its action-specific scope checks.
   end
 
+  # UploadAuth checks CSRF on session-authenticated writes and handles API tokens separately.
+  # sobelow_skip ["Config.CSRF"]
   pipeline :upload_api do
     plug(:accepts, ["json"])
     plug(:fetch_session)
@@ -96,15 +89,17 @@ defmodule BackfillWeb.Router do
     plug(BackfillWeb.Plugs.ApiAuth)
   end
 
-  # Pipeline for token-authenticated download endpoints served in iframes.
+  # Only GET routes use this pipeline. Download controllers verify signed tokens.
   # Uses SAMEORIGIN so PDFs can be previewed inline via the browser's native viewer.
+  # sobelow_skip ["Config.CSRF"]
   pipeline :browser_downloads do
     plug(:accepts, ["html"])
     plug(:fetch_session)
     plug(BackfillWeb.Plugs.SanitizeLogging)
 
     plug(:put_secure_browser_headers, %{
-      "content-security-policy" => @downloads_csp_header,
+      "content-security-policy" =>
+        "default-src 'none'; connect-src 'self'; frame-ancestors 'self'",
       "x-frame-options" => "SAMEORIGIN"
     })
   end
@@ -117,10 +112,7 @@ defmodule BackfillWeb.Router do
     plug(:put_root_layout, html: {BackfillWeb.Layouts, :pay_root})
     plug(:protect_from_forgery)
 
-    plug(:put_secure_browser_headers, %{
-      "content-security-policy" => @csp_header,
-      "x-frame-options" => "DENY"
-    })
+    plug(:put_secure_browser_headers, @browser_headers)
 
     plug(Sentry.Plug.LiveViewContext)
   end
@@ -129,10 +121,7 @@ defmodule BackfillWeb.Router do
   pipeline :docs_browser do
     plug(:accepts, ["html"])
 
-    plug(:put_secure_browser_headers, %{
-      "content-security-policy" => @csp_header,
-      "x-frame-options" => "DENY"
-    })
+    plug(:put_secure_browser_headers, @browser_headers)
   end
 
   # Requires authenticated user (use after :browser pipeline)
@@ -775,7 +764,11 @@ defmodule BackfillWeb.Router do
     nonce = Base.encode64(:crypto.strong_rand_bytes(18))
 
     policy =
-      String.replace(@csp_header, "script-src 'self'", "script-src 'self' 'nonce-#{nonce}'")
+      String.replace(
+        @browser_headers["content-security-policy"],
+        "script-src 'self'",
+        "script-src 'self' 'nonce-#{nonce}'"
+      )
 
     conn
     |> assign(:csp_nonce, nonce)

@@ -31,9 +31,9 @@ Already running the release? Run `./backfill demo` from your operations director
 Backfill is engineered for correctness, auditability, and long-term data ownership:
 
 - **Immutable, bitemporal ledger:** Financial documents are never overwritten in place. Edits create new canonical versions, and the general ledger corrects itself via reverse-and-repost with line-level provenance and period-close locks.
-- **Reactor-gated GL posting:** Every posting document flows through an atomic workflow/reactor pipeline — invalid payloads go to Quarantine instead of silently corrupting the books.
+- **Reactor-gated GL posting:** Every posting document flows through an atomic workflow/reactor pipeline with invalid payloads quarantined instead of silently corrupting the books.
 - **Database-enforced isolation:** Multi-company isolation via PostgreSQL `ENABLE` + `FORCE ROW LEVEL SECURITY`, encrypted tenant credentials, and actor-attributed audit trails.
-- **Extensible by design:** Compile-time OpenAPI 3.1 REST API (`/docs/api` and `/openapi.json`), a generated TypeScript client, and an Apache-2.0 native [Elixir connector SDK](docs/platform/native-connectors.md) (`packages/connector-sdk`) with capability-bound HTTP isolation — no embedded JS runtime or extension marketplace.
+- **Extensible by design:** Compile-time OpenAPI 3.1 REST API (`/docs/api` and `/openapi.json`), a generated TypeScript client, and an Apache-2.0 native [Elixir connector SDK](docs/platform/native-connectors.md) (`packages/connector-sdk`) with capability-bound HTTP isolation.
 
 ## Self-Hosting & Release Status
 
@@ -43,7 +43,7 @@ Follow the [self-hosted operations guide](ops/README.md) for the release image, 
 
 ## Develop & Contribute
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) for pinned tools, clean checkout setup, database migrations, running the test suite, and the contributor license agreement policy. No private dependency registry or provider account is needed for ordinary tests.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for pinned tools, clean checkout setup, database migrations, running the test suite, and the contributor license agreement policy.
 
 - [Documentation index](docs/README.md)
 - [Architecture](docs/ARCHITECTURE.md)

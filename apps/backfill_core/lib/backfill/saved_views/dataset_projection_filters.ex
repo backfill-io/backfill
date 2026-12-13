@@ -243,11 +243,11 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
   end
 
   defp maybe_filter_vendor_credit_date_from(query, filters) do
-    maybe_filter_date_field_from(query, filters, ["date_from", "from"], :credit_date)
+    maybe_filter_date_field_from(query, filters, ["date_from", "from"], :document_date)
   end
 
   defp maybe_filter_vendor_credit_date_to(query, filters) do
-    maybe_filter_date_field_to(query, filters, ["date_to", "to"], :credit_date)
+    maybe_filter_date_field_to(query, filters, ["date_to", "to"], :document_date)
   end
 
   defp maybe_filter_entity_search(query, filters) do

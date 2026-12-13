@@ -12,7 +12,9 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
 
   import Ecto.Query, only: [from: 1, from: 2, subquery: 1]
 
+  alias Backfill.Csv.ExportFile
   alias Backfill.Ledger.CurrencyResolution
+  alias Backfill.Ledger.Reports.DimensionFilter
   alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
@@ -331,7 +333,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
           }
         )
 
-      case Repo.one(query) do
+      case Repo.one(DimensionFilter.apply_dimension_filter(query, opts[:dimensions])) do
         nil ->
           account = get_account_info_by_id(tenant_id, account_id)
 
@@ -382,97 +384,25 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     TenantContext.with(tenant_id, fn ->
       page = max(1, opts[:page] || 1)
       page_size = min(opts[:page_size] || @default_page_size, @max_page_size)
-      sort_order = if opts[:sort_order] == :desc, do: :desc, else: :asc
-      book_statuses = balance_statuses(opts)
-
-      display_statuses =
-        if opts[:status_filter] in ["", "draft"], do: [:draft | @gl_statuses], else: book_statuses
-
-      account = get_account_info_by_id(tenant_id, account_id)
       opening = balance_as_of_by_id(tenant_id, account_id, Date.add(start_date, -1), opts)
       closing = balance_as_of_by_id(tenant_id, account_id, end_date, opts)
-
-      period_lines =
-        register_period_lines(tenant_id, account_id, start_date, end_date, display_statuses)
-
-      # Compute the book balance before applying the display filter or pagination.
-      # A draft can be visible in the register without changing a posted balance.
-      lines =
-        from([l, e] in period_lines,
-          left_join: cv in CanonicalVersion,
-          on: cv.id == e.canonical_document_version_id and cv.tenant_id == e.tenant_id,
-          windows: [
-            chronological: [order_by: [e.entry_date, e.inserted_at, e.id, l.line_number, l.id]]
-          ],
-          select: %{
-            entry_id: e.id,
-            inserted_at: e.inserted_at,
-            line_number: l.line_number,
-            line_id: l.id,
-            running_debits:
-              over(
-                filter(sum(l.functional_debit_amount), e.status in ^book_statuses),
-                :chronological
-              ),
-            running_credits:
-              over(
-                filter(sum(l.functional_credit_amount), e.status in ^book_statuses),
-                :chronological
-              ),
-            entry_number: e.entry_number,
-            entry_date: e.entry_date,
-            entry_memo: e.memo,
-            entry_status: e.status,
-            reverses_entry_id: e.reverses_entry_id,
-            line_memo: l.memo,
-            debit_amount: l.functional_debit_amount,
-            credit_amount: l.functional_credit_amount,
-            transaction_currency: l.transaction_currency,
-            transaction_debit_amount: l.transaction_debit_amount,
-            transaction_credit_amount: l.transaction_credit_amount,
-            functional_currency: l.functional_currency,
-            functional_debit_amount: l.functional_debit_amount,
-            functional_credit_amount: l.functional_credit_amount,
-            source_version_id: l.source_version_id,
-            canonical_document_id: e.canonical_document_id,
-            source_document_id: cv.document_id,
-            document_type: cv.document_type
-          }
-        )
-
-      visible = filter_register_lines(from(row in subquery(lines)), opts[:status_filter])
-      total_count = register_line_count(period_lines, opts[:status_filter])
-
-      order =
-        Enum.map(
-          [:entry_date, :inserted_at, :entry_id, :line_number, :line_id],
-          &{sort_order, &1}
-        )
+      period = register_period_lines(tenant_id, account_id, start_date, end_date, opts)
+      total_count = register_line_count(period, opts[:status_filter])
+      visible = register_rows(period, opts)
 
       transactions =
         from(row in visible,
-          order_by: ^order,
           offset: ^((page - 1) * page_size),
           limit: ^page_size
         )
         |> Repo.all()
-        |> Enum.map(fn row ->
-          change = calculate_balance(account[:type], row.running_debits, row.running_credits)
-
-          row
-          |> Map.drop([:running_debits, :running_credits, :inserted_at, :line_id])
-          |> Map.merge(%{
-            running_balance: Decimal.add(opening.balance, change),
-            debit_amount: positive_amount(row.debit_amount),
-            credit_amount: positive_amount(row.credit_amount)
-          })
-        end)
+        |> Enum.map(&register_transaction(&1, opening))
 
       %{
         account_id: account_id,
-        account_code: account[:code],
-        account_name: account[:name],
-        account_type: account[:type],
+        account_code: opening.account_code,
+        account_name: opening.account_name,
+        account_type: opening.account_type,
         start_date: start_date,
         end_date: end_date,
         opening_balance: opening.balance,
@@ -484,6 +414,137 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
         total_pages: ceil(total_count / page_size)
       }
     end)
+  end
+
+  @doc """
+  Consume the full register inside one tenant snapshot. The stream has the same
+  date, status, sort and book-balance semantics as the paged register.
+  """
+  def with_transaction_stream(tenant_id, account_id, start_date, end_date, opts, fun) do
+    ExportFile.snapshot(tenant_id, fn ->
+      opening = balance_as_of_by_id(tenant_id, account_id, Date.add(start_date, -1), opts)
+
+      CurrencyResolution.ensure_account_resolved!(
+        tenant_id,
+        account_id,
+        start_date,
+        end_date,
+        opts[:currency]
+      )
+
+      transactions =
+        register_period_lines(tenant_id, account_id, start_date, end_date, opts)
+        |> register_rows(opts)
+        |> Repo.stream(max_rows: ExportFile.batch_size())
+        |> Stream.map(&register_transaction(&1, opening))
+
+      {:ok, fun.(transactions)}
+    end)
+  end
+
+  defp register_rows(period_lines, opts) do
+    book_statuses = balance_statuses(opts)
+    sort_order = if opts[:sort_order] == :desc, do: :desc, else: :asc
+    # Compute the book balance before applying the display filter or pagination.
+    # A draft can be visible in the register without changing a posted balance.
+    lines =
+      from([l, e] in period_lines,
+        left_join: cv in CanonicalVersion,
+        on: cv.id == e.canonical_document_version_id and cv.tenant_id == e.tenant_id,
+        windows: [
+          chronological: [order_by: [e.entry_date, e.inserted_at, e.id, l.line_number, l.id]]
+        ],
+        select: %{
+          position: over(row_number(), :chronological),
+          entry_id: e.id,
+          inserted_at: e.inserted_at,
+          line_number: l.line_number,
+          line_id: l.id,
+          running_debits:
+            over(
+              filter(sum(l.functional_debit_amount), e.status in ^book_statuses),
+              :chronological
+            ),
+          running_credits:
+            over(
+              filter(sum(l.functional_credit_amount), e.status in ^book_statuses),
+              :chronological
+            ),
+          entry_number: e.entry_number,
+          entry_date: e.entry_date,
+          entry_memo: e.memo,
+          entry_status: e.status,
+          reverses_entry_id: e.reverses_entry_id,
+          line_memo: l.memo,
+          debit_amount: l.functional_debit_amount,
+          credit_amount: l.functional_credit_amount,
+          transaction_currency: l.transaction_currency,
+          transaction_debit_amount: l.transaction_debit_amount,
+          transaction_credit_amount: l.transaction_credit_amount,
+          functional_currency: l.functional_currency,
+          functional_debit_amount: l.functional_debit_amount,
+          functional_credit_amount: l.functional_credit_amount,
+          source_version_id: l.source_version_id,
+          canonical_document_id: e.canonical_document_id,
+          source_document_id: cv.document_id,
+          document_type: cv.document_type
+        }
+      )
+
+    visible = filter_register_lines(from(row in subquery(lines)), opts[:status_filter])
+
+    if opts[:group_reversals] && opts[:status_filter] not in ["posted", "draft"] do
+      order_reversal_pairs(visible, sort_order)
+    else
+      order =
+        Enum.map(
+          [:entry_date, :inserted_at, :entry_id, :line_number, :line_id],
+          &{sort_order, &1}
+        )
+
+      from(row in visible, order_by: ^order)
+    end
+  end
+
+  # Match the register's expanded single-line pairs, even when the two rows
+  # fall in different cursor batches. Move only the reversal to its original's
+  # position, leaving the balance calculated at each line's own posting date.
+  defp order_reversal_pairs(visible, sort_order) do
+    from(row in visible,
+      windows: [pair: [partition_by: coalesce(row.reverses_entry_id, row.entry_id)]],
+      order_by: [
+        {^sort_order,
+         fragment(
+           "CASE WHEN ? THEN COALESCE(?, ?) ELSE ? END",
+           not is_nil(row.reverses_entry_id) and row.entry_status in [:posted, :draft] and
+             over(count(), :pair) == 2 and
+             over(min(row.line_number), :pair) == over(max(row.line_number), :pair),
+           over(
+             filter(
+               max(row.position),
+               is_nil(row.reverses_entry_id) and
+                 row.entry_status in [:reversed, :pending_reversal]
+             ),
+             :pair
+           ),
+           row.position,
+           row.position
+         )},
+        desc: is_nil(row.reverses_entry_id)
+      ]
+    )
+  end
+
+  defp register_transaction(row, opening) do
+    change = calculate_balance(opening.account_type, row.running_debits, row.running_credits)
+
+    row
+    |> Map.drop([:running_debits, :running_credits, :position, :inserted_at, :line_id])
+    |> Map.merge(%{
+      running_balance: Decimal.add(opening.balance, change),
+      debit_amount: positive_amount(row.debit_amount),
+      credit_amount: positive_amount(row.credit_amount)
+    })
   end
 
   # Private helpers
@@ -503,7 +564,12 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
     if opts[:include_draft], do: [:draft | @gl_statuses], else: @gl_statuses
   end
 
-  defp register_period_lines(tenant_id, account_id, start_date, end_date, display_statuses) do
+  defp register_period_lines(tenant_id, account_id, start_date, end_date, opts) do
+    display_statuses =
+      if opts[:status_filter] in ["", "draft"],
+        do: [:draft | @gl_statuses],
+        else: balance_statuses(opts)
+
     from(l in JournalEntryLine,
       join: e in JournalEntry,
       on: e.id == l.journal_entry_id and e.tenant_id == ^tenant_id,
@@ -511,6 +577,7 @@ defmodule Backfill.Ledger.Queries.AccountBalance do
       where: e.status in ^display_statuses,
       where: e.entry_date >= ^start_date and e.entry_date <= ^end_date
     )
+    |> DimensionFilter.apply_dimension_filter(opts[:dimensions])
   end
 
   defp register_line_count(period_lines, status_filter) do

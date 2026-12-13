@@ -4,12 +4,22 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   @moduledoc false
 
   alias Backfill.Ledger.Reports.BalanceSheet
+  alias Backfill.Ledger.Reports.DimensionFilter
   alias Backfill.Ledger.Reports.IncomeStatement
   alias Backfill.Ledger.Reports.TrialBalance
 
   def execute_trial_balance(filters, tenant_id) do
+    filters = Map.put_new(filters, "as_of_date", filters["as_of"])
+
     with {:ok, as_of_date} <- parse_required_date(filters, "as_of_date", :as_of_date_required) do
-      report = TrialBalance.generate(tenant_id, as_of_date)
+      dimensions = DimensionFilter.extract_dimension_params(filters)
+
+      # A dimension can select just one side of a balanced entry.
+      report =
+        TrialBalance.generate(tenant_id, as_of_date,
+          dimensions: dimensions,
+          assert_balanced?: map_size(dimensions) == 0
+        )
 
       rows =
         Enum.map(report.rows, fn acct ->

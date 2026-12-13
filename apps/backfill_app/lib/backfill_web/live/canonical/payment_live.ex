@@ -48,14 +48,17 @@ defmodule BackfillWeb.Canonical.PaymentLive do
         "status_filter" => "status",
         "source_filter" => "source",
         "date_from" => "from",
-        "date_to" => "to"
+        "date_to" => "to",
+        "customer_filter" => "customer_id"
       },
       filter_keys: %{
         "search" => :search,
         "status_filter" => :status,
         "source_filter" => :source,
         "date_from" => :date_from,
-        "date_to" => :date_to
+        "date_to" => :date_to,
+        "customer_id" => {:assign, :customer_filter},
+        "import_job_id" => {:assign, :import_job_id}
       }
     }
 

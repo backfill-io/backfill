@@ -139,18 +139,17 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
   end
 
   describe "CSV export" do
-    test "triggers CSV download event", %{conn: conn, tenant: tenant} do
+    test "offers a signed CSV download", %{
+      conn: conn,
+      tenant: tenant,
+      user: user,
+      tenant_user: member
+    } do
       create_journal_entry(tenant.id)
-
+      conn = log_in_user(conn, user, tenant, member, native_session: true)
       {:ok, view, _html} = live(conn, ~p"/ledger")
-
-      assert view
-             |> element(~s(button[phx-click="export_csv"]))
-             |> render_click()
-
-      # The export triggers a push_event which we can verify happened
-      # by checking the view still renders correctly
-      assert render(view) =~ "Ledger Explorer"
+      view |> element(~s(button[phx-click="export_csv"])) |> render_click()
+      assert has_element?(view, "a[href^='/downloads/csv_exports/']", "Download")
     end
   end
 

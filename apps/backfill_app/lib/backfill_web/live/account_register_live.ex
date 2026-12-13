@@ -307,7 +307,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_event("export_csv", _, socket),
-    do: Data.handle_export_csv(socket)
+    do: with_fresh_actor(socket, &Data.handle_export_csv/1)
 
   # ============================================================================
   # Event Handlers — Saved Views

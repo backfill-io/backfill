@@ -16,6 +16,9 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
     router: BackfillWeb.Router
 
   alias Backfill.Domains.Platform
+  alias Backfill.SavedViews.DatasetFilters
+  alias BackfillWeb.LedgerExplorerLive.Data
+  alias BackfillWeb.LedgerExplorerLive.TrialBalance
   alias BackfillWeb.LedgerExplorerLive.Views
 
   # ============================================================================
@@ -36,10 +39,15 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
   end
 
   def handle_clear_saved_view(_, socket) do
+    path =
+      if socket.assigns.view == :trial_balance,
+        do: ~p"/ledger?view=trial_balance",
+        else: ~p"/ledger"
+
     {:noreply,
      socket
      |> assign(:selected_view_id, nil)
-     |> push_patch(to: ~p"/ledger")}
+     |> push_patch(to: path)}
   end
 
   def handle_open_save_view_modal(_, socket) do
@@ -147,17 +155,12 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
     base =
       case assigns.view do
         :entries ->
-          %{
-            "date_from" => assigns.date_from,
-            "date_to" => assigns.date_to,
-            "account_filter" => assigns.account_filter,
-            "status_filter" => assigns.status_filter
-          }
+          assigns
+          |> Data.entry_filters()
+          |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
 
         :trial_balance ->
-          %{
-            "as_of" => Date.to_iso8601(assigns.trial_balance_as_of)
-          }
+          TrialBalance.filters(assigns)
 
         _ ->
           %{}
@@ -168,26 +171,17 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
     |> Map.new()
   end
 
-  defp ledger_filters_to_url_params(filters, scope) do
-    view =
-      case scope do
-        :ledger_entries -> "entries"
-        :ledger_trial_balance -> "trial_balance"
-        _ -> "entries"
-      end
-
-    url_key_map = %{
-      "date_from" => :from,
-      "date_to" => :to,
-      "account_filter" => :account,
-      "status_filter" => :status,
-      "as_of" => :as_of
-    }
-
+  defp ledger_filters_to_url_params(filters, :ledger_trial_balance) do
     filters
-    |> Enum.reduce(%{view: view}, fn {key, value}, acc ->
-      url_key = Map.get(url_key_map, key) || key
-      Map.put(acc, url_key, value)
-    end)
+    |> Map.drop(["as_of_date", "as_of"])
+    |> Map.put("view", "trial_balance")
+    |> Backfill.MapUtils.maybe_put("as_of", filters["as_of_date"] || filters["as_of"])
+  end
+
+  defp ledger_filters_to_url_params(filters, :ledger_entries) do
+    filters
+    |> DatasetFilters.ledger_entries()
+    |> Data.entry_params()
+    |> Map.put(:view, "entries")
   end
 end

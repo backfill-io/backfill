@@ -3,6 +3,7 @@
 defmodule BackfillWeb.ReportsLive.ProfitAndLossTest do
   use BackfillWeb.ConnCase
 
+  import BackfillWeb.ReconciliationFixtures, only: [gl_account!: 2]
   import Phoenix.LiveViewTest
 
   alias Backfill.Domains.Ledger
@@ -94,6 +95,65 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLossTest do
       refute has_element?(view, "button[phx-value-method=cash]")
     end
 
+    test "comparison includes parent postings and descendants active only in the prior period", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      parent = income_account(tenant, "4100", "Goods")
+      child = income_account(tenant, "4110", "Goods:Online", parent.id)
+      income_account(tenant, "4111", "Goods:Online:Retail", child.id)
+      income_account(tenant, "4112", "Goods:Online:Wholesale", child.id)
+
+      for {date, code, amount} <- [
+            {~D[2026-01-15], "4100", 1},
+            {~D[2026-01-15], "4110", 2},
+            {~D[2026-01-15], "4112", 3},
+            {~D[2026-02-15], "4111", 9}
+          ] do
+        create_posted_entry(tenant, date, [
+          %{account_code: "1000", debit_amount: Decimal.new(amount)},
+          %{account_code: code, credit_amount: Decimal.new(amount)}
+        ])
+      end
+
+      {:ok, view, html} =
+        live(
+          conn,
+          ~p"/reports/profit-and-loss?preset=custom&start=2026-02-01&end=2026-02-28&compare=prior_month"
+        )
+
+      rows =
+        for row <- LazyHTML.query(LazyHTML.from_document(html), "tbody tr"),
+            [label, current, prior, _, _] =
+              Enum.map(LazyHTML.query(row, "td"), &String.trim(LazyHTML.text(&1))),
+            current != "" do
+          {label, current, prior}
+        end
+
+      assert Enum.take(rows, 7) == [
+               {"Goods", "0.00", "1.00"},
+               {"Online", "0.00", "2.00"},
+               {"Retail", "9.00", "0.00"},
+               {"Wholesale", "0.00", "3.00"},
+               {"Total for Online", "9.00", "5.00"},
+               {"Total for Goods", "9.00", "6.00"},
+               {"Total Income", "9.00", "6.00"}
+             ]
+
+      render_click(view, "export_pnl_csv")
+      assert_push_event(view, "download_url", %{url: url})
+      csv = build_conn() |> get(url) |> response(200)
+
+      assert Enum.take(String.split(csv, "\n"), 6) == [
+               "Section,Account Code,Account Name,Amount,Prior Period,$ Change,% Change",
+               "Income,4100,Goods,0,1,-1,-100.0%",
+               "Income,4110,  Online,0,2,-2,-100.0%",
+               "Income,4111,    Retail,9,0,9,",
+               "Income,4112,    Wholesale,0,3,-3,-100.0%",
+               "Total Income,,,9,6,3,50.0%"
+             ]
+    end
+
     test "date_change event with custom date range", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/reports/profit-and-loss")
 
@@ -146,6 +206,16 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLossTest do
       html = render_click(view, "export_pnl_pdf", %{})
       assert html =~ "Financial Reports"
     end
+  end
+
+  defp income_account(tenant, code, name, parent_id \\ nil) do
+    gl_account!(tenant, %{
+      code: code,
+      name: name,
+      type: "revenue",
+      sub_type: "income",
+      parent_account_id: parent_id
+    })
   end
 
   defp create_posted_entry(tenant, entry_date, lines) do

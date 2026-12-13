@@ -155,6 +155,37 @@ defmodule Backfill.Ledger.Reports.IncomeStatement do
     end)
   end
 
+  @doc """
+  Align the account trees for a comparison display. Each period can have
+  postings on a parent or any descendant, including accounts absent from
+  the other period. Keep direct amounts and subtree totals separate.
+  """
+  def comparison_rows(current, prior) do
+    current_by_id = Map.new(current, &{&1.account_id, &1})
+    prior_by_id = Map.new(prior, &{&1.account_id, &1})
+    zero = Decimal.new(0)
+
+    (current ++ prior)
+    |> Enum.uniq_by(& &1.account_id)
+    |> Enum.sort_by(&account_sort_key/1)
+    |> Enum.map(fn row ->
+      now = Map.get(current_by_id, row.account_id, %{})
+      before = Map.get(prior_by_id, row.account_id, %{})
+
+      %{
+        account_id: row.account_id,
+        account_code: row.account_code,
+        account_name: row.account_name,
+        display_name: row[:display_name],
+        amount: now[:amount] || zero,
+        comp_amount: before[:amount] || zero,
+        children_total: now[:children_total] || zero,
+        comp_children_total: before[:children_total] || zero,
+        children: comparison_rows(now[:children] || [], before[:children] || [])
+      }
+    end)
+  end
+
   defp fetch_section_rows(
          tenant_id,
          start_date,

@@ -10,14 +10,18 @@ defmodule BackfillWeb.ReportsLive.Components do
 
   def node_own_amount(node), do: Map.get(node, :amount, Map.get(node, :balance, Decimal.new(0)))
 
+  def has_own_amount?(node) do
+    not Decimal.eq?(node_own_amount(node), 0) or
+      not Decimal.eq?(Map.get(node, :comp_amount, Decimal.new(0)), 0)
+  end
+
   def prune_zero_nodes(nodes) do
     nodes
     |> Enum.map(fn node ->
       %{node | children: prune_zero_nodes(Map.get(node, :children, []))}
     end)
     |> Enum.reject(fn node ->
-      Map.get(node, :children, []) == [] and
-        Decimal.eq?(node_own_amount(node), Decimal.new(0))
+      node.children == [] and not has_own_amount?(node)
     end)
   end
 

@@ -219,8 +219,10 @@ jobs:
       - name: Check generated API client package
         run: pnpm check:packages
 
-      - name: Build generated API client package
-        run: pnpm build
+      - name: Verify and test the generated API client
+        run: |
+          pnpm --filter @backfill-io/api-client check:generated
+          pnpm --filter @backfill-io/api-client test
 
       - name: Run frontend unit tests (Vitest)
         working-directory: apps/backfill_app/assets

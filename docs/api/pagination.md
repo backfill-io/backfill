@@ -24,7 +24,7 @@ Standard list endpoints return a Stripe-style list envelope:
 | `limit` | `50` | `200` | Number of records to return. |
 | `page` | `1` | n/a | One-based page number. |
 
-The effective offset is `(page - 1) * limit`.
+Bank account lists cap `limit` at 100. The effective offset is `(page - 1) * limit`.
 
 Most list endpoints reject malformed pagination parameters before reaching the
 controller. Use positive integers for both fields.
@@ -33,9 +33,45 @@ controller. Use positive integers for both fields.
 
 Clients should page until `pagination.has_more` is `false`.
 
-`pagination.total_count` describes the full filtered result set, not just the
-current page. It can be used to show progress, but clients should still rely on
-`has_more` for completion because filters and records may change while paging.
+`pagination.total_count` describes the full filtered result set. Use it to show
+progress and rely on `has_more` for completion because records may change while
+paging.
+
+## Accounts
+
+`GET /v1/accounts` uses the standard `page`, `limit`, `total_count` and
+`has_more` fields in `pagination`. The top-level `as_of_date` is the balance
+date and defaults to the current UTC date. The list defaults to active
+accounts. Use `active=false` for inactive accounts and keep the same filters
+and balance date across pages.
+
+The list, detail and update responses use `account_type`, `is_active`,
+`normal_balance` and a nullable `balance`. The create response uses `type`
+and a string `active` value (`"true"` or `"false"`).
+
+## Dataset queries and CSV exports
+
+Dataset operations require `reports:read`. `GET /v1/datasets` lists saved
+views without a pagination object. The metadata at `GET /v1/datasets/:id`
+includes a string `schema_version` such as `"v1"`, a `sort` object and the
+scope's `json_schema`.
+
+Use `GET /v1/datasets/:id/data?limit=100&offset=0` to query rows. The
+zero-based `offset` defaults to 0 and the `limit` defaults to 100, with a
+range of 1 to 1,000. JSON is the default format. The `dataset_query` response
+contains the rows in `data`. While `pagination.has_more` is true, advance the
+offset by the number of rows returned. The `meta` object repeats the pagination
+fields and may include report information such as `as_of_date` or `balanced`.
+
+For CSV, add `format=csv` and send `Accept: text/csv, application/json`.
+Successful responses contain CSV text with a header even on an empty page.
+CSV carries no pagination metadata. Check the HTTP status before parsing
+because errors use [JSON envelopes](./errors.md).
+
+Use `POST /v1/datasets/:id/export` to create a separate CSV download. A
+successful request returns HTTP 201 with an `export` JSON receipt containing
+`data.download_url`, `data.dataset_id`, `data.dataset_name` and `data.row_count`.
+Follow the download URL to retrieve the CSV.
 
 ## Sorting
 

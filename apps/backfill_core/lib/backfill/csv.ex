@@ -13,6 +13,7 @@ defmodule Backfill.Csv do
   when opened in Excel or Sheets.
   """
   def escape(nil), do: ""
+  def escape({:percent, %Decimal{} = value}), do: Decimal.to_string(value, :normal) <> "%"
 
   def escape(value) when is_binary(value) do
     value

@@ -345,54 +345,12 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
     |> Map.new()
   end
 
-  # Merge comparison data into a report section's rows tree
-  defp merge_section(current_section, comp_section) do
-    comp_map = flatten_to_map(comp_section.rows)
-
-    merged_rows = merge_tree(current_section.rows, comp_map)
-
-    comp_total = comp_section.total || Decimal.new(0)
-
+  defp merge_section(current, prior) do
     %{
-      current_section
-      | rows: merged_rows,
-        total:
-          enrich_amount(
-            current_section.total,
-            comp_total
-          )
+      current
+      | rows: IncomeStatement.comparison_rows(current.rows, prior.rows),
+        total: enrich_amount(current.total, prior.total)
     }
-  end
-
-  defp merge_tree(rows, comp_map) do
-    Enum.map(rows, fn node ->
-      comp_node = Map.get(comp_map, node.account_id)
-
-      comp_amount =
-        if comp_node, do: ReportComponents.node_own_amount(comp_node), else: Decimal.new(0)
-
-      comp_children_total = if comp_node, do: comp_node[:children_total], else: nil
-
-      merged_children = merge_tree(Map.get(node, :children, []), comp_map)
-
-      node
-      |> Map.put(:children, merged_children)
-      |> Map.put(:comp_amount, comp_amount)
-      |> Map.put(
-        :comp_children_total,
-        comp_children_total || Decimal.new(0)
-      )
-    end)
-  end
-
-  defp flatten_to_map(rows) do
-    Enum.reduce(rows, %{}, fn node, acc ->
-      acc = Map.put(acc, node.account_id, node)
-
-      Map.get(node, :children, [])
-      |> flatten_to_map()
-      |> Map.merge(acc)
-    end)
   end
 
   defp enrich_amount(current, comp) do
@@ -799,7 +757,7 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
   defp account_tree_row(%{node: %{children: children}} = assigns) when children != [] do
     collapsed = MapSet.member?(assigns.collapsed_accounts, assigns.node.account_id)
     own_amount = ReportComponents.node_own_amount(assigns.node)
-    show_own = not Decimal.eq?(own_amount, Decimal.new(0))
+    show_own = ReportComponents.has_own_amount?(assigns.node)
 
     assigns =
       assigns

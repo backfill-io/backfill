@@ -36,6 +36,7 @@
     "generate": "node scripts/generate-openapi-client.mjs",
     "check:generated": "node scripts/generate-openapi-client.mjs --check",
     "build": "tsc",
+    "test": "tsc && tsc --noEmit --strict --target ES2022 --module nodenext test/contracts.ts && node --test test/client.test.mjs",
     "prepublishOnly": "pnpm run check:generated && pnpm build",
     "prepack": "node ../../scripts/prepare_api_client.mjs"
   },

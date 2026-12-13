@@ -8,6 +8,8 @@ defmodule Backfill.Ledger.Reports.Export do
   Files are written synchronously and a signed download URL is returned.
   """
 
+  alias Backfill.Ledger.Reports.BalanceSheet
+  alias Backfill.Ledger.Reports.IncomeStatement
   alias Backfill.PDF.BalanceSheetPDF
   alias Backfill.PDF.CashFlowStatementPDF
   alias Backfill.PDF.Filename
@@ -16,6 +18,7 @@ defmodule Backfill.Ledger.Reports.Export do
   alias Backfill.PDF.ReconciliationReportPDF
 
   @default_base_dir "/tmp/exports"
+  @percent_scale 100
 
   @doc """
   Exports a trial balance report to CSV.
@@ -40,7 +43,7 @@ defmodule Backfill.Ledger.Reports.Export do
       tenant,
       "income_statement",
       "csv",
-      income_statement_to_csv(report, Keyword.get(opts, :comparison))
+      income_statement_to_csv(report, Keyword.get(opts, :comparison, report[:comparison]))
     )
   end
 
@@ -436,8 +439,6 @@ defmodule Backfill.Ledger.Reports.Export do
   end
 
   defp income_statement_to_csv(report, comparison) do
-    comp_map = flatten_report_to_map(comparison)
-
     header = [
       "Section",
       "Account Code",
@@ -448,7 +449,7 @@ defmodule Backfill.Ledger.Reports.Export do
       "% Change"
     ]
 
-    income_rows = flatten_section_rows_with_comparison("Income", report.income.rows, comp_map)
+    income_rows = comparison_section_rows("Income", report.income, comparison.income)
 
     income_total = [
       comparison_summary_row(
@@ -458,11 +459,10 @@ defmodule Backfill.Ledger.Reports.Export do
       )
     ]
 
-    cogs_rows =
-      flatten_section_rows_with_comparison("Cost of Goods Sold", report.cogs.rows, comp_map)
+    cogs_rows = comparison_section_rows("Cost of Goods Sold", report.cogs, comparison.cogs)
 
     cogs_total =
-      if Enum.empty?(report.cogs.rows),
+      if Enum.empty?(cogs_rows),
         do: [],
         else: [comparison_summary_row("Total COGS", report.cogs.total, comparison.cogs.total)]
 
@@ -471,8 +471,7 @@ defmodule Backfill.Ledger.Reports.Export do
       comparison_summary_row("Gross Profit", report.gross_profit, comparison.gross_profit)
     ]
 
-    expense_rows =
-      flatten_section_rows_with_comparison("Expenses", report.expenses.rows, comp_map)
+    expense_rows = comparison_section_rows("Expenses", report.expenses, comparison.expenses)
 
     expense_total = [
       comparison_summary_row("Total Expenses", report.expenses.total, comparison.expenses.total)
@@ -488,10 +487,10 @@ defmodule Backfill.Ledger.Reports.Export do
     ]
 
     other_income_rows =
-      flatten_section_rows_with_comparison("Other Income", report.other_income.rows, comp_map)
+      comparison_section_rows("Other Income", report.other_income, comparison.other_income)
 
     other_income_total =
-      if Enum.empty?(report.other_income.rows),
+      if Enum.empty?(other_income_rows),
         do: [],
         else: [
           comparison_summary_row(
@@ -502,10 +501,10 @@ defmodule Backfill.Ledger.Reports.Export do
         ]
 
     other_expense_rows =
-      flatten_section_rows_with_comparison("Other Expenses", report.other_expenses.rows, comp_map)
+      comparison_section_rows("Other Expenses", report.other_expenses, comparison.other_expenses)
 
     other_expense_total =
-      if Enum.empty?(report.other_expenses.rows),
+      if Enum.empty?(other_expense_rows),
         do: [],
         else: [
           comparison_summary_row(
@@ -516,7 +515,7 @@ defmodule Backfill.Ledger.Reports.Export do
         ]
 
     net_other =
-      if Enum.empty?(report.other_income.rows) and Enum.empty?(report.other_expenses.rows),
+      if Enum.empty?(other_income_rows) and Enum.empty?(other_expense_rows),
         do: [],
         else: [
           [],
@@ -568,20 +567,30 @@ defmodule Backfill.Ledger.Reports.Export do
     build_csv(all_rows)
   end
 
-  defp flatten_section_rows(_section, []), do: []
+  defp comparison_section_rows(section, current, prior) do
+    flatten_section_rows(section, IncomeStatement.comparison_rows(current.rows, prior.rows))
+  end
 
-  defp flatten_section_rows(section, rows) do
+  defp flatten_section_rows(section, rows, indent \\ "") do
     Enum.flat_map(rows, fn row ->
-      parent = [section, row.account_code, row.account_name || "", decimal_to_string(row.amount)]
+      name =
+        if indent == "",
+          do: row.account_name,
+          else: Map.get(row, :display_name) || row.account_name
 
-      children =
-        Map.get(row, :children, [])
-        |> Enum.map(fn child ->
-          name = Map.get(child, :display_name, child.account_name) || ""
-          [section, child.account_code, "  " <> name, decimal_to_string(child.amount)]
-        end)
+      name = indent <> (name || "")
 
-      [parent | children]
+      detail =
+        case row do
+          %{comp_amount: prior} ->
+            comparison_row(section, row.account_code, name, row.amount, prior)
+
+          _ ->
+            [section, row.account_code, name, decimal_to_string(row.amount)]
+        end
+
+      children = Map.get(row, :children, [])
+      [detail | flatten_section_rows(section, children, indent <> "  ")]
     end)
   end
 
@@ -603,7 +612,7 @@ defmodule Backfill.Ledger.Reports.Export do
     liability_total = [["Total Liabilities", "", "", decimal_to_string(report.total_liabilities)]]
 
     equity_rows =
-      Enum.map(report.equity, fn row ->
+      Enum.map(report.equity ++ BalanceSheet.earnings_rows(report), fn row ->
         ["Equity", row.account_code, row.account_name || "", decimal_to_string(row.balance)]
       end)
 
@@ -1093,27 +1102,6 @@ defmodule Backfill.Ledger.Reports.Export do
     reason |> to_string() |> String.replace("_", " ")
   end
 
-  defp flatten_section_rows_with_comparison(_section, [], _comp_map), do: []
-
-  defp flatten_section_rows_with_comparison(section, rows, comp_map) do
-    Enum.flat_map(rows, fn row ->
-      comp_amount = get_comp_amount(comp_map, row.account_id)
-
-      parent =
-        comparison_row(section, row.account_code, row.account_name || "", row.amount, comp_amount)
-
-      children =
-        Map.get(row, :children, [])
-        |> Enum.map(fn child ->
-          child_comp = get_comp_amount(comp_map, child.account_id)
-          name = Map.get(child, :display_name, child.account_name) || ""
-          comparison_row(section, child.account_code, "  " <> name, child.amount, child_comp)
-        end)
-
-      [parent | children]
-    end)
-  end
-
   defp comparison_row(section, code, name, current, comp) do
     current = current || Decimal.new(0)
     comp = comp || Decimal.new(0)
@@ -1123,12 +1111,8 @@ defmodule Backfill.Ledger.Reports.Export do
       if Decimal.eq?(comp, 0) do
         ""
       else
-        comp
-        |> then(&Decimal.div(change, &1))
-        |> Decimal.mult(100)
-        |> Decimal.round(1)
-        |> Decimal.to_string()
-        |> Kernel.<>("%")
+        percent = change |> Decimal.div(comp) |> Decimal.mult(@percent_scale) |> Decimal.round(1)
+        {:percent, percent}
       end
 
     [
@@ -1143,59 +1127,7 @@ defmodule Backfill.Ledger.Reports.Export do
   end
 
   defp comparison_summary_row(label, current, comp) do
-    current = current || Decimal.new(0)
-    comp = comp || Decimal.new(0)
-    change = Decimal.sub(current, comp)
-
-    pct =
-      if Decimal.eq?(comp, 0) do
-        ""
-      else
-        comp
-        |> then(&Decimal.div(change, &1))
-        |> Decimal.mult(100)
-        |> Decimal.round(1)
-        |> Decimal.to_string()
-        |> Kernel.<>("%")
-      end
-
-    [
-      label,
-      "",
-      "",
-      decimal_to_string(current),
-      decimal_to_string(comp),
-      decimal_to_string(change),
-      pct
-    ]
-  end
-
-  defp flatten_report_to_map(report) do
-    sections = [
-      report.income.rows,
-      report.cogs.rows,
-      report.expenses.rows,
-      report.other_income.rows,
-      report.other_expenses.rows
-    ]
-
-    Enum.reduce(sections, %{}, fn rows, acc ->
-      flatten_rows_to_map(rows, acc)
-    end)
-  end
-
-  defp flatten_rows_to_map(rows, acc) do
-    Enum.reduce(rows, acc, fn row, inner_acc ->
-      inner_acc = Map.put(inner_acc, row.account_id, row)
-      flatten_rows_to_map(Map.get(row, :children, []), inner_acc)
-    end)
-  end
-
-  defp get_comp_amount(comp_map, account_id) do
-    case Map.get(comp_map, account_id) do
-      nil -> Decimal.new(0)
-      node -> Map.get(node, :amount, Map.get(node, :balance, Decimal.new(0)))
-    end
+    comparison_row(label, "", "", current, comp)
   end
 
   # Helpers

@@ -27,8 +27,8 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
             account_code: acct.account_code,
             account_name: acct.account_name,
             account_type: to_string(acct.account_type),
-            debit_balance: decimal_to_string(acct.net_debit),
-            credit_balance: decimal_to_string(acct.net_credit)
+            debit_balance: acct.net_debit,
+            credit_balance: acct.net_credit
           }
         end)
 
@@ -118,7 +118,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
   end
 
   defp income_row(section, code, name, amount) do
-    %{section: section, account_code: code, account_name: name, amount: decimal_to_string(amount)}
+    %{section: section, account_code: code, account_name: name, amount: amount}
   end
 
   defp flatten_balance_sheet_report(report) do
@@ -128,7 +128,7 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
           section: "Assets",
           account_code: acct.account_code,
           account_name: acct.account_name,
-          balance: decimal_to_string(acct.balance)
+          balance: acct.balance
         }
       end)
 
@@ -138,60 +138,41 @@ defmodule Backfill.SavedViews.DatasetReportScopes do
           section: "Liabilities",
           account_code: acct.account_code,
           account_name: acct.account_name,
-          balance: decimal_to_string(acct.balance)
+          balance: acct.balance
         }
       end)
 
     equity_rows =
-      Enum.map(report.equity, fn acct ->
+      Enum.map(report.equity ++ BalanceSheet.earnings_rows(report), fn acct ->
         %{
           section: "Equity",
           account_code: acct.account_code,
           account_name: acct.account_name,
-          balance: decimal_to_string(acct.balance)
+          balance: acct.balance
         }
       end)
-
-    # The retained earnings section also includes posted balances already in equity_rows.
-    earnings_rows =
-      for {name, amount} <- [
-            {"Prior Period Earnings", report.prior_earnings},
-            {"Net Income", report.net_income}
-          ],
-          not Decimal.eq?(amount, Decimal.new(0)) do
-        %{
-          section: "Equity",
-          account_code: "",
-          account_name: name,
-          balance: decimal_to_string(amount)
-        }
-      end
 
     summary_rows = [
       %{
         section: "Summary",
         account_code: "",
         account_name: "Total Assets",
-        balance: decimal_to_string(report.total_assets)
+        balance: report.total_assets
       },
       %{
         section: "Summary",
         account_code: "",
         account_name: "Total Liabilities",
-        balance: decimal_to_string(report.total_liabilities)
+        balance: report.total_liabilities
       },
       %{
         section: "Summary",
         account_code: "",
         account_name: "Total Equity",
-        balance: decimal_to_string(report.total_equity)
+        balance: report.total_equity
       }
     ]
 
-    asset_rows ++ liability_rows ++ equity_rows ++ earnings_rows ++ summary_rows
+    asset_rows ++ liability_rows ++ equity_rows ++ summary_rows
   end
-
-  defp decimal_to_string(nil), do: ""
-  defp decimal_to_string(%Decimal{} = d), do: Decimal.to_string(d)
-  defp decimal_to_string(value), do: to_string(value)
 end

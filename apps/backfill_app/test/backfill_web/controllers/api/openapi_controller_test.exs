@@ -3,6 +3,8 @@
 defmodule BackfillWeb.Api.OpenAPIControllerTest do
   use BackfillWeb.ConnCase, async: true
 
+  alias Backfill.Inbound.Payloads
+
   @undocumented_router_operations MapSet.new()
 
   @example_uuid "7f9c2e8a-4d3b-4f6a-9a71-2f4c9c6c2b1a"
@@ -114,6 +116,15 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
         |> Enum.sort()
 
       assert missing_operations == []
+      assert MapSet.difference(spec_operations, router_operations) == MapSet.new()
+
+      ids =
+        for {_path, methods} <- paths,
+            {_method, operation} <- methods,
+            do: operation["operationId"]
+
+      assert Enum.all?(ids, &is_binary/1)
+      assert Enum.uniq(ids) == ids
     end
 
     test "includes correct CRUD operations for full-CRUD resources", %{conn: conn} do
@@ -193,11 +204,11 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       assert get_in(paths, ["/v1/invoices/{id}/confirm", "post", "deprecated"]) == true
       assert get_in(paths, ["/v1/invoices/{id}/mark_paid", "post", "summary"]) =~ "draft"
 
-      assert get_in(paths, ["/v1/invoices/{id}", "delete", "description"]) =~
-               "approved or paid"
-
-      assert get_in(paths, ["/v1/invoices/{id}", "delete", "description"]) =~
-               "remains readable"
+      deletion = get_in(paths, ["/v1/invoices/{id}", "delete", "description"])
+      assert deletion =~ "409 Conflict"
+      assert deletion =~ "partially paid"
+      assert deletion =~ "payments or credits"
+      assert deletion =~ "remains readable"
 
       assert get_in(paths, ["/v1/invoices/{id}/confirm", "post", "x-backfill-required-scopes"]) ==
                [
@@ -246,16 +257,6 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
                  "finance:write"
                ]
 
-      assert get_in(paths, ["/v1/journal_entries", "post", "x-backfill-required-scopes"]) == [
-               "finance:write"
-             ]
-
-      assert get_in(paths, [
-               "/v1/journal_entries/{id}/memo",
-               "patch",
-               "x-backfill-required-scopes"
-             ]) == ["finance:write"]
-
       assert get_in(paths, ["/v1/bank/accounts", "get", "x-backfill-required-scopes"]) == [
                "banking:read"
              ]
@@ -277,7 +278,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute Enum.any?(Map.keys(paths), &String.starts_with?(&1, "/v1/extensions"))
     end
 
-    test "documents covered create/update identity and keeps Expense lifecycle contract unchanged",
+    test "documents optional command identity on Expense and Invoice writes",
          %{
            conn: conn
          } do
@@ -303,10 +304,176 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
         end
       end
 
-      refute Enum.any?(
+      assert Enum.any?(
                paths["/v1/expenses/{id}/submit"]["post"]["parameters"] || [],
                &(&1["name"] == "Idempotency-Key")
              )
+    end
+
+    test "all five manual journal writes require a key and only period-sensitive writes accept an unlock password",
+         %{conn: conn} do
+      spec = conn |> get("/openapi.json") |> json_response(200)
+      paths = spec["paths"]
+      schemas = spec["components"]["schemas"]
+      create = paths["/v1/journal_entries"]["post"]
+      update = paths["/v1/journal_entries/{id}"]["put"]
+      delete = paths["/v1/journal_entries/{id}"]["delete"]
+      confirm = paths["/v1/journal_entries/{id}/confirm"]["post"]
+      memo = paths["/v1/journal_entries/{id}/memo"]["patch"]
+
+      for operation <- [create, update, delete, confirm, memo] do
+        assert operation["x-backfill-required-scopes"] == ["finance:write", "ledger:write"]
+        assert operation["x-backfill-scope-mode"] == "any"
+
+        assert [
+                 %{
+                   "in" => "header",
+                   "required" => true,
+                   "schema" => %{"minLength" => 1, "maxLength" => 255}
+                 }
+               ] =
+                 Enum.filter(operation["parameters"], &(&1["name"] == "Idempotency-Key"))
+
+        assert operation["responses"]["422"]
+      end
+
+      assert confirm["requestBody"]["required"] == false
+      confirm_schema = confirm["requestBody"]["content"]["application/json"]["schema"]
+
+      for schema <- [
+            schemas["JournalEntryInput"],
+            schemas["JournalEntryUpdateInput"],
+            confirm_schema
+          ] do
+        assert %{"type" => "string", "writeOnly" => true} =
+                 schema["properties"]["period_unlock_password"]
+
+        refute Map.has_key?(schema["example"] || %{}, "period_unlock_password")
+      end
+
+      memo_schema = memo["requestBody"]["content"]["application/json"]["schema"]
+      assert memo_schema["properties"]["memo"]["type"] == ["string", "null"]
+      refute memo_schema["properties"]["period_unlock_password"]
+      refute delete["requestBody"]
+      assert memo["responses"]["404"]
+      record = schemas["JournalEntryRecord"]
+      refute record["properties"]["period_unlock_password"]
+      refute record["properties"]["source_id"]
+      refute record["properties"]["source_system"]
+      assert "functional_totals" in record["required"]
+      assert "line_ref" in record["properties"]["lines"]["items"]["required"]
+    end
+
+    test "journal and invoice create examples pass the same payload validators as the controllers",
+         %{conn: conn} do
+      spec = conn |> get("/openapi.json") |> json_response(200)
+      schemas = spec["components"]["schemas"]
+
+      journal =
+        spec["paths"]["/v1/journal_entries"]["post"]["requestBody"]["content"]["application/json"]
+
+      invoice =
+        spec["paths"]["/v1/invoices"]["post"]["requestBody"]["content"]["application/json"]
+
+      assert {:ok, %{status: "draft"}} =
+               Payloads.JournalEntry.validate(journal["example"])
+
+      assert schemas["JournalEntryInput"]["required"] == ["entry_date", "lines"]
+      assert schemas["JournalEntryInput"]["properties"]["status"]["enum"] == ["draft", "posted"]
+      assert schemas["JournalEntryInput"]["properties"]["lines"]["minItems"] == 2
+      refute schemas["JournalEntryUpdateInput"]["properties"]["status"]
+
+      assert {:ok, _} = Payloads.Invoice.validate(invoice["example"])
+
+      assert {:error, {:invalid_payload, %{invoice_id: _}}} =
+               Payloads.Invoice.validate(Map.delete(invoice["example"], "invoice_id"))
+
+      assert "invoice_id" in schemas["InvoiceInput"]["required"]
+    end
+
+    test "attachment lists distinguish legacy inline files from downloadable records", %{
+      conn: conn
+    } do
+      root = conn |> get("/openapi.json") |> json_response(200) |> ExJsonSchema.Schema.resolve()
+      response = root.schema["paths"]["/v1/attachments"]["get"]["responses"]["200"]
+      items = response["content"]["application/json"]["schema"]["properties"]["data"]["items"]
+
+      legacy =
+        BackfillWeb.Attachments.entry(%{
+          legacy: true,
+          kind: "receipt",
+          filename: nil,
+          content_type: nil,
+          storage_path: "example/receipt"
+        })
+
+      assert ExJsonSchema.Validator.valid_fragment?(root, items, legacy)
+      refute ExJsonSchema.Validator.valid_fragment?(root, items, Map.delete(legacy, "legacy"))
+    end
+
+    test "operation examples match their published JSON schemas", %{conn: conn} do
+      spec = conn |> get("/openapi.json") |> json_response(200)
+      root = ExJsonSchema.Schema.resolve(spec)
+
+      for {path, methods} <- root.schema["paths"],
+          {method, operation} <- methods,
+          message <- [operation["requestBody"] | Map.values(operation["responses"])],
+          %{"example" => example, "schema" => schema} <- [message["content"]["application/json"]] do
+        result = ExJsonSchema.Validator.validate_fragment(root, schema, example)
+        assert result == :ok, "#{method} #{path} example: #{inspect(result)}"
+      end
+    end
+
+    test "write schemas reject missing identifiers, amounts and dates", %{conn: conn} do
+      root = conn |> get("/openapi.json") |> json_response(200) |> ExJsonSchema.Schema.resolve()
+      schemas = root.schema["components"]["schemas"]
+      journal = schemas["JournalEntryInput"]
+      line = %{"account_id" => @example_uuid}
+
+      refute ExJsonSchema.Validator.valid_fragment?(root, journal, %{
+               "entry_date" => "2026-07-02",
+               "lines" => [line, line]
+             })
+
+      invoice = schemas["InvoiceInput"]
+      invalid = Map.delete(invoice["example"], "invoice_id")
+      refute ExJsonSchema.Validator.valid_fragment?(root, invoice, invalid)
+
+      for {resource, date} <- [
+            {"VendorCredit", "credit_date"},
+            {"RefundReceipt", "refund_date"},
+            {"Quote", "issued_at"},
+            {"PurchaseOrder", "issued_at"}
+          ] do
+        assert date in schemas[resource <> "Input"]["required"]
+        refute date in schemas[resource <> "Record"]["required"]
+      end
+    end
+
+    test "report queries and exports specify period, comparison and dimension filters", %{
+      conn: conn
+    } do
+      %{"paths" => paths} = conn |> get("/openapi.json") |> json_response(200)
+
+      for {"/v1/reports/" <> report, methods} <- paths, {_method, operation} <- methods do
+        params = Map.new(operation["parameters"], &{&1["name"], &1})
+
+        dates =
+          if String.starts_with?(report, ["trial_balance", "balance_sheet"]),
+            do: ["as_of_date"],
+            else: ["start_date", "end_date"]
+
+        for date <- dates do
+          assert %{"in" => "query", "required" => true, "schema" => %{"format" => "date"}} =
+                   params[date]
+
+          assert %{"required" => false, "schema" => %{"format" => "date"}} =
+                   params["comparative_" <> date]
+        end
+
+        assert params["method"]["schema"]["enum"] == ["accrual"]
+        assert %{"style" => "deepObject", "explode" => true} = params["dimensions"]
+      end
     end
 
     test "documented required scopes satisfy route-level controller plugs", %{conn: conn} do
@@ -439,7 +606,12 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       assert get_in(trial_balance, ["responses", "401", "description"]) == "Unauthorized"
       assert get_in(trial_balance, ["parameters", Access.at(0), "schema", "format"]) == "date"
 
-      assert Enum.map(pending["parameters"], & &1["name"]) == ["limit", "page", "sort"]
+      assert Enum.map(pending["parameters"], & &1["name"]) == [
+               "limit",
+               "page",
+               "sort",
+               "bank_account_id"
+             ]
 
       assert get_in(batch, ["requestBody", "required"]) == true
       assert get_in(batch, ["responses", "200", "description"]) == "Batch result"
@@ -552,7 +724,14 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
         get_in(paths, ["/v1/datasets/{id}/data", "get", "responses", "200", "content"])
 
       assert Map.has_key?(dataset_data_content, "application/json")
-      assert Map.has_key?(dataset_data_content, "text/csv")
+      assert dataset_data_content["text/csv"]["schema"]["type"] == "string"
+
+      params =
+        Map.new(paths["/v1/datasets/{id}/data"]["get"]["parameters"], &{&1["name"], &1["schema"]})
+
+      assert %{"enum" => ["json", "csv"], "default" => "json"} = params["format"]
+      assert %{"minimum" => 1, "maximum" => 1000, "default" => 100} = params["limit"]
+      assert %{"minimum" => 0, "default" => 0} = params["offset"]
 
       dataset_export_response = get_in(paths, ["/v1/datasets/{id}/export", "post", "responses"])
       assert Map.has_key?(dataset_export_response, "201")
@@ -652,7 +831,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute Map.has_key?(customer_properties, "balance")
       refute "customer_id" in List.wrap(schemas["CustomerInput"]["required"])
 
-      refute Map.has_key?(invoice_properties, "invoice_id")
+      assert Map.has_key?(invoice_properties, "invoice_id")
       refute Map.has_key?(invoice_update_properties, "invoice_id")
       assert Map.has_key?(invoice_properties, "customer_id")
 
@@ -723,6 +902,8 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
       assert Map.has_key?(invoice_line_properties, "line_number")
       refute Map.has_key?(invoice_line_properties, "lineNumber")
+      assert "line_item" in invoice_line_properties["line_type"]["enum"]
+      assert "product" in invoice_line_properties["line_type"]["enum"]
     end
 
     test "includes shared envelope schemas", %{conn: conn} do

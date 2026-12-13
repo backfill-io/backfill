@@ -9,6 +9,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   iterates this registry to produce paths and schemas.
   """
 
+  alias Backfill.Attachments.ContentTypes
   alias Backfill.Contracts.Canonical.BankTransfer, as: CanonicalBankTransferContract
   alias Backfill.Contracts.Canonical.BillPayment, as: CanonicalBillPaymentContract
   alias Backfill.Contracts.Canonical.CreditMemo, as: CanonicalCreditMemoContract
@@ -42,6 +43,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   alias Backfill.Contracts.Surface.VendorBillProjections
   alias Backfill.Contracts.Surface.VendorCredit, as: VendorCreditContract
   alias Backfill.Contracts.Surface.VendorCreditProjections
+  alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Records
 
   @type operation :: :index | :show | :create | :update | :delete
 
@@ -51,12 +54,14 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           description: String.t(),
           required_scopes: [String.t()] | nil,
           scope_mode: String.t() | nil,
+          request_body: map() | nil,
+          response_schema: map() | nil,
           deprecated: boolean()
         }
 
   @type query_param :: %{
           name: String.t(),
-          type: String.t(),
+          schema: map(),
           description: String.t()
         }
 
@@ -75,8 +80,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           show_response_schema: map() | nil,
           schema_name: String.t() | nil,
           object_name: String.t() | nil,
-          command_idempotency?: boolean(),
-          lifecycle_command_idempotency?: boolean(),
+          idempotency: :command | :required | nil,
+          page_size_limit: pos_integer(),
+          write_scope_mode: String.t() | nil,
           delete_description: String.t() | nil,
           read_scopes: [String.t()],
           write_scopes: [String.t()]
@@ -96,8 +102,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     show_response_schema: nil,
     schema_name: nil,
     object_name: nil,
-    command_idempotency?: false,
-    lifecycle_command_idempotency?: false,
+    idempotency: nil,
+    page_size_limit: 200,
+    write_scope_mode: nil,
     delete_description: nil,
     read_scopes: ["finance:read"],
     write_scopes: ["finance:write"]
@@ -112,12 +119,15 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         SurfaceContracts.Customer,
         "/v1/customers",
         "Customers",
+        record_schema:
+          Records.serialized(SurfaceContracts.Customer, ~w(customer_id name tax_exempt_status)),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(
         SurfaceContracts.Vendor,
         "/v1/vendors",
         "Vendors",
+        record_schema: Records.serialized(SurfaceContracts.Vendor, ~w(vendor_id name)),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(
@@ -137,7 +147,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "Expenses",
         projection_entry_opts(CanonicalExpenseContract, ExpenseProjections,
           custom_actions: document_lifecycle_actions(),
-          command_idempotency?: true,
+          idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by approval status"),
             query_param("start_date", "string", "Filter by expense_date >= (YYYY-MM-DD)"),
@@ -150,6 +160,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/sales_receipts",
         "Sales Receipts",
         projection_entry_opts(CanonicalSalesReceiptContract, SalesReceiptProjections,
+          idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           query_params: [query_param("status", "string", "Filter by status")]
         )
@@ -159,6 +170,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/vendor_bills",
         "Vendor Bills",
         projection_entry_opts(CanonicalVendorBillContract, VendorBillProjections,
+          input_schema:
+            create_input_schema(CanonicalVendorBillContract, VendorBillProjections)
+            |> Map.update!("required", &List.delete(&1, "status")),
+          idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           query_params: [query_param("status", "string", "Filter by approval status")]
         )
@@ -168,6 +183,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/credit_memos",
         "Credit Memos",
         projection_entry_opts(CanonicalCreditMemoContract, CreditMemoProjections,
+          idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           input_schema: credit_memo_create_input_schema(),
           update_input_schema: credit_memo_update_input_schema(),
@@ -193,28 +209,50 @@ defmodule Backfill.OpenAPI.RouteRegistry do
                   deprecated: true
                 )
               ],
-          command_idempotency?: true,
-          lifecycle_command_idempotency?: true,
+          idempotency: :command,
           delete_description:
-            "Tombstones any non-void Invoice, including approved or paid Invoices. " <>
-              "This can reverse posted journal entries. The Invoice remains readable with " <>
-              "status `void`; a new command against that void Invoice returns `409 Conflict`.",
+            "Tombstones an invoice and may reverse posted journal entries. The invoice remains readable " <>
+              "with status `void`. A new command returns `409 Conflict` for an already void, paid or " <>
+              "partially paid invoice, a positive amount paid, or active payments or credits. " <>
+              "These settlement checks also apply to approved invoices and the void action.",
           query_params: [
-            query_param("status", "string", "Filter by status"),
-            query_param("customer_id", "string", "Filter by customer ID")
+            query_param("status", "string", "Filter by approval or payment status"),
+            query_param(
+              "customer_id",
+              "string",
+              "Retained for compatibility. The list ignores this parameter."
+            ),
+            query_param("start_date", "string", "Filter by document_date >= (YYYY-MM-DD)"),
+            query_param("end_date", "string", "Filter by document_date <= (YYYY-MM-DD)")
           ],
-          input_schema: invoice_input_schema(),
+          input_schema: invoice_input_schema(:create),
+          update_input_schema: invoice_input_schema(:update),
+          record_schema: invoice_record_schema(),
           schema_name: "Invoice",
           object_name: "invoice"
         )
       ),
       full_crud_entry(
-        SurfaceContracts.JournalEntry,
+        CanonicalJournalEntryContract,
         "/v1/journal_entries",
         "Journal Entries",
-        custom_actions: [custom_action("confirm", "Confirm a draft journal entry")],
-        input_schema: CanonicalJournalEntryContract.json_schema(),
-        record_schema: CanonicalJournalEntryContract.json_schema()
+        custom_actions: [
+          custom_action("confirm", "Post a draft manual journal entry", :post,
+            request_body: JournalEntry.confirm_request_body()
+          )
+        ],
+        query_params: [
+          query_param("status", "string", "Filter by journal entry status"),
+          query_param("start_date", "string", "Filter by entry_date >= (YYYY-MM-DD)"),
+          query_param("end_date", "string", "Filter by entry_date <= (YYYY-MM-DD)")
+        ],
+        idempotency: :required,
+        write_scopes: ["finance:write", "ledger:write"],
+        write_scope_mode: "any",
+        delete_description: "Deletes a draft manual journal entry.",
+        input_schema: JournalEntry.input_schema(),
+        update_input_schema: JournalEntry.update_input_schema(),
+        record_schema: JournalEntry.record_schema()
       ),
 
       # ── Read + Create ──────────────────────────────────────────────
@@ -223,11 +261,22 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/accounts",
         "Accounts",
         [:index, :create, :show, :update],
+        record_schema:
+          Records.serialized(SurfaceContracts.Account, ~w(account_id name type active)),
         query_params: [
-          query_param("as_of_date", "string", "Balance as of date (YYYY-MM-DD)"),
-          query_param("type", "string", "Filter by account type"),
-          query_param("active", "boolean", "Filter by active status")
+          query_param("as_of_date", date_schema(), "Balance as of date (YYYY-MM-DD)"),
+          query_param(
+            "type",
+            SurfaceContracts.Account.json_schema()["properties"]["type"],
+            "Filter by account type"
+          ),
+          query_param(
+            "active",
+            %{"type" => "boolean", "default" => true},
+            "Filter by active status"
+          )
         ],
+        update_input_schema: account_update_input_schema(),
         index_response_schema: account_index_response_schema(),
         show_response_schema: account_show_response_schema()
       ),
@@ -263,6 +312,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/vendor_credits",
         "Vendor Credits",
         projection_entry_opts(VendorCreditContract, VendorCreditProjections,
+          idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by display status"),
             query_param("approval_status", "string", "Filter by approval status"),
@@ -278,6 +328,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/refund_receipts",
         "Refund Receipts",
         projection_entry_opts(RefundReceiptContract, RefundReceiptProjections,
+          idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by status"),
             query_param("customer_id", "string", "Filter by customer UUID"),
@@ -305,6 +356,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/bank_transfers",
         "Bank Transfers",
         projection_entry_opts(CanonicalBankTransferContract, BankTransferProjections,
+          idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by status"),
             query_param("start_date", "string", "Filter by transfer_date >= (YYYY-MM-DD)"),
@@ -319,6 +371,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/bill_payments",
         "Bill Payments",
         projection_entry_opts(CanonicalBillPaymentContract, BillPaymentProjections,
+          idempotency: :command,
           query_params: [query_param("status", "string", "Filter by status")]
         )
       ),
@@ -327,6 +380,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/deposits",
         "Deposits",
         projection_entry_opts(CanonicalDepositContract, DepositProjections,
+          idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by status"),
             query_param("start_date", "string", "Filter by deposit_date >= (YYYY-MM-DD)"),
@@ -339,6 +393,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/payments",
         "Payments",
         projection_entry_opts(CanonicalPaymentContract, PaymentProjections,
+          idempotency: :command,
           custom_actions: [custom_action("confirm", "Confirm a draft payment")],
           query_params: [
             query_param("status", "string", "Filter by status"),
@@ -354,8 +409,20 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         SurfaceContracts.BankAccount,
         "/v1/bank/accounts",
         "Banking",
+        record_schema: Records.bank_account(),
+        show_response_schema: bank_account_detail_schema(),
+        page_size_limit: 100,
+        query_params: [
+          query_param(
+            "status",
+            %{"type" => "string", "enum" => ~w(active inactive closed)},
+            "Filter by status"
+          ),
+          query_param("active", "boolean", "Filter by active or inactive status")
+        ],
         custom_actions: [
           custom_action("sync", "Trigger a sync for this bank account", :post,
+            response_schema: bank_account_sync_schema(),
             required_scopes: ["banking:write"]
           )
         ],
@@ -366,14 +433,23 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         SurfaceContracts.BankTransaction,
         "/v1/bank/transactions",
         "Banking",
+        record_schema: Records.bank_transaction(),
         custom_actions: [
-          custom_action("categorize", "Categorize a bank transaction"),
+          custom_action("categorize", "Categorize a bank transaction", :post,
+            request_body: json_request_body(categorization_schema())
+          ),
           custom_action("reconcile", "Reconcile a bank transaction"),
           custom_action("unreconcile", "Unreconcile a bank transaction")
         ],
         query_params: [
           query_param("bank_account_id", "string", "Filter by bank account ID"),
-          query_param("status", "string", "Filter by status")
+          query_param("start_date", "string", "Earliest posting date or ISO 8601 timestamp"),
+          query_param("end_date", "string", "Latest posting date or ISO 8601 timestamp"),
+          query_param(
+            "status",
+            %{"type" => "string", "enum" => ~w(pending posted reconciled excluded)},
+            "Filter by status"
+          )
         ]
       )
     ]
@@ -409,6 +485,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       description: description,
       required_scopes: Keyword.get(opts, :required_scopes),
       scope_mode: Keyword.get(opts, :scope_mode),
+      request_body: Keyword.get(opts, :request_body),
+      response_schema: Keyword.get(opts, :response_schema),
       deprecated: Keyword.get(opts, :deprecated, false)
     }
   end
@@ -422,8 +500,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     ]
   end
 
-  defp query_param(name, type, description) do
-    %{name: name, type: type, description: description}
+  defp query_param(name, type, description) when is_binary(type),
+    do: query_param(name, %{"type" => type}, description)
+
+  defp query_param(name, schema, description) do
+    %{name: name, schema: schema, description: description}
   end
 
   @doc "Returns manual path definitions for non-contract routes (reports, etc.)."
@@ -433,7 +514,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/trial_balance" => %{
         "get" =>
           secured_operation("Reports", "Get trial balance report", "getTrialBalance",
-            parameters: [date_query_param("as_of_date", "Report as-of date (YYYY-MM-DD)")],
+            parameters: report_parameters(:as_of),
             success_description: "Trial balance data",
             success_schema: trial_balance_response_schema()
           )
@@ -441,7 +522,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/trial_balance/export" => %{
         "post" =>
           secured_operation("Reports", "Export trial balance CSV", "exportTrialBalance",
-            parameters: [date_query_param("as_of_date", "Report as-of date (YYYY-MM-DD)")],
+            parameters: report_parameters(:as_of),
             success_description: "Trial balance export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -453,10 +534,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "Reports",
             "Get income statement (profit & loss)",
             "getIncomeStatement",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Income statement data",
             success_schema: income_statement_response_schema()
           )
@@ -464,10 +542,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/income_statement/export" => %{
         "post" =>
           secured_operation("Reports", "Export income statement CSV", "exportIncomeStatement",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Income statement export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -479,10 +554,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "Reports",
             "Export income statement PDF",
             "exportIncomeStatementPdf",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Income statement PDF export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -491,7 +563,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/balance_sheet" => %{
         "get" =>
           secured_operation("Reports", "Get balance sheet", "getBalanceSheet",
-            parameters: [date_query_param("as_of_date", "Report as-of date (YYYY-MM-DD)")],
+            parameters: report_parameters(:as_of),
             success_description: "Balance sheet data",
             success_schema: balance_sheet_response_schema()
           )
@@ -499,7 +571,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/balance_sheet/export" => %{
         "post" =>
           secured_operation("Reports", "Export balance sheet CSV", "exportBalanceSheet",
-            parameters: [date_query_param("as_of_date", "Report as-of date (YYYY-MM-DD)")],
+            parameters: report_parameters(:as_of),
             success_description: "Balance sheet export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -508,7 +580,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/balance_sheet/export_pdf" => %{
         "post" =>
           secured_operation("Reports", "Export balance sheet PDF", "exportBalanceSheetPdf",
-            parameters: [date_query_param("as_of_date", "Report as-of date (YYYY-MM-DD)")],
+            parameters: report_parameters(:as_of),
             success_description: "Balance sheet PDF export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -517,10 +589,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/cash_flow" => %{
         "get" =>
           secured_operation("Reports", "Get cash-flow statement", "getCashFlow",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Cash-flow statement data",
             success_schema: cash_flow_response_schema()
           )
@@ -528,10 +597,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/reports/cash_flow/export" => %{
         "post" =>
           secured_operation("Reports", "Export cash-flow statement CSV", "exportCashFlow",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Cash-flow statement export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -543,10 +609,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "Reports",
             "Export cash-flow statement PDF",
             "exportCashFlowPdf",
-            parameters: [
-              date_query_param("start_date", "Period start date"),
-              date_query_param("end_date", "Period end date")
-            ],
+            parameters: report_parameters(:range),
             success_description: "Cash-flow statement PDF export",
             success_status: "201",
             success_schema: export_response_schema()
@@ -577,7 +640,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "/v1/attachments" => %{
         "get" =>
           secured_operation("Attachments", "List record attachments", "listAttachments",
-            parameters: attachment_record_params(),
+            parameters: attachment_record_params() ++ pagination_parameters(),
             success_description: "Attachment list",
             success_schema: attachment_list_response_schema()
           ),
@@ -586,7 +649,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             request_body: json_request_body(attachment_create_schema()),
             success_description: "Created attachment",
             success_status: "201",
-            success_schema: attachment_response_schema()
+            success_schema: record_envelope("attachment", attachment_entry_schema())
           )
       },
       "/v1/attachments/{id}" => %{
@@ -611,11 +674,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           secured_operation("Attachments", "Download record attachment", "downloadAttachment",
             parameters: [path_param("id", "Attachment ID")] ++ attachment_record_params(),
             success_description: "Attachment bytes",
-            success_content: %{
-              "application/octet-stream" => %{
-                "schema" => %{"type" => "string", "format" => "binary"}
-              }
-            }
+            success_content: attachment_download_content()
           )
       },
       "/v1/webhook_endpoints" => %{
@@ -668,11 +727,24 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           secured_operation("Datasets", "Query dataset data", "queryDatasetData",
             parameters: [
               path_param("id", "Dataset ID"),
-              query_parameter("format", "string", "Response format: json or csv"),
-              query_parameter("limit", "integer", "Maximum number of rows"),
-              query_parameter("offset", "integer", "Number of rows to skip")
+              query_parameter(
+                "format",
+                %{"type" => "string", "enum" => ~w(json csv), "default" => "json"},
+                "Response format"
+              ),
+              query_parameter(
+                "limit",
+                %{"type" => "integer", "minimum" => 1, "maximum" => 1000, "default" => 100},
+                "Maximum number of rows"
+              ),
+              query_parameter(
+                "offset",
+                %{"type" => "integer", "minimum" => 0, "default" => 0},
+                "Number of rows to skip"
+              )
             ],
-            success_description: "Dataset query result",
+            success_description:
+              "JSON page or CSV text with a header row. Allow application/json in Accept for both formats.",
             success_content: dataset_query_response_content()
           )
       },
@@ -680,6 +752,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "post" =>
           secured_operation("Datasets", "Export dataset CSV", "exportDataset",
             parameters: [path_param("id", "Dataset ID")],
+            additional_errors: %{"500" => "Unable to export dataset"},
             success_description: "Dataset export",
             success_status: "201",
             success_schema: dataset_export_response_schema()
@@ -689,15 +762,20 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "patch" =>
           secured_operation(
             "Journal Entries",
-            "Update journal entry memo",
+            "Update or clear the memo on a manual journal entry",
             "updateJournalEntryMemo",
-            parameters: [path_param("id", "Journal entry ID")],
+            parameters: [
+              path_param("id", "Journal entry ID"),
+              JournalEntry.idempotency_parameter()
+            ],
+            scope_mode: "any",
             request_body:
               json_request_body(%{
                 "type" => "object",
                 "required" => ["memo"],
-                "properties" => %{"memo" => %{"type" => "string"}}
+                "properties" => %{"memo" => nullable_string_schema()}
               }),
+            additional_errors: %{"500" => "Journal entry lookup or memo update failed"},
             success_description: "Journal entry",
             success_schema: journal_entry_response_schema()
           )
@@ -719,7 +797,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "Banking",
             "List pending bank transactions",
             "listPendingBankTransactions",
-            parameters: pagination_parameters(),
+            parameters:
+              pagination_parameters() ++
+                [query_parameter("bank_account_id", "string", "Filter by bank account ID")],
             success_description: "List of pending transactions",
             success_schema: bank_transaction_list_response_schema()
           )
@@ -750,18 +830,18 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   @doc "Common pagination and sort parameters for collection endpoints."
-  def pagination_parameters do
+  def pagination_parameters(maximum \\ 200) do
     [
       %{
         "name" => "limit",
         "in" => "query",
-        "schema" => %{"type" => "integer", "default" => 50, "maximum" => 200},
+        "schema" => %{"type" => "integer", "default" => 50, "minimum" => 1, "maximum" => maximum},
         "description" => "Maximum number of records to return"
       },
       %{
         "name" => "page",
         "in" => "query",
-        "schema" => %{"type" => "integer", "default" => 1},
+        "schema" => %{"type" => "integer", "default" => 1, "minimum" => 1},
         "description" => "Page number"
       },
       %{
@@ -794,10 +874,35 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         ),
       "security" => [%{"BearerAuth" => []}]
     }
+    |> put_manual_errors(tag, opts)
     |> maybe_put("parameters", Keyword.get(opts, :parameters))
     |> maybe_put("requestBody", Keyword.get(opts, :request_body))
     |> put_scope_metadata(required_scopes, scope_mode)
     |> maybe_put("x-backfill-authorization-note", authorization_note)
+  end
+
+  defp put_manual_errors(operation, tag, opts) do
+    member? = Enum.any?(Keyword.get(opts, :parameters, []), &(&1["in"] == "path"))
+    errors = Keyword.get(opts, :additional_errors, %{})
+
+    errors =
+      if tag == "Attachments",
+        do: Map.put(errors, "500", "Attachment storage error"),
+        else: errors
+
+    errors =
+      if member? or tag == "Attachments", do: Map.put(errors, "404", "Not found"), else: errors
+
+    update_in(
+      operation,
+      ["responses"],
+      &Map.merge(
+        &1,
+        Map.new(errors, fn {status, description} ->
+          {status, error_response(description)}
+        end)
+      )
+    )
   end
 
   defp standard_responses(success_description, success_status, success_schema, success_content) do
@@ -827,7 +932,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   defp manual_required_scopes("Reports", _operation_id), do: ["reports:read"]
   defp manual_required_scopes("Datasets", _operation_id), do: ["reports:read"]
   defp manual_required_scopes("Accounts", _operation_id), do: ["finance:write"]
-  defp manual_required_scopes("Journal Entries", _operation_id), do: ["finance:write"]
+
+  defp manual_required_scopes("Journal Entries", _operation_id),
+    do: ["finance:write", "ledger:write"]
 
   defp manual_required_scopes("Attachments", _operation_id), do: nil
 
@@ -871,20 +978,64 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     }
   end
 
-  defp date_query_param(name, description) do
+  defp report_parameters(:as_of) do
+    [
+      date_query_param("as_of_date", "Report as-of date", true),
+      date_query_param("comparative_as_of_date", "Comparison as-of date", false)
+      | common_report_parameters()
+    ]
+  end
+
+  defp report_parameters(:range) do
+    [
+      date_query_param("start_date", "Period start date", true),
+      date_query_param("end_date", "Period end date", true),
+      date_query_param("comparative_start_date", "Supply with comparative_end_date", false),
+      date_query_param("comparative_end_date", "Supply with comparative_start_date", false)
+      | common_report_parameters()
+    ]
+  end
+
+  defp common_report_parameters do
+    [
+      query_parameter(
+        "method",
+        %{"type" => "string", "enum" => ["accrual"], "default" => "accrual"},
+        "Accounting method"
+      ),
+      %{
+        "name" => "dimensions",
+        "in" => "query",
+        "style" => "deepObject",
+        "explode" => true,
+        "schema" => dimensions_schema(),
+        "description" =>
+          "Filter by dimension, e.g. dimensions[location]=west. The dimension_location alias is also accepted."
+      }
+    ]
+  end
+
+  defp dimensions_schema,
+    do: %{"type" => "object", "additionalProperties" => %{"type" => "string"}}
+
+  defp date_query_param(name, description, required) do
     %{
       "name" => name,
       "in" => "query",
-      "schema" => %{"type" => "string", "format" => "date"},
+      "required" => required,
+      "schema" => date_schema(),
       "description" => description
     }
   end
 
-  defp query_parameter(name, type, description) do
+  defp query_parameter(name, type, description) when is_binary(type),
+    do: query_parameter(name, %{"type" => type}, description)
+
+  defp query_parameter(name, schema, description) do
     %{
       "name" => name,
       "in" => "query",
-      "schema" => %{"type" => type},
+      "schema" => schema,
       "description" => description
     }
   end
@@ -912,9 +1063,15 @@ defmodule Backfill.OpenAPI.RouteRegistry do
 
   defp attachment_record_params do
     [
-      query_parameter("record_type", "string", "Attached record type"),
-      query_parameter("record_id", "string", "Attached record ID")
+      Map.put(query_parameter("record_type", "string", "Attached record type"), "required", true),
+      Map.put(query_parameter("record_id", uuid_schema(), "Attached record ID"), "required", true)
     ]
+  end
+
+  defp attachment_download_content do
+    Map.new(ContentTypes.allowed(), fn mime ->
+      {mime, %{"schema" => %{"type" => "string", "format" => "binary"}}}
+    end)
   end
 
   defp recurring_template_create_schema do
@@ -1013,46 +1170,50 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp attachment_entry_schema do
-    %{
-      "type" => "object",
-      "additionalProperties" => true,
-      "properties" => %{
-        "id" => uuid_schema(),
-        "filename" => %{"type" => "string"},
-        "content_type" => %{"type" => "string"},
-        "byte_size" => %{"type" => "integer"},
-        "kind" => nullable_string_schema(),
-        "title" => nullable_string_schema(),
-        "description" => nullable_string_schema(),
-        "source" => nullable_string_schema(),
-        "base64_content" => nullable_string_schema()
-      }
-    }
+    Records.record(%{
+      "attachment_id" => uuid_schema(),
+      "kind" => %{"type" => "string", "enum" => ~w(receipt attachment generated)},
+      "filename" => %{"type" => "string"},
+      "content_type" => nullable_string_schema(),
+      "byte_size" => %{"type" => ["integer", "null"]},
+      "storage_path" => %{"type" => "string"},
+      "uploaded_by" => nullable_uuid_schema(),
+      "inserted_at" => nullable_datetime_schema()
+    })
+  end
+
+  # Lists may include an inline file saved before the attachment table existed.
+  defp legacy_attachment_schema do
+    Records.record(%{
+      "attachment_id" => %{"type" => "null"},
+      "legacy" => %{"type" => "boolean", "enum" => [true]},
+      "kind" => %{"type" => "string"},
+      "filename" => nullable_string_schema(),
+      "content_type" => nullable_string_schema(),
+      "storage_path" => %{"type" => "string"}
+    })
   end
 
   defp attachment_response_schema do
-    %{
-      "type" => "object",
-      "required" => ["id", "object", "data"],
-      "properties" => %{
-        "id" => uuid_schema(),
-        "object" => %{"type" => "string", "enum" => ["attachment"]},
-        "data" => attachment_entry_schema()
-      }
-    }
+    entry =
+      put_in(attachment_entry_schema(), ["properties", "base64_content"], %{
+        "type" => "string",
+        "contentEncoding" => "base64"
+      })
+
+    record_envelope("attachment", entry)
   end
 
   defp attachment_list_response_schema do
-    %{
-      "type" => "object",
-      "required" => ["object", "data", "pagination"],
-      "properties" => %{
-        "object" => %{"type" => "string", "enum" => ["list"]},
-        "data" => %{"type" => "array", "items" => attachment_entry_schema()},
-        "pagination" => pagination_schema(),
-        "count" => %{"type" => "integer"}
-      }
-    }
+    Records.record(%{
+      "object" => %{"type" => "string", "enum" => ["list"]},
+      "data" => %{
+        "type" => "array",
+        "items" => %{"oneOf" => [attachment_entry_schema(), legacy_attachment_schema()]}
+      },
+      "pagination" => pagination_schema(),
+      "count" => %{"type" => "integer"}
+    })
   end
 
   defp attachment_deleted_response_schema do
@@ -1146,27 +1307,80 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     %{"type" => "object", "properties" => properties}
   end
 
-  defp batch_categorize_transactions_schema do
+  defp bank_account_detail_schema do
+    data = Records.bank_account()
+
+    data =
+      Records.record(Map.put(data["properties"], "total_transactions", %{"type" => "integer"}))
+
+    record_envelope("bank_account", data)
+  end
+
+  defp bank_account_sync_schema do
+    data =
+      Records.record(%{
+        "status" => %{"type" => "string", "enum" => ["sync_initiated"]},
+        "message" => %{"type" => "string"},
+        "last_import_at" => nullable_datetime_schema()
+      })
+
+    record_envelope("bank_account_sync", data)
+  end
+
+  defp record_envelope(name, data) do
+    Records.record(%{
+      "id" => uuid_schema(),
+      "object" => %{"type" => "string", "enum" => [name]},
+      "data" => data
+    })
+  end
+
+  defp categorization_schema do
     %{
       "type" => "object",
       "properties" => %{
-        "transactions" => %{
-          "type" => "array",
-          "items" => %{
-            "type" => "object",
-            "properties" => %{
-              "id" => %{"type" => "string"},
-              "transaction_type" => %{"type" => "string"},
-              "expense_account_id" => %{"type" => "string", "format" => "uuid"},
-              "revenue_account_id" => %{"type" => "string", "format" => "uuid"},
-              "transfer_account_id" => %{"type" => "string", "format" => "uuid"},
-              "action" => %{"type" => "string", "enum" => ["categorize", "exclude"]},
-              "exclude_reason" => %{"type" => "string"}
-            }
-          }
-        }
+        "transaction_type" => Records.transaction_type(),
+        "category" => %{"type" => "string"},
+        "expense_account_id" => uuid_schema(),
+        "revenue_account_id" => uuid_schema(),
+        "transfer_account_id" => uuid_schema(),
+        "customer_id" => uuid_schema(),
+        "vendor_id" => uuid_schema()
       }
     }
+  end
+
+  defp batch_categorize_transactions_schema do
+    properties =
+      Map.merge(categorization_schema()["properties"], %{
+        "id" => uuid_schema(),
+        "action" => %{
+          "type" => "string",
+          "enum" => ["categorize", "exclude"],
+          "default" => "categorize"
+        },
+        "exclude_reason" => %{"type" => "string"}
+      })
+
+    Records.record(%{
+      "transactions" => %{
+        "type" => "array",
+        "items" => %{"type" => "object", "required" => ["id"], "properties" => properties}
+      }
+    })
+  end
+
+  defp account_update_input_schema do
+    properties =
+      SurfaceContracts.Account.json_schema()["properties"]
+      |> Map.drop(~w(account_id parent_name))
+      |> Map.merge(%{
+        "is_active" => %{"type" => "boolean", "description" => "Alias for active"},
+        "metadata" => %{"type" => "object"},
+        "parent_account_id" => uuid_schema()
+      })
+
+    %{"type" => "object", "properties" => properties}
   end
 
   defp bulk_accounts_request_schema do
@@ -1204,7 +1418,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
                 "properties" => %{
                   "index" => %{"type" => "integer"},
                   "status" => %{"type" => "string", "enum" => ["success", "error"]},
-                  "account" => %{"type" => "object"},
+                  "account" =>
+                    record_envelope("account", %{"$ref" => "#/components/schemas/AccountRecord"}),
                   "reason" => %{"type" => "object"}
                 }
               }
@@ -1216,54 +1431,51 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp trial_balance_response_schema do
-    %{
-      "type" => "object",
-      "properties" => %{
-        "object" => %{"type" => "string", "enum" => ["report"]},
-        "report_type" => %{"type" => "string", "enum" => ["trial_balance"]},
-        "tenant_id" => uuid_schema(),
-        "as_of_date" => date_schema(),
-        "rows" => %{
-          "type" => "array",
-          "items" => %{
-            "type" => "object",
-            "properties" => %{
-              "account_id" => uuid_schema(),
-              "account_code" => nullable_string_schema(),
-              "account_name" => %{"type" => "string"},
-              "account_type" => %{"type" => "string"},
-              "debit_total" => decimal_string_schema(),
-              "credit_total" => decimal_string_schema(),
-              "net_debit" => decimal_string_schema(),
-              "net_credit" => decimal_string_schema()
-            },
-            "required" => [
-              "account_id",
-              "account_name",
-              "account_type",
-              "debit_total",
-              "credit_total",
-              "net_debit",
-              "net_credit"
-            ]
-          }
-        },
-        "totals" => debit_credit_totals_schema(),
-        "balanced" => %{"type" => "boolean"}
+    report_schema("trial_balance", %{
+      "as_of_date" => date_schema(),
+      "rows" => %{
+        "type" => "array",
+        "items" => %{
+          "type" => "object",
+          "properties" => %{
+            "account_id" => uuid_schema(),
+            "account_code" => nullable_string_schema(),
+            "account_name" => %{"type" => "string"},
+            "account_type" => %{"type" => "string"},
+            "debit_total" => decimal_string_schema(),
+            "credit_total" => decimal_string_schema(),
+            "net_debit" => decimal_string_schema(),
+            "net_credit" => decimal_string_schema()
+          },
+          "required" => [
+            "account_id",
+            "account_name",
+            "account_type",
+            "debit_total",
+            "credit_total",
+            "net_debit",
+            "net_credit"
+          ]
+        }
       },
-      "required" => ["object", "report_type", "tenant_id", "as_of_date", "rows", "totals"]
-    }
+      "totals" => debit_credit_totals_schema(),
+      "balanced" => %{"type" => "boolean"}
+    })
   end
 
   defp income_statement_response_schema do
     report_schema("income_statement", %{
       "start_date" => date_schema(),
       "end_date" => date_schema(),
-      "accounting_method" => %{"type" => "string"},
+      "accounting_method" => %{"type" => "string", "enum" => ["accrual"]},
       "income" => report_section_schema(),
       "cogs" => report_section_schema(),
       "gross_profit" => decimal_string_schema(),
       "expenses" => report_section_schema(),
+      "net_operating_income" => decimal_string_schema(),
+      "other_income" => report_section_schema(),
+      "other_expenses" => report_section_schema(),
+      "net_other_income" => decimal_string_schema(),
       "net_income" => decimal_string_schema()
     })
   end
@@ -1271,10 +1483,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   defp balance_sheet_response_schema do
     report_schema("balance_sheet", %{
       "as_of_date" => date_schema(),
-      "accounting_method" => %{"type" => "string"},
-      "assets" => report_section_schema(),
-      "liabilities" => report_section_schema(),
-      "equity" => report_section_schema(),
+      "accounting_method" => %{"type" => "string", "enum" => ["accrual"]},
+      "asset_sections" => report_sections_schema(),
+      "liability_sections" => report_sections_schema(),
+      "equity_sections" => report_sections_schema(),
       "total_assets" => decimal_string_schema(),
       "total_liabilities" => decimal_string_schema(),
       "total_equity" => decimal_string_schema(),
@@ -1286,10 +1498,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     report_schema("cash_flow", %{
       "start_date" => date_schema(),
       "end_date" => date_schema(),
-      "accounting_method" => %{"type" => "string"},
+      "accounting_method" => %{"type" => "string", "enum" => ["accrual"]},
       "net_income" => decimal_string_schema(),
       "operating" => %{
         "type" => "object",
+        "required" => ~w(adjustments working_capital total),
         "properties" => %{
           "adjustments" => %{"type" => "array", "items" => cash_flow_row_schema()},
           "working_capital" => %{"type" => "array", "items" => cash_flow_row_schema()},
@@ -1308,36 +1521,52 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp report_schema(report_type, properties) do
-    %{
-      "type" => "object",
-      "properties" =>
-        Map.merge(
-          %{
-            "object" => %{"type" => "string", "enum" => ["report"]},
-            "report_type" => %{"type" => "string", "enum" => [report_type]},
-            "tenant_id" => uuid_schema()
-          },
-          properties
-        ),
-      "required" => ["object", "report_type", "tenant_id"]
-    }
+    report =
+      properties
+      |> Map.merge(%{
+        "object" => %{"type" => "string", "enum" => ["report"]},
+        "report_type" => %{"type" => "string", "enum" => [report_type]},
+        "tenant_id" => uuid_schema()
+      })
+      |> Records.record()
+      |> put_in(["properties", "dimensions"], dimensions_schema())
+
+    put_in(report, ["properties", "comparison"], report)
+  end
+
+  defp report_sections_schema do
+    %{"type" => "object", "additionalProperties" => report_section_schema()}
   end
 
   defp report_section_schema do
-    %{
-      "type" => "object",
-      "additionalProperties" => true,
-      "properties" => %{
-        "name" => %{"type" => "string"},
-        "total" => decimal_string_schema(),
-        "rows" => %{"type" => "array", "items" => %{"type" => "object"}}
-      }
-    }
+    Records.record(%{
+      "total" => decimal_string_schema(),
+      "rows" => report_rows()
+    })
+  end
+
+  defp report_rows,
+    do: %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/ReportRow"}}
+
+  @doc false
+  def report_row_schema do
+    Records.record(%{
+      "account_id" => nullable_uuid_schema(),
+      "account_code" => nullable_string_schema(),
+      "account_name" => %{"type" => "string"},
+      "account_type" => %{"type" => "string"},
+      "account_sub_type" => nullable_string_schema(),
+      "debit_total" => decimal_string_schema(),
+      "credit_total" => decimal_string_schema(),
+      "amount" => decimal_string_schema()
+    })
+    |> put_in(["properties", "children"], report_rows())
   end
 
   defp cash_flow_section_schema do
     %{
       "type" => "object",
+      "required" => ["rows", "total"],
       "properties" => %{
         "rows" => %{"type" => "array", "items" => cash_flow_row_schema()},
         "total" => decimal_string_schema()
@@ -1346,21 +1575,18 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp cash_flow_row_schema do
-    %{
-      "type" => "object",
-      "properties" => %{
-        "account_id" => uuid_schema(),
-        "account_code" => nullable_string_schema(),
-        "account_name" => nullable_string_schema(),
-        "account_type" => nullable_string_schema(),
-        "account_sub_type" => nullable_string_schema(),
-        "section" => %{"type" => "string"},
-        "opening_balance" => decimal_string_schema(),
-        "closing_balance" => decimal_string_schema(),
-        "delta" => decimal_string_schema(),
-        "amount" => decimal_string_schema()
-      }
-    }
+    Records.record(%{
+      "account_id" => uuid_schema(),
+      "account_code" => nullable_string_schema(),
+      "account_name" => nullable_string_schema(),
+      "account_type" => nullable_string_schema(),
+      "account_sub_type" => nullable_string_schema(),
+      "section" => %{"type" => "string"},
+      "opening_balance" => decimal_string_schema(),
+      "closing_balance" => decimal_string_schema(),
+      "delta" => decimal_string_schema(),
+      "amount" => decimal_string_schema()
+    })
   end
 
   defp export_response_schema do
@@ -1373,7 +1599,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "report_type" => %{"type" => "string"},
         "format" => %{"type" => "string"}
       },
-      "required" => ["id", "object", "download_url"]
+      "required" => ["id", "object", "download_url", "report_type"]
     }
   end
 
@@ -1382,37 +1608,45 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "type" => "object",
       "properties" => %{
         "object" => %{"type" => "string", "enum" => ["list"]},
-        "data" => %{"type" => "array", "items" => dataset_response_schema()}
+        "data" => %{"type" => "array", "items" => dataset_summary_schema()}
       },
       "required" => ["object", "data"]
     }
   end
 
-  defp dataset_response_schema do
+  defp dataset_summary_schema do
+    record_envelope("dataset", Records.record(dataset_summary_fields()))
+  end
+
+  defp dataset_summary_fields do
     %{
-      "type" => "object",
-      "properties" => %{
-        "id" => uuid_schema(),
-        "object" => %{"type" => "string", "enum" => ["dataset"]},
-        "data" => %{
-          "type" => "object",
-          "additionalProperties" => true,
-          "properties" => %{
-            "name" => %{"type" => "string"},
-            "description" => nullable_string_schema(),
-            "scope" => %{"type" => "string"},
-            "schema_version" => %{"type" => "integer"},
-            "filters" => %{"type" => "object"},
-            "sort" => %{"type" => "array", "items" => %{"type" => "object"}},
-            "columns" => %{"type" => "array", "items" => %{"type" => "string"}},
-            "temporal_params" => %{"type" => "object"},
-            "is_default" => %{"type" => "boolean"},
-            "json_schema" => %{"type" => "object"}
-          }
-        }
-      },
-      "required" => ["id", "object", "data"]
+      "name" => %{"type" => "string"},
+      "description" => nullable_string_schema(),
+      "scope" => %{"type" => "string"},
+      "schema_version" => %{"type" => "string", "example" => "v1"},
+      "is_default" => %{"type" => "boolean"},
+      "created_at" => %{"type" => "string", "format" => "date-time"},
+      "updated_at" => %{"type" => "string", "format" => "date-time"}
     }
+  end
+
+  defp dataset_response_schema do
+    properties =
+      Map.merge(dataset_summary_fields(), %{
+        "filters" => %{"type" => "object"},
+        "sort" => %{
+          "type" => "object",
+          "properties" => %{
+            "by" => %{"type" => "string"},
+            "order" => %{"type" => "string"}
+          }
+        },
+        "columns" => %{"type" => "array", "items" => %{"type" => "string"}},
+        "temporal_params" => %{"type" => "object"},
+        "json_schema" => %{"type" => "object"}
+      })
+
+    record_envelope("dataset", Records.record(properties))
   end
 
   defp dataset_query_response_content do
@@ -1430,16 +1664,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "object" => %{"type" => "string", "enum" => ["dataset_query"]},
         "data" => %{"type" => "array", "items" => %{"type" => "object"}},
         "pagination" => offset_pagination_schema(),
-        "meta" => %{
-          "type" => "object",
-          "properties" => %{
-            "total_count" => %{"type" => "integer"},
-            "limit" => %{"type" => "integer"},
-            "offset" => %{"type" => "integer"},
-            "has_more" => %{"type" => "boolean"}
-          },
-          "required" => ["total_count", "limit", "offset", "has_more"]
-        }
+        "meta" =>
+          offset_pagination_schema()
+          |> put_in(["properties", "as_of_date"], date_schema())
+          |> put_in(["properties", "balanced"], %{"type" => "boolean"})
       },
       "required" => ["object", "data", "pagination", "meta"]
     }
@@ -1472,40 +1700,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "properties" => %{
         "id" => uuid_schema(),
         "object" => %{"type" => "string", "enum" => ["journal_entry"]},
-        "data" => %{
-          "type" => "object",
-          "properties" => %{
-            "entry_date" => date_schema(),
-            "entry_number" => nullable_string_schema(),
-            "memo" => nullable_string_schema(),
-            "status" => %{"type" => "string"},
-            "posted_at" => %{"type" => ["string", "null"], "format" => "date-time"},
-            "lines" => %{"type" => "array", "items" => journal_entry_line_schema()},
-            "totals" => debit_credit_totals_schema()
-          }
-        }
+        "data" => %{"$ref" => "#/components/schemas/JournalEntryRecord"}
       },
       "required" => ["id", "object", "data"]
-    }
-  end
-
-  defp journal_entry_line_schema do
-    %{
-      "type" => "object",
-      "properties" => %{
-        "id" => uuid_schema(),
-        "line_number" => %{"type" => "integer"},
-        "account_id" => uuid_schema(),
-        "account_code" => nullable_string_schema(),
-        "account_name" => nullable_string_schema(),
-        "debit_amount" => nullable_string_schema(),
-        "credit_amount" => nullable_string_schema(),
-        "class_id" => nullable_uuid_schema(),
-        "location_id" => nullable_uuid_schema(),
-        "dimensions" => %{"type" => "object"},
-        "memo" => nullable_string_schema()
-      },
-      "required" => ["id", "line_number", "account_id"]
     }
   end
 
@@ -1518,20 +1715,12 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "total_pending" => %{"type" => "integer"},
         "pagination" => pagination_schema()
       },
-      "required" => ["object", "data", "pagination"]
+      "required" => ["object", "data", "pagination", "total_pending"]
     }
   end
 
   defp bank_transaction_response_schema do
-    %{
-      "type" => "object",
-      "properties" => %{
-        "id" => uuid_schema(),
-        "object" => %{"type" => "string", "enum" => ["bank_transaction"]},
-        "data" => %{"type" => "object", "additionalProperties" => true}
-      },
-      "required" => ["id", "object", "data"]
-    }
+    record_envelope("bank_transaction", %{"$ref" => "#/components/schemas/BankTransactionRecord"})
   end
 
   defp bank_transaction_match_list_response_schema do
@@ -1611,10 +1800,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   defp debit_credit_totals_schema do
     %{
       "type" => "object",
+      "required" => ["debits", "credits"],
       "properties" => %{
         "debits" => decimal_string_schema(),
-        "credits" => decimal_string_schema(),
-        "balanced" => %{"type" => "boolean"}
+        "credits" => decimal_string_schema()
       }
     }
   end
@@ -1653,16 +1842,57 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  defp invoice_input_schema do
+  defp invoice_input_schema(action) do
     ensure_projection_modules!(CanonicalInvoiceContract, InvoiceProjections)
 
-    schema =
-      InvoiceProjections.create_input_schema()
+    canonical = CanonicalInvoiceContract.json_schema()["properties"]
+    schema = InvoiceProjections.create_input_schema()
 
-    put_in(schema, ["properties", "memo"], %{
-      "type" => "string",
-      "description" => "Optional memo or notes"
-    })
+    properties =
+      schema["properties"]
+      |> Map.merge(
+        Map.take(canonical, ~w(memo document_date effective_date subsidiary_id dimensions))
+      )
+
+    case action do
+      :create ->
+        # The REST validator requires invoice_id before deriving the source identity.
+        properties =
+          properties
+          |> Map.merge(
+            Map.take(canonical, ~w(approval_status payment_status amount_paid balance_due))
+          )
+          |> Map.put("invoice_id", %{
+            "type" => "string",
+            "minLength" => 1,
+            "description" => "Caller-provided invoice identifier."
+          })
+
+        schema
+        |> Map.put("properties", properties)
+        |> Map.update!("required", &["invoice_id" | &1])
+        |> Map.put("example", %{
+          "invoice_id" => "INV-1001",
+          "customer_id" => "7f9c2e8a-4d3b-4f6a-9a71-2f4c9c6c2b1a",
+          "status" => "draft",
+          "currency" => "USD",
+          "total_amount" => "100.00",
+          "lines" => [%{"line_ref" => "1", "description" => "Consulting", "amount" => "100.00"}]
+        })
+
+      :update ->
+        schema
+        |> Map.put("properties", Map.drop(properties, ~w(invoice_id customer_name)))
+        |> Map.put("required", [])
+        |> Map.put("example", %{"memo" => "Updated invoice memo"})
+    end
+  end
+
+  defp invoice_record_schema do
+    # DocumentLine persists `line_item` for lines without an explicit type.
+    schema = record_schema(CanonicalInvoiceContract, InvoiceProjections)
+    line_type = ["properties", "lines", "items", "properties", "line_type", "enum"]
+    update_in(schema, line_type, &(&1 ++ ["line_item"]))
   end
 
   defp credit_memo_create_input_schema do
@@ -1712,7 +1942,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
 
   defp record_schema(contract_module, projection_module) do
     ensure_projection_modules!(contract_module, projection_module)
-    projection_module.api() |> Projection.json_schema!()
+    projection_module.api() |> Projection.json_schema!() |> Records.projected(contract_module)
   end
 
   defp ensure_projection_modules!(contract_module, projection_module) do
@@ -1729,14 +1959,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           "type" => "array",
           "items" => account_runtime_record_schema(false)
         },
-        "pagination" => %{
-          "type" => "object",
-          "properties" => %{
-            "page" => %{"type" => "integer"},
-            "limit" => %{"type" => "integer"}
-          },
-          "required" => ["page", "limit"]
-        },
+        "pagination" => pagination_schema(),
         "as_of_date" => %{"type" => "string", "format" => "date"}
       },
       "required" => ["object", "data", "pagination", "as_of_date"]
@@ -1762,19 +1985,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       }
       |> maybe_put_description(include_description?)
 
-    %{
-      "type" => "object",
-      "properties" => %{
-        "id" => %{"type" => "string", "format" => "uuid"},
-        "object" => %{"type" => "string", "enum" => ["account"]},
-        "data" => %{
-          "type" => "object",
-          "properties" => data_properties,
-          "required" => ["name", "account_type", "is_active", "normal_balance"]
-        }
-      },
-      "required" => ["id", "object", "data"]
-    }
+    record_envelope("account", Records.record(data_properties))
   end
 
   defp maybe_put_description(properties, true) do

@@ -106,6 +106,69 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
   end
 
   describe "GET /v1/datasets/:id/data" do
+    test "paginates balance sheet detail and summary rows with the full count", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      view = balance_sheet_with_earnings(client.tenant)
+
+      for {offset, limit, names, more?} <- [
+            {2, 1, ["Prior Period Earnings"], true},
+            {4, 2, ["Total Assets", "Total Liabilities"], true},
+            {6, 2, ["Total Equity"], false},
+            {7, 1, [], false},
+            {8, 1, [], false}
+          ] do
+        page =
+          conn
+          |> bearer_auth(client)
+          |> get("/v1/datasets/#{view.id}/data?limit=#{limit}&offset=#{offset}")
+          |> json_response(200)
+
+        assert page["pagination"] == %{
+                 "total_count" => 7,
+                 "limit" => limit,
+                 "offset" => offset,
+                 "has_more" => more?
+               }
+
+        assert page["meta"] == page["pagination"]
+        assert Enum.map(page["data"], & &1["account_name"]) == names
+      end
+    end
+
+    test "paginates balance sheet CSV rows and keeps the header on empty pages", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      view = balance_sheet_with_earnings(client.tenant)
+      path = "/v1/datasets/#{view.id}/data?format=csv&limit=1"
+      header = "section,account_code,account_name,balance"
+
+      csv = conn |> bearer_auth(client) |> get("#{path}&offset=2") |> response(200)
+      assert csv == header <> "\nEquity,,Prior Period Earnings,20"
+      assert conn |> bearer_auth(client) |> get("#{path}&offset=8") |> response(200) == header
+    end
+
+    test "income statement pages include summaries in report order", %{conn: conn} do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      seed_statement(client.tenant.id)
+
+      view =
+        saved_view_fixture(client.tenant, %{
+          scope: :ledger_income_statement,
+          filters: %{"start_date" => "2026-01-01", "end_date" => "2026-01-31"}
+        })
+
+      assert %{
+               "data" => [
+                 %{"account_name" => "Total Expenses"},
+                 %{"account_name" => "Net Income"}
+               ],
+               "pagination" => %{"total_count" => 4, "has_more" => false}
+             } =
+               conn
+               |> bearer_auth(client)
+               |> get("/v1/datasets/#{view.id}/data?offset=2&limit=2")
+               |> json_response(200)
+    end
+
     test "rejects invalid pagination and format params", %{conn: conn} do
       client = api_client_fixture()
       id = Ecto.UUID.generate()
@@ -211,6 +274,48 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert csv =~ "Summary,,Net Income,25"
     end
 
+    test "trial balance keeps report metadata on pages and exports beyond the default limit", %{
+      conn: conn
+    } do
+      client = api_client_fixture(%{scopes: ["reports:read"]})
+      tenant = client.tenant
+
+      lines =
+        for n <- 1..101 do
+          account = gl_account!(tenant, %{code: to_string(1000 + n), name: "Account #{n}"})
+          line = %{tenant_id: tenant.id, line_number: n, account_id: account.id}
+
+          if n == 101,
+            do: Map.put(line, :credit_amount, Decimal.new(100)),
+            else: Map.put(line, :debit_amount, Decimal.new(1))
+        end
+
+      Ledger.create_journal_entry!(
+        %{tenant_id: tenant.id, entry_date: ~D[2026-01-01], status: :posted, lines: lines},
+        tenant: tenant.id
+      )
+
+      view =
+        saved_view_fixture(tenant, %{
+          scope: :ledger_trial_balance,
+          filters: %{"as_of_date" => "2026-02-28"}
+        })
+
+      path = "/v1/datasets/#{view.id}"
+      page = conn |> bearer_auth(client) |> get("#{path}/data") |> json_response(200)
+      assert length(page["data"]) == 100
+      assert %{"total_count" => 101, "has_more" => true} = page["pagination"]
+      assert %{"balanced" => true, "as_of_date" => "2026-02-28"} = page["meta"]
+
+      assert %{"id" => id, "data" => %{"download_url" => url, "row_count" => 101}} =
+               conn |> bearer_auth(client) |> post("#{path}/export") |> json_response(201)
+
+      cleanup_export(view, id)
+      [_header | rows] = build_conn() |> get(url) |> response(200) |> String.split("\n")
+      assert length(rows) == 101
+      assert List.last(rows) =~ "1101,Account 101,"
+    end
+
     test "trial balance and balance sheet keep their report columns", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["reports:read"]})
 
@@ -253,45 +358,7 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       conn: conn
     } do
       client = api_client_fixture(%{scopes: ["reports:read"]})
-      tenant = client.tenant
-
-      gl_account!(tenant, %{code: "1000", name: "Cash"})
-      gl_account!(tenant, %{code: "4000", name: "Sales", type: "revenue", sub_type: "income"})
-
-      gl_account!(tenant, %{
-        code: "3000",
-        name: "Retained Earnings",
-        type: "equity",
-        sub_type: "retained_earnings"
-      })
-
-      for {date, credit, amount} <- [
-            {~D[2025-01-01], "3000", 10},
-            {~D[2025-11-01], "4000", 20},
-            {~D[2026-02-01], "4000", 30}
-          ] do
-        amount = Decimal.new(amount)
-
-        Ledger.create_journal_entry!(
-          %{
-            tenant_id: tenant.id,
-            entry_date: date,
-            status: :posted,
-            lines: [
-              %{tenant_id: tenant.id, line_number: 1, account_code: "1000", debit_amount: amount},
-              %{tenant_id: tenant.id, line_number: 2, account_code: credit, credit_amount: amount}
-            ]
-          },
-          tenant: tenant.id
-        )
-      end
-
-      view =
-        saved_view_fixture(tenant, %{
-          scope: :ledger_balance_sheet,
-          filters: %{"as_of_date" => "2026-02-28"}
-        })
-
+      view = balance_sheet_with_earnings(client.tenant)
       path = "/v1/datasets/#{view.id}"
       page = conn |> bearer_auth(client) |> get("#{path}/data?format=csv") |> response(200)
 
@@ -344,6 +411,44 @@ defmodule BackfillWeb.Api.DatasetControllerTest do
       assert build_conn() |> bearer_auth(allowed) |> post(path) |> json_response(422)
       assert File.ls!(Path.join(ExportPath.base_dir(), view.tenant_id)) == []
     end
+  end
+
+  defp balance_sheet_with_earnings(tenant) do
+    gl_account!(tenant, %{code: "1000", name: "Cash"})
+    gl_account!(tenant, %{code: "4000", name: "Sales", type: "revenue", sub_type: "income"})
+
+    gl_account!(tenant, %{
+      code: "3000",
+      name: "Retained Earnings",
+      type: "equity",
+      sub_type: "retained_earnings"
+    })
+
+    for {date, credit, amount} <- [
+          {~D[2025-01-01], "3000", 10},
+          {~D[2025-11-01], "4000", 20},
+          {~D[2026-02-01], "4000", 30}
+        ] do
+      amount = Decimal.new(amount)
+
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: tenant.id,
+          entry_date: date,
+          status: :posted,
+          lines: [
+            %{tenant_id: tenant.id, line_number: 1, account_code: "1000", debit_amount: amount},
+            %{tenant_id: tenant.id, line_number: 2, account_code: credit, credit_amount: amount}
+          ]
+        },
+        tenant: tenant.id
+      )
+    end
+
+    saved_view_fixture(tenant, %{
+      scope: :ledger_balance_sheet,
+      filters: %{"as_of_date" => "2026-02-28"}
+    })
   end
 
   defp seed_statement(tenant_id) do

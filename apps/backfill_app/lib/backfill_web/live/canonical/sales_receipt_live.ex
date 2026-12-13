@@ -60,7 +60,9 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
     saved_views: %{
       scope: :sales_receipts,
       base_path: "/sales-receipts",
+      url_keys: %{"customer_filter" => "customer_id"},
       filter_keys: %{
+        "customer_id" => {:assign, :customer_filter},
         "status" => :status,
         "category" => :category,
         "source" => :source,

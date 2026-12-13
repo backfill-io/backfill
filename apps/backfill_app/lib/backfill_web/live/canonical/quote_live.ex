@@ -64,7 +64,9 @@ defmodule BackfillWeb.Canonical.QuoteLive do
     saved_views: %{
       scope: :quotes,
       base_path: "/quotes",
+      url_keys: %{"customer_filter" => "customer_id"},
       filter_keys: %{
+        "customer_id" => {:assign, :customer_filter},
         "q" => :search,
         "status" => :status,
         "approval" => :approval_status,

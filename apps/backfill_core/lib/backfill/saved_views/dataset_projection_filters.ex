@@ -6,12 +6,20 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
   alias Backfill.Contracts.ItemTypeNormalizer
   alias Backfill.Contracts.Surface.VendorCreditStatus
 
-  import Backfill.SavedViews.DatasetFilters, only: [filter_value: 2, maybe_filter_source: 3]
+  import Backfill.SavedViews.DatasetFilters,
+    only: [
+      filter_value: 2,
+      maybe_filter_customer: 2,
+      maybe_filter_source: 3,
+      maybe_filter_vendor: 3
+    ]
+
   import Ecto.Query
 
   def apply_quote_filters(query, filters) do
     query
     |> maybe_filter_quote_search(filters)
+    |> maybe_filter_customer(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_quote_status(filters)
     |> maybe_filter_quote_approval_status(filters)
@@ -22,6 +30,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
   def apply_purchase_order_filters(query, filters) do
     query
     |> maybe_filter_purchase_order_search(filters)
+    |> maybe_filter_vendor(filters, :uuid)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_purchase_order_status(filters)
     |> maybe_filter_purchase_order_date_from(filters)
@@ -31,6 +40,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
   def apply_vendor_credit_filters(query, filters) do
     query
     |> maybe_filter_vendor_credit_search(filters)
+    |> maybe_filter_vendor(filters, :uuid)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_vendor_credit_status(filters)
     |> maybe_filter_vendor_credit_date_from(filters)

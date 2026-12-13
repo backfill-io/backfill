@@ -59,7 +59,9 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     saved_views: %{
       scope: :bill_payments,
       base_path: "/bill-payments",
+      url_keys: %{"vendor_filter" => "vendor_id"},
       filter_keys: %{
+        "vendor_id" => {:assign, :vendor_filter},
         "status" => :status,
         "source" => :source,
         "from" => :date_from,

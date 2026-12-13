@@ -52,7 +52,9 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
     saved_views: %{
       scope: :expenses,
       base_path: "/expenses",
+      url_keys: %{"vendor_filter" => "vendor_id"},
       filter_keys: %{
+        "vendor_id" => {:assign, :vendor_filter},
         "search" => :search,
         "status" => :status,
         "category" => :category,

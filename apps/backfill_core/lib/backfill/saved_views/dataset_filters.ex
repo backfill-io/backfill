@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.SavedViews.DatasetFilters do
-  @moduledoc "Shared saved-view filter aliases and source-system selection."
+  @moduledoc "Shared saved-view filter aliases, party IDs and source-system selection."
   import Ecto.Query
 
   @doc "Resolve saved and URL filter names identically for Ledger Explorer and datasets."
@@ -23,6 +23,38 @@ defmodule Backfill.SavedViews.DatasetFilters do
     case filter_value(params, keys) do
       value when is_binary(value) -> value
       _ -> nil
+    end
+  end
+
+  def maybe_filter_customer(query, filters) do
+    filter_uuid(query, :customer_id, party_id(filters, "customer_id", "customer_filter"))
+  end
+
+  # Purchase orders and vendor credits store UUIDs. Bills, bill payments and
+  # expenses can also refer to a vendor by its original source identifier.
+  def maybe_filter_vendor(query, filters, :uuid) do
+    filter_uuid(query, :vendor_id, party_id(filters, "vendor_id", "vendor_filter"))
+  end
+
+  def maybe_filter_vendor(query, filters, :string) do
+    case party_id(filters, "vendor_id", "vendor_filter") do
+      nil -> query
+      id when is_binary(id) -> where(query, [r], r.vendor_id == ^id)
+      _ -> where(query, false)
+    end
+  end
+
+  # Preserve malformed values, including false, so they cannot widen the result.
+  defp party_id(filters, key, legacy) do
+    Enum.find([filters[key], filters[legacy]], &(&1 not in [nil, ""]))
+  end
+
+  defp filter_uuid(query, _field, nil), do: query
+
+  defp filter_uuid(query, key, id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> where(query, [r], field(r, ^key) == ^uuid)
+      :error -> where(query, false)
     end
   end
 

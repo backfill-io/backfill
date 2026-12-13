@@ -61,7 +61,9 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
     saved_views: %{
       scope: :purchase_orders,
       base_path: "/purchase-orders",
+      url_keys: %{"vendor_filter" => "vendor_id"},
       filter_keys: %{
+        "vendor_id" => {:assign, :vendor_filter},
         "q" => :search,
         "status" => :status,
         "source" => :source,

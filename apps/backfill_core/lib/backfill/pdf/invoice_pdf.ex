@@ -5,6 +5,7 @@ defmodule Backfill.PDF.InvoicePDF do
   Generates PDF documents for invoices using Typst.
   """
 
+  alias Backfill.Contracts.Surface.InvoiceProjectionData
   alias Backfill.PDF.Helpers
 
   @template_dir Path.join(
@@ -43,7 +44,7 @@ defmodule Backfill.PDF.InvoicePDF do
       document_date: Helpers.format_date(invoice.document_date),
       bill_to: render_bill_to(invoice, customer),
       status: escape(String.capitalize(to_string(invoice.approval_status || :draft))),
-      due_date: Helpers.format_date(invoice.effective_date),
+      due_date: Helpers.format_date(InvoiceProjectionData.due_at(invoice, nil)),
       currency: escape(invoice.currency),
       line_items_rows: render_line_items(line_items, invoice.currency),
       subtotal_row: render_subtotal(invoice),

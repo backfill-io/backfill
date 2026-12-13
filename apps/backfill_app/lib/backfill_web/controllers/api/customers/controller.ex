@@ -67,7 +67,14 @@ defmodule BackfillWeb.Api.Customers.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
+    # The REST contract generates customer_id. Ingest uses source_id as its
+    # upsert key, so keep that identity under server control on create.
+    params = Map.drop(params, ["customer_id", "source_id"])
+
     with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
+      source_id = Map.fetch!(ingest_params.canonical, "customer_id")
+      ingest_params = put_in(ingest_params, [:canonical, "source_id"], source_id)
+
       case Finance.create_canonical_customer(ingest_params,
              tenant: tenant_id,
              actor: actor

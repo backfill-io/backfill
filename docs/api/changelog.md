@@ -24,17 +24,36 @@ outbound webhook registration.
   return `429 rate_limited` with a `retry-after` header. Errors include a
   request ID. See [authentication and retries](./authentication.md) and
   [errors](./errors.md).
-- `DELETE /v1/invoices/:id` requires `finance:write` and tombstones any
-  non-void invoice, including approved or paid invoices. It can reverse posted
+- Manual journal entry writes require an `Idempotency-Key`, including draft
+  updates, memo changes and deletion. See [journal entry writes](./authentication.md#journal-entry-writes).
+- `POST /v1/invoices` requires `invoice_id`. Invoice responses can include
+  the `line_item` line type.
+- `DELETE /v1/invoices/:id` requires `finance:write` and tombstones eligible
+  invoices. Paid or partially paid invoices and invoices with active payments
+  or credits return `409 conflict`. Deletion can reverse posted
   journal entries. Success includes `"deleted": true` and `"tombstoned": true`.
   The invoice remains readable with status `void`. Retrying with the same
   idempotency key replays the result. A fresh delete returns `409 conflict`.
 - `POST /v1/invoices/:id/mark_paid` and its deprecated `/confirm` alias
   accept draft invoices. Other invoice states return `409 conflict`.
   See the [invoice lifecycle guide](./invoices.md).
-- The generated `@backfill-io/api-client` input and record types require
-  `issued_at` for purchase orders and quotes, `refund_date` for refund
-  receipts, and `credit_date` for vendor credits. TypeScript callers that
-  previously omitted these fields must supply them. Multi-currency journal
-  entry fields, payment and bill payment allocation fields, and refund
-  receipt deposit-account fields are optional.
+- The generated client requires `issued_at` for purchase order and quote
+  creation, `refund_date` for refund receipts and `credit_date` for vendor
+  credits. Read responses may omit dates that were never recorded.
+- `POST /v1/customers` now passes the generated customer identifier to
+  persistence. Creation accepts a name without a caller-provided ID. Reuse
+  the same `Idempotency-Key` when retrying the request.
+- Customer and vendor records serialize nested values such as `category_ids`,
+  `tax_ids` and `metadata` as JSON strings. Write requests still use arrays
+  and objects. [Account responses](./pagination.md#accounts) also distinguish
+  create and update fields.
+- Report requests and exports require `as_of_date` for a trial balance or
+  balance sheet, and both `start_date` and `end_date` for an income statement
+  or cash flow statement. The only supported `method` is `accrual`.
+  Supply `comparative_as_of_date` or a pair of `comparative_start_date` and
+  `comparative_end_date` for a comparison. Use `dimensions[location]=west`
+  to filter by a dimension.
+- Bank account sync returns a `bank_account_sync` receipt. Bank transaction
+  actions return the updated transaction. The generated client returns text
+  for [CSV dataset pages](./pagination.md#dataset-queries-and-csv-exports)
+  and an `ArrayBuffer` for attachment downloads, including text attachments.

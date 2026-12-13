@@ -14,6 +14,18 @@ export * from "./generated/openapi.js";
 
 type EmptyRecord = Record<string, never>;
 
+type IdempotencyOptions<K extends OperationId> = OperationMap[K] extends {
+  headers: { "Idempotency-Key": string };
+}
+  ?
+      | { idempotencyKey: string }
+      | {
+          headers:
+            | { "Idempotency-Key": string }
+            | { "idempotency-key": string };
+        }
+  : { idempotencyKey?: string };
+
 export type ApiOperationOptions<K extends OperationId> = ([
   OperationPathParams<K>,
 ] extends [EmptyRecord]
@@ -21,12 +33,16 @@ export type ApiOperationOptions<K extends OperationId> = ([
   : { path: OperationPathParams<K> }) &
   ([OperationQuery<K>] extends [EmptyRecord]
     ? { query?: never }
-    : { query?: OperationQuery<K> }) &
+    : Record<never, never> extends OperationQuery<K>
+      ? { query?: OperationQuery<K> }
+      : { query: OperationQuery<K> }) &
   ([OperationBody<K>] extends [never]
     ? { body?: never }
-    : { body: OperationBody<K> }) & {
+    : undefined extends OperationBody<K>
+      ? { body?: OperationBody<K> }
+      : { body: OperationBody<K> }) &
+  IdempotencyOptions<K> & {
     headers?: Record<string, string>;
-    idempotencyKey?: string;
     signal?: AbortSignal;
   };
 
@@ -38,6 +54,7 @@ export interface BackfillApiClientOptions {
 }
 
 export interface RawRequestOptions {
+  binary?: boolean;
   body?: unknown;
   headers?: Record<string, string>;
   idempotencyKey?: string;
@@ -84,22 +101,31 @@ export class BackfillApiClient {
     this.token = options.token;
   }
 
-  async operation<K extends OperationId>(
+  operation(
+    operationId: "queryDatasetData",
+    options: ApiOperationOptions<"queryDatasetData"> & {
+      query: { format: "csv" };
+    },
+  ): Promise<string>;
+  operation(
+    operationId: "queryDatasetData",
+    options: ApiOperationOptions<"queryDatasetData"> & {
+      query?: { format?: "json" };
+    },
+  ): Promise<Exclude<OperationResponse<"queryDatasetData">, string>>;
+  operation<K extends OperationId>(
     operationId: K,
     options: ApiOperationOptions<K>,
-  ): Promise<OperationResponse<K>> {
+  ): Promise<OperationResponse<K>>;
+  async operation(
+    operationId: OperationId,
+    options: RawRequestOptions & { path?: unknown },
+  ): Promise<unknown> {
     const operation = operations[operationId];
-    const path = interpolatePath(
-      operation.path,
-      (options as { path?: unknown }).path,
-    );
-
-    return this.request<OperationMap[K]["response"]>(operation.method, path, {
-      body: (options as { body?: unknown }).body,
-      headers: options.headers,
-      idempotencyKey: options.idempotencyKey,
-      query: (options as { query?: Record<string, unknown> }).query,
-      signal: options.signal,
+    const path = interpolatePath(operation.path, options.path);
+    return this.request(operation.method, path, {
+      ...options,
+      binary: "binary" in operation && operation.binary,
     });
   }
 
@@ -112,13 +138,26 @@ export class BackfillApiClient {
 
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value === undefined || value === null) continue;
-      url.searchParams.set(key, String(value));
+      if (typeof value === "object" && !Array.isArray(value)) {
+        // OpenAPI deepObject query parameters, e.g. dimensions[location].
+        for (const [name, field] of Object.entries(value)) {
+          if (field != null)
+            url.searchParams.set(`${key}[${name}]`, String(field));
+        }
+      } else {
+        url.searchParams.set(key, String(value));
+      }
     }
 
     const headers: Record<string, string> = {
+      // The API router negotiates JSON even for CSV pages and download errors.
+      Accept: options.binary
+        ? "*/*"
+        : options.query?.format === "csv"
+          ? "text/csv, application/json"
+          : "application/json",
       ...this.defaultHeaders,
       ...options.headers,
-      Accept: "application/json",
       Authorization: `Bearer ${this.token}`,
     };
 
@@ -141,7 +180,10 @@ export class BackfillApiClient {
     }
 
     const response = await this.fetchImpl(url, init);
-    const body = await parseResponseBody(response);
+    const body =
+      response.ok && options.binary
+        ? await response.arrayBuffer()
+        : await parseResponseBody(response);
 
     if (!response.ok) {
       throw new BackfillApiError(response, body);
@@ -154,9 +196,13 @@ export class BackfillApiClient {
 async function parseResponseBody(response: Response): Promise<unknown> {
   if (response.status === 204) return undefined;
 
-  const contentType = response.headers.get("content-type") ?? "";
+  const contentType = response.headers
+    .get("content-type")
+    ?.split(";")[0]
+    .trim()
+    .toLowerCase();
 
-  if (contentType.includes("application/json")) {
+  if (contentType === "application/json" || contentType?.endsWith("+json")) {
     return response.json();
   }
 

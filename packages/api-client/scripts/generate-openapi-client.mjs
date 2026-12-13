@@ -78,11 +78,12 @@ async function loadSpec(options) {
 }
 
 function loadSpecFromMix() {
-  const code = "IO.puts(Jason.encode!(Backfill.OpenAPI.Builder.build_spec()))";
+  const code = "IO.puts(Backfill.OpenAPI.spec_json())";
 
-  const result = spawnSync("mix", ["run", "-e", code], {
+  const result = spawnSync("mix", ["run", "--no-start", "-e", code], {
     cwd: path.join(repoRoot, "apps/backfill_core"),
     encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, MIX_ENV: process.env.MIX_ENV ?? "test" },
   });
 
@@ -132,13 +133,14 @@ ${operations
     (operation) =>
       `  ${quoteKey(operation.operationId)}: { method: ${JSON.stringify(
         operation.method.toUpperCase(),
-      )}, path: ${JSON.stringify(operation.path)} },`,
+      )}, path: ${JSON.stringify(operation.path)}${operation.binary ? ", binary: true" : ""} },`,
   )
   .join("\n")}
 } as const satisfies {
   [K in OperationId]: {
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
+    binary?: true;
   };
 };
 `;
@@ -163,7 +165,7 @@ function collectOperations(spec) {
       const requestSchema =
         operation.requestBody?.content?.["application/json"]?.schema ??
         undefined;
-      const responseSchema = successResponseSchema(operation.responses ?? {});
+      const responseTypes = successResponseTypes(operation.responses ?? {});
 
       operations.push({
         method,
@@ -171,8 +173,14 @@ function collectOperations(spec) {
         path: apiPath,
         pathParams: parameters.filter((parameter) => parameter.in === "path"),
         queryParams: parameters.filter((parameter) => parameter.in === "query"),
+        headerParams: parameters.filter(
+          (parameter) => parameter.in === "header",
+        ),
         requestSchema,
-        responseSchema,
+        bodyRequired: operation.requestBody?.required,
+        responseType: responseTypes.join(" | ") || "unknown",
+        binary:
+          responseTypes.length === 1 && responseTypes[0] === "ArrayBuffer",
       });
     }
   }
@@ -182,22 +190,38 @@ function collectOperations(spec) {
   );
 }
 
-function successResponseSchema(responses) {
-  const status = Object.keys(responses)
-    .filter((code) => code.startsWith("2"))
-    .sort()[0];
-
-  return responses[status]?.content?.["application/json"]?.schema;
+function successResponseTypes(responses) {
+  const types = new Set();
+  for (const [status, response] of Object.entries(responses)) {
+    if (!status.startsWith("2")) continue;
+    if (status === "204") types.add("undefined");
+    for (const media of Object.values(response.content ?? {})) {
+      types.add(
+        media.schema?.format === "binary"
+          ? "ArrayBuffer"
+          : schemaToType(media.schema, 4),
+      );
+    }
+  }
+  return [...types];
 }
 
 function renderOperationType(operation) {
+  const headers = operation.headerParams.length
+    ? `\n    headers: ${paramsToType(operation.headerParams, false, 4)};`
+    : "";
+  const body = operation.requestSchema
+    ? schemaToType(operation.requestSchema, 4) +
+      (operation.bodyRequired ? "" : " | undefined")
+    : "never";
+
   return `  ${quoteKey(operation.operationId)}: {
     method: ${JSON.stringify(operation.method.toUpperCase())};
     path: ${JSON.stringify(operation.path)};
     pathParams: ${paramsToType(operation.pathParams, true, 4)};
-    query: ${paramsToType(operation.queryParams, false, 4)};
-    body: ${operation.requestSchema ? schemaToType(operation.requestSchema, 4) : "never"};
-    response: ${operation.responseSchema ? schemaToType(operation.responseSchema, 4) : "unknown"};
+    query: ${paramsToType(operation.queryParams, false, 4)};${headers}
+    body: ${body};
+    response: ${operation.responseType};
   };
 `;
 }
@@ -231,32 +255,44 @@ function schemaToType(schema, indentLevel = 0) {
   }
 
   if (schema.oneOf || schema.anyOf) {
-    return (schema.oneOf ?? schema.anyOf)
-      .map((part) => schemaToType(part, indentLevel))
+    const variants = (schema.oneOf ?? schema.anyOf)
+      .map((part) => {
+        // A branch can require a property declared only on the parent.
+        if (schema.properties && part.required) {
+          const inherited = Object.fromEntries(
+            part.required.map((name) => [name, schema.properties[name] ?? {}]),
+          );
+          return schemaToType(
+            { ...part, properties: { ...inherited, ...part.properties } },
+            indentLevel,
+          );
+        }
+        return schemaToType(part, indentLevel);
+      })
       .join(" | ");
+    return schema.properties
+      ? `${objectToType(schema, indentLevel)} & (${variants})`
+      : variants;
   }
-
-  const typeList = Array.isArray(schema.type)
-    ? schema.type
-    : [schema.type].filter(Boolean);
-  const nullable = typeList.includes("null");
 
   if (schema.enum) {
-    const values = schema.enum.map((value) => JSON.stringify(value));
-    if (nullable) values.push("null");
-    return values.join(" | ");
+    return schema.enum.map((value) => JSON.stringify(value)).join(" | ");
   }
 
-  const primaryType = typeList.find((type) => type !== "null");
-  const rendered = schemaTypeToTypeScript(schema, primaryType, indentLevel);
-
-  return nullable ? `${rendered} | null` : rendered;
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  const rendered = types.map((type) =>
+    schemaTypeToTypeScript(schema, type, indentLevel),
+  );
+  return [...new Set(rendered)].join(" | ");
 }
 
 function schemaTypeToTypeScript(schema, type, indentLevel) {
-  if (schema.properties) return objectToType(schema, indentLevel);
+  if (schema.properties && (!type || type === "object"))
+    return objectToType(schema, indentLevel);
 
   switch (type) {
+    case "null":
+      return "null";
     case "array":
       return `Array<${schemaToType(schema.items ?? {}, indentLevel)}>`;
     case "boolean":
@@ -265,6 +301,7 @@ function schemaTypeToTypeScript(schema, type, indentLevel) {
     case "number":
       return "number";
     case "object":
+      if (schema.maxProperties === 0) return "Record<string, never>";
       if (schema.additionalProperties) {
         return `Record<string, ${schemaToType(schema.additionalProperties, indentLevel)}>`;
       }
@@ -303,7 +340,7 @@ function refToType(ref) {
 }
 
 function wrapIntersection(type) {
-  return type.includes("\n") ? `(${type})` : type;
+  return type.includes("\n") || type.includes(" | ") ? `(${type})` : type;
 }
 
 function quoteKey(key) {

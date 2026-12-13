@@ -396,6 +396,22 @@ defmodule BackfillWeb.Api.SalesReceipts.ControllerTest do
       assert response["data"]["status"] == "pending_approval"
     end
 
+    test "approves a pending sales receipt", %{conn: conn} do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      receipt = versioned_sales_receipt_fixture(client, %{approval_status: "pending_approval"})
+
+      response =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/sales_receipts/#{receipt.id}/approve")
+        |> json_response(200)
+
+      assert response["id"] == receipt.id
+      assert response["data"]["status"] == "closed"
+      assert response["data"]["approval_status"] == "approved"
+    end
+
     test "rejects a pending sales receipt", %{conn: conn} do
       client = api_client_fixture()
 

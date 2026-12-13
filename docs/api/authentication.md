@@ -43,10 +43,10 @@ Common permissions:
 | `finance:read` | Direct API-key grant | Read finance resources such as customers, vendors, invoices, accounts, and transactions. |
 | `finance:write` | Direct API-key grant | Create, update, void, delete, or otherwise mutate finance resources. Also derives `ledger:write`. |
 | `ledger:read` | Derived from `finance:read` | Read journal entries and ledger activity. |
-| `ledger:write` | Derived from `finance:write` | Policy-layer permission for creating, updating, posting, or annotating journal entries. REST journal-entry write routes require the grantable `finance:write` route scope. |
+| `ledger:write` | Derived from `finance:write` | Journal write routes accept either `finance:write` or `ledger:write` (`x-backfill-scope-mode` is `any`). |
 | `reports:read` | Direct API-key grant | Generate and export reports and saved datasets. |
-| `banking:read` | Policy permission; not exposed in the Settings API-key UI | Read bank accounts and bank transactions. |
-| `banking:write` | Policy permission; not exposed in the Settings API-key UI | Mutate banking workflows such as reconciliation. |
+| `banking:read` | Policy permission; not exposed in the Settings API-key UI | Read bank accounts. Bank transaction reads use `finance:read`. |
+| `banking:write` | Policy permission; not exposed in the Settings API-key UI | Request a bank account sync. Transaction categorization and reconciliation use `finance:write`. |
 | `connectors:read` | Derived from `extensions:deploy` or provisioned outside the Settings UI | Read connector, extension, and outbound webhook configuration. |
 | `connectors:write` | Derived from `extensions:deploy` or provisioned outside the Settings UI | Mutate connector, extension, and outbound webhook configuration. |
 | `extensions:deploy` | Direct API-key grant | Deploy and promote extensions. This also grants connector read/write permissions through the permission map. |
@@ -85,3 +85,21 @@ Behavior:
 - The first completed response includes `idempotency-replayed: false`.
 - Reusing the key for a different request returns `409 idempotency_key_conflict`.
 - Retrying while the first request is still processing returns `409 idempotency_key_in_progress`.
+
+## Journal Entry Writes
+
+Send a distinct `Idempotency-Key` for each manual journal command. This header
+is required for create, draft update, confirmation, memo update and draft
+deletion. A missing key returns `422 validation_error`. Reuse the key only
+when retrying the same command. The POST response replay rules above cover
+create and confirmation.
+
+Create a journal with `entry_date` and at least two `lines`. Each line needs
+an `account_id` and a positive debit or credit. The totals must balance. The
+default status is `draft`. To post immediately, set `status` to `posted`.
+To post an existing draft, use `POST /v1/journal_entries/:id/confirm`.
+
+Create, draft update and confirmation accept a write-only
+`period_unlock_password` in the JSON body for a locked accounting period.
+Confirmation needs no body when an unlock is unnecessary. To clear a manual
+journal memo, send `{"memo": null}` to `PATCH /v1/journal_entries/:id/memo`.

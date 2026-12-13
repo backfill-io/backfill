@@ -1,21 +1,34 @@
 # API Errors
 
-API errors use one standard envelope:
+API errors include a status, code and human-readable message. A journal
+validation error can include multiple messages for one field.
 
 ```json
 {
   "status": "error",
   "code": "validation_error",
-  "message": "Validation failed",
+  "message": "Invalid payload",
   "request_id": "F7qLx0e8hAA=",
+  "errors": [
+    {"field": "lines", "code": "invalid", "message": ["must include at least two lines"]}
+  ],
   "details": {
-    "status": "must be one of draft, approved, void"
-  }
+    "lines": ["must include at least two lines"]
+  },
+  "quarantine_id": null
 }
 ```
 
 `request_id` is echoed from `x-request-id` when available. Include it in support
 requests and logs.
+
+The top-level `message` is a string. For each optional `errors` entry, handle
+`message` as either a string or an array of strings. The `field` may be null
+for a general error. When present, `details` may be an object or an array.
+
+Missing datasets return `404 not_found` for metadata, queries and exports.
+Invalid dataset pagination or format values return `422 validation_error`.
+These errors are JSON even when the requested page format is CSV.
 
 ## Common Codes
 
@@ -28,7 +41,7 @@ requests and logs.
 | 409 | `conflict` | Usually no | Resource state does not allow the requested transition. |
 | 409 | `idempotency_key_conflict` | No | The key was already used for a different request fingerprint. |
 | 409 | `idempotency_key_in_progress` | Yes | The first request for this idempotency key has not completed. |
-| 422 | `validation_error` | After fixing payload | Request body or query parameters failed validation. |
+| 422 | `validation_error` | After fixing request | The body or query failed validation, or a journal write omitted its required `Idempotency-Key`. |
 | 422 | `period_closed` | After period unlock | The accounting period is locked for the requested mutation. |
 | 429 | `rate_limited` | Yes | Retry after the `retry-after` header value. |
 | 500 | `server_error` | Yes | Unexpected server failure. |
@@ -52,8 +65,9 @@ Do not retry unchanged:
 
 ## Success Envelopes
 
-Record endpoints generally return `id`, `object`, and `data`. List responses
-return `object: "list"`, an array in `data`, and pagination metadata. Delete
+Record endpoints generally return `id`, `object`, and `data`. Standard list
+responses return `object: "list"`, an array in `data`, and pagination metadata. Delete
 responses identify the affected resource and include `deleted: true`.
-Some actions and dataset queries have operation-specific success responses.
+Some actions, [dataset queries and exports](./pagination.md#dataset-queries-and-csv-exports)
+have operation-specific success responses.
 Use the schema for the operation in the running instance’s [OpenAPI specification](README.md).

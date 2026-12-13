@@ -3,15 +3,7 @@
 defmodule BackfillWeb.DownloadHeaders do
   @moduledoc false
 
-  @allowed_content_types ~w(
-    application/pdf
-    application/octet-stream
-    image/png image/jpeg image/gif image/webp
-    text/plain text/csv
-    application/zip
-    application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
-    application/vnd.ms-excel
-  )
+  @allowed_content_types Backfill.Attachments.ContentTypes.allowed()
 
   @doc "Returns a browser-safe content type from a fixed allowlist."
   def content_type(content_type) when content_type in @allowed_content_types,

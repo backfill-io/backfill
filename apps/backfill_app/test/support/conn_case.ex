@@ -2,8 +2,8 @@
 
 defmodule BackfillWeb.ConnCase do
   @moduledoc """
-  This module defines the test case to be used by
-  tests that require setting up a connection.
+  Sets up a test connection and SQL sandbox for controller tests.
+  API tests use the API host and validate real responses against OpenAPI.
 
   Such tests rely on `Phoenix.ConnTest` and also
   import other functionality to make it easier
@@ -24,8 +24,9 @@ defmodule BackfillWeb.ConnCase do
 
   using do
     quote do
-      # The default endpoint for testing
-      @endpoint BackfillWeb.Endpoint
+      @endpoint if String.contains?(Atom.to_string(__MODULE__), ".Api."),
+                  do: BackfillWeb.OpenAPIContract,
+                  else: BackfillWeb.Endpoint
 
       use BackfillWeb, :verified_routes
 

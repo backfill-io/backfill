@@ -213,6 +213,20 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
   end
 
   describe "GET /v1/accounts/:code_or_id" do
+    test "returns account details with a balance for the account UUID", %{conn: conn} do
+      client = api_client_fixture()
+      account = account_fixture(client.tenant)
+      id = account.id
+
+      response = conn |> bearer_auth(client) |> get("/v1/accounts/#{id}") |> json_response(200)
+
+      assert %{"id" => ^id, "object" => "account", "data" => data} = response
+      assert data["account_type"] == "asset"
+      assert data["is_active"] == true
+      assert data["normal_balance"] == "debit"
+      assert Map.has_key?(data, "balance")
+    end
+
     test "returns 404 for non-existent code", %{conn: conn} do
       client = api_client_fixture()
 

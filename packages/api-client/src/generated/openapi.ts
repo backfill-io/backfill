@@ -17,25 +17,27 @@ export interface Components {
       type: "asset" | "liability" | "equity" | "revenue" | "expense";
     };
     AccountRecord: {
-      account_id?: string;
-      active?: boolean;
-      code?: string;
-      created_at?: string;
-      description?: string;
+      account_id: string;
+      active: "true" | "false";
+      code: string | null;
+      created_at: string;
+      description: string | null;
       name: string;
-      parent_name?: string;
-      slot?: string;
-      sub_type?: string;
-      subsidiary_id?: string;
+      parent_name: string | null;
+      slot: string | null;
+      sub_type: string | null;
+      subsidiary_id: string | null;
       type: "asset" | "liability" | "equity" | "revenue" | "expense";
-      updated_at?: string;
+      updated_at: string;
     };
     AccountUpdateInput: {
       active?: boolean;
       code?: string;
       description?: string;
+      is_active?: boolean;
+      metadata?: Record<string, unknown>;
       name?: string;
-      parent_name?: string;
+      parent_account_id?: string;
       slot?: string;
       sub_type?: string;
       subsidiary_id?: string;
@@ -58,23 +60,22 @@ export interface Components {
       status?: "active" | "inactive" | "closed";
     };
     BankAccountRecord: {
-      account_type?: "checking" | "savings" | "credit_card" | "money_market" | "other";
-      available_balance?: string;
-      balance_as_of?: string;
-      bank_account_id?: string;
-      created_at?: string;
-      currency?: string;
-      current_balance?: string;
-      gl_account_code?: string;
-      gl_account_id?: string;
-      institution_name?: string;
-      last_import_at?: string;
-      last_transaction_date?: string;
-      mask?: string;
-      metadata?: Record<string, unknown>;
+      account_type: "checking" | "savings" | "credit_card" | "money_market" | "other";
+      available_balance: string | null;
+      balance_as_of: string | null;
+      bank_account_id: string;
+      created_at: string;
+      currency: string;
+      current_balance: string | null;
+      gl_account_code: string | null;
+      gl_account_id: string | null;
+      institution_name: string;
+      last_import_at: string | null;
+      last_transaction_date: string | null;
+      mask: string | null;
       name: string;
-      status?: "active" | "inactive" | "closed";
-      updated_at?: string;
+      pending_transactions: number;
+      status: "active" | "inactive" | "closed";
     };
     BankAccountUpdateInput: {
       account_type?: "checking" | "savings" | "credit_card" | "money_market" | "other";
@@ -118,28 +119,28 @@ export interface Components {
     BankTransactionRecord: {
       amount: string;
       bank_account_id: string;
-      category?: string;
-      check_number?: string;
-      created_at?: string;
-      currency?: string;
-      customer_id?: string;
-      description?: string;
-      expense_account_code?: string;
-      expense_account_id?: string;
-      merchant_name?: string;
-      metadata?: Record<string, unknown>;
+      category: string | null;
+      check_number: string | null;
+      created_at: string;
+      currency: string;
+      customer_id: string | null;
+      description: string | null;
+      excluded_reason: string | null;
+      expense_account_code: string | null;
+      expense_account_id: string | null;
+      merchant_name: string | null;
       posted_at: string;
-      reference_number?: string;
-      revenue_account_code?: string;
-      revenue_account_id?: string;
-      running_balance?: string;
-      status?: "pending" | "posted" | "reconciled" | "excluded";
-      transaction_id?: string;
-      transaction_type?: "expense" | "deposit" | "transfer_in" | "transfer_out" | "bank_fee" | "refund" | "credit_card_charge" | "credit_card_payment" | "credit_card_credit" | "invoice_payment" | "bill_payment";
-      transfer_account_code?: string;
-      transfer_account_id?: string;
-      updated_at?: string;
-      vendor_id?: string;
+      reconciled_at: string | null;
+      reference_number: string | null;
+      revenue_account_code: string | null;
+      revenue_account_id: string | null;
+      running_balance: string | null;
+      status: "pending" | "posted" | "reconciled" | "excluded";
+      transaction_id: string;
+      transaction_type: "expense" | "deposit" | "transfer_in" | "transfer_out" | "bank_fee" | "refund" | "credit_card_charge" | "credit_card_payment" | "credit_card_credit" | "invoice_payment" | "bill_payment" | "other" | null;
+      transfer_account_code: string | null;
+      transfer_account_id: string | null;
+      vendor_id: string | null;
     };
     BankTransactionUpdateInput: {
       amount?: string;
@@ -636,29 +637,29 @@ export interface Components {
       tax_ids?: Array<Record<string, unknown>>;
     };
     CustomerRecord: {
-      address?: Record<string, unknown>;
-      balance?: string;
-      billing_address?: Record<string, unknown>;
-      category_ids?: Array<string>;
-      company_name?: string;
-      created_at?: string;
-      credit_limit?: string;
-      currency?: string;
+      address: string | null;
+      balance: string | null;
+      billing_address: string | null;
+      category_ids: string | null;
+      company_name: string | null;
+      created_at: string;
+      credit_limit: string | null;
+      currency: string | null;
       customer_id: string;
-      description?: string;
-      email?: string;
-      metadata?: Record<string, unknown>;
+      description: string | null;
+      email: string | null;
+      metadata: string | null;
       name: string;
-      phone?: string;
-      price_level_id?: string;
-      sales_rep_id?: string;
-      shipping_address?: Record<string, unknown>;
-      tax_exempt?: boolean;
-      tax_exempt_reason?: string;
-      tax_exempt_status?: "none" | "exempt" | "pending" | "reverse_charge";
-      tax_exemption_certificate?: Record<string, unknown>;
-      tax_ids?: Array<Record<string, unknown>>;
-      updated_at?: string;
+      phone: string | null;
+      price_level_id: string | null;
+      sales_rep_id: string | null;
+      shipping_address: string | null;
+      tax_exempt: string | null;
+      tax_exempt_reason: string | null;
+      tax_exempt_status: "none" | "exempt" | "pending" | "reverse_charge";
+      tax_exemption_certificate: string | null;
+      tax_ids: string | null;
+      updated_at: string;
     };
     CustomerUpdateInput: {
       address?: Record<string, unknown>;
@@ -798,12 +799,15 @@ export interface Components {
     };
     ErrorResponse: {
       code: string;
+      details?: Record<string, unknown> | Array<unknown>;
       errors?: Array<{
-        code?: string;
-        field?: string;
-        message?: string;
+        code: string;
+        field: string | null;
+        message: string | Array<string>;
       }>;
       message: string;
+      quarantine_id?: string | null;
+      request_id?: string;
       status: "error";
     };
     ExpenseInput: {
@@ -1059,13 +1063,20 @@ export interface Components {
       vendor_name?: string;
     };
     InvoiceInput: {
+      amount_paid?: string;
+      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
+      balance_due?: string;
       billing_address?: Record<string, unknown>;
       currency: string;
       customer_id?: string;
       customer_name?: string;
+      dimensions?: Record<string, unknown>;
       discount_details?: Array<Record<string, unknown>>;
+      document_date?: string;
       document_number?: string;
       due_at?: string;
+      effective_date?: string;
+      invoice_id: string;
       issued_at?: string;
       lines: Array<{
         account_id?: string;
@@ -1139,10 +1150,12 @@ export interface Components {
       }>;
       memo?: string;
       metadata?: Record<string, unknown>;
+      payment_status?: "unpaid" | "partially_paid" | "paid" | "uncollectible";
       ship_method?: string;
       shipping_address?: Record<string, unknown>;
       shipping_details?: Record<string, unknown>;
       status?: string;
+      subsidiary_id?: string;
       tax_behavior?: "inclusive" | "exclusive";
       terms?: string;
       total_amount: string;
@@ -1197,7 +1210,7 @@ export interface Components {
         line_key?: string;
         line_number?: number;
         line_ref?: string;
-        line_type?: "product" | "service" | "discount" | "tax" | "shipping" | "subtotal" | "description_only";
+        line_type?: "product" | "service" | "discount" | "tax" | "shipping" | "subtotal" | "description_only" | "line_item";
         location_id?: string;
         metadata?: Record<string, unknown>;
         order_line_ref?: string;
@@ -1254,10 +1267,12 @@ export interface Components {
       billing_address?: Record<string, unknown>;
       currency?: string;
       customer_id?: string;
-      customer_name?: string;
+      dimensions?: Record<string, unknown>;
       discount_details?: Array<Record<string, unknown>>;
+      document_date?: string;
       document_number?: string;
       due_at?: string;
+      effective_date?: string;
       issued_at?: string;
       lines?: Array<{
         account_id?: string;
@@ -1335,6 +1350,7 @@ export interface Components {
       shipping_address?: Record<string, unknown>;
       shipping_details?: Record<string, unknown>;
       status?: string;
+      subsidiary_id?: string;
       tax_behavior?: "inclusive" | "exclusive";
       terms?: string;
       total_amount?: string;
@@ -1431,139 +1447,132 @@ export interface Components {
     JournalEntryInput: {
       approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       currency?: string;
-      currency_conversion_status?: "complete" | "not_required" | "missing_rate" | "legacy_unresolved";
-      currency_schema_version?: number;
       dimensions?: Record<string, unknown>;
       document_date?: string;
       effective_date?: string;
       entry_date: string;
       entry_number?: string;
-      functional_currency?: string;
       lines: Array<{
         account_code?: string;
         account_id: string;
         class_id?: string;
-        credit_amount?: string;
-        debit_amount?: string;
+        credit_amount?: string | number;
+        debit_amount?: string | number;
         description?: string;
         dimensions?: Record<string, unknown>;
-        exchange_rate?: string;
-        exchange_rate_date?: string;
-        exchange_rate_metadata?: Record<string, unknown>;
-        exchange_rate_source?: string;
-        functional_credit_amount?: string;
-        functional_currency?: string;
-        functional_debit_amount?: string;
         line_number?: number;
         line_ref?: string;
         location_id?: string;
         metadata?: Record<string, unknown>;
-        transaction_credit_amount?: string;
-        transaction_currency?: string;
-        transaction_debit_amount?: string;
-        valuation_basis?: "current" | "historical" | "closing" | "functional_residual";
-      }>;
+      } & ({
+        debit_amount: string | number;
+      } | {
+        credit_amount: string | number;
+      })>;
       memo?: string;
       metadata?: Record<string, unknown>;
+      period_unlock_password?: string;
       posting_period?: string;
       primary_transaction_currency?: string;
-      rate_date?: string;
-      rate_provenance?: Record<string, unknown>;
       reverses_entry_id?: string;
-      status: "draft" | "posted" | "pending_reversal" | "reversed" | "superseded" | "deleted";
+      status?: "draft" | "posted";
     };
     JournalEntryRecord: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
-      connection_id?: string;
-      created_at?: string;
-      currency?: string;
-      currency_conversion_status?: "complete" | "not_required" | "missing_rate" | "legacy_unresolved";
-      currency_schema_version?: number;
-      dimensions?: Record<string, unknown>;
-      document_date?: string;
-      effective_date?: string;
+      created_at: string;
+      currency: string | null;
+      currency_contract_version: 1;
+      currency_conversion_status: "complete" | "not_required" | "missing_rate" | "legacy_unresolved" | null;
+      currency_schema_version: number | null;
       entry_date: string;
-      entry_number?: string;
-      functional_currency?: string;
-      id?: string;
+      entry_number: string | null;
+      functional_currency: string | null;
+      functional_totals: {
+        balanced: boolean;
+        credits: string;
+        currency: string | null;
+        debits: string;
+      } | {
+        available: false;
+        balanced: null;
+        credits: null;
+        currency: string | null;
+        debits: null;
+        reason: string;
+      };
+      legacy_amount_semantics: "source_amounts_compatibility";
       lines: Array<{
-        account_code?: string;
+        account_code: string | null;
         account_id: string;
-        class_id?: string;
-        credit_amount?: string;
-        debit_amount?: string;
-        description?: string;
-        dimensions?: Record<string, unknown>;
-        exchange_rate?: string;
-        exchange_rate_date?: string;
-        exchange_rate_metadata?: Record<string, unknown>;
-        exchange_rate_source?: string;
-        functional_credit_amount?: string;
-        functional_currency?: string;
-        functional_debit_amount?: string;
-        line_number?: number;
-        line_ref?: string;
-        location_id?: string;
-        metadata?: Record<string, unknown>;
-        transaction_credit_amount?: string;
-        transaction_currency?: string;
-        transaction_debit_amount?: string;
-        valuation_basis?: "current" | "historical" | "closing" | "functional_residual";
+        account_name: string | null;
+        class_id: string | null;
+        credit_amount: string | null;
+        debit_amount: string | null;
+        dimensions: Record<string, unknown>;
+        exchange_rate: string | null;
+        exchange_rate_date: string | null;
+        exchange_rate_metadata: Record<string, unknown> | null;
+        exchange_rate_source: string | null;
+        functional_credit_amount: string | null;
+        functional_currency: string | null;
+        functional_debit_amount: string | null;
+        id: string;
+        line_number: number;
+        line_ref: string;
+        location_id: string | null;
+        memo: string | null;
+        transaction_credit_amount: string | null;
+        transaction_currency: string | null;
+        transaction_debit_amount: string | null;
+        valuation_basis: "current" | "historical" | "closing" | "functional_residual" | null;
       }>;
-      memo?: string;
-      metadata?: Record<string, unknown>;
-      posting_period?: string;
-      primary_transaction_currency?: string;
-      rate_date?: string;
-      rate_provenance?: Record<string, unknown>;
-      reverses_entry_id?: string;
-      source_id: string;
-      source_system: string;
+      memo: string | null;
+      posted_at: string | null;
+      primary_transaction_currency: string | null;
+      rate_date: string | null;
+      rate_provenance: Record<string, unknown> | null;
       status: "draft" | "posted" | "pending_reversal" | "reversed" | "superseded" | "deleted";
-      updated_at?: string;
+      totals: {
+        balanced: boolean;
+        credits: string;
+        debits: string;
+      };
+      transaction_totals: Array<{
+        balanced: boolean;
+        credits: string;
+        currency: string;
+        debits: string;
+      }>;
+      updated_at: string;
     };
     JournalEntryUpdateInput: {
       approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       currency?: string;
-      currency_conversion_status?: "complete" | "not_required" | "missing_rate" | "legacy_unresolved";
-      currency_schema_version?: number;
       dimensions?: Record<string, unknown>;
       document_date?: string;
       effective_date?: string;
       entry_date?: string;
-      functional_currency?: string;
+      entry_number?: string;
       lines?: Array<{
         account_code?: string;
         account_id: string;
         class_id?: string;
-        credit_amount?: string;
-        debit_amount?: string;
+        credit_amount?: string | number;
+        debit_amount?: string | number;
         description?: string;
         dimensions?: Record<string, unknown>;
-        exchange_rate?: string;
-        exchange_rate_date?: string;
-        exchange_rate_metadata?: Record<string, unknown>;
-        exchange_rate_source?: string;
-        functional_credit_amount?: string;
-        functional_currency?: string;
-        functional_debit_amount?: string;
         line_number?: number;
         line_ref?: string;
         location_id?: string;
         metadata?: Record<string, unknown>;
-        transaction_credit_amount?: string;
-        transaction_currency?: string;
-        transaction_debit_amount?: string;
-        valuation_basis?: "current" | "historical" | "closing" | "functional_residual";
-      }>;
+      } & ({
+        debit_amount: string | number;
+      } | {
+        credit_amount: string | number;
+      })>;
       memo?: string;
       metadata?: Record<string, unknown>;
+      period_unlock_password?: string;
       posting_period?: string;
-      primary_transaction_currency?: string;
-      rate_date?: string;
-      rate_provenance?: Record<string, unknown>;
-      reverses_entry_id?: string;
-      status?: "draft" | "posted" | "pending_reversal" | "reversed" | "superseded" | "deleted";
     };
     ListEnvelope: {
       data: Array<ComponentSchemas["RecordEnvelope"]>;
@@ -1756,7 +1765,7 @@ export interface Components {
       description?: string;
       document_number?: string;
       expected_date?: string;
-      issued_at: string;
+      issued_at?: string;
       lines?: Array<{
         account_code?: string;
         account_id?: string;
@@ -1817,7 +1826,7 @@ export interface Components {
       description?: string;
       document_number?: string;
       expires_at?: string;
-      issued_at: string;
+      issued_at?: string;
       lines?: Array<{
         account_code?: string;
         account_id?: string;
@@ -1984,7 +1993,7 @@ export interface Components {
       original_payment_currency?: string;
       payment_id?: string;
       reason?: string;
-      refund_date: string;
+      refund_date?: string;
       refund_id: string;
       refund_method?: string;
       settlement_currency?: string;
@@ -2065,6 +2074,17 @@ export interface Components {
       subtotal?: string;
       tax_amount?: string;
       total_amount?: string;
+    };
+    ReportRow: {
+      account_code: string | null;
+      account_id: string | null;
+      account_name: string;
+      account_sub_type: string | null;
+      account_type: string;
+      amount: string;
+      children?: Array<ComponentSchemas["ReportRow"]>;
+      credit_total: string;
+      debit_total: string;
     };
     SalesOrderInput: {
       currency: string;
@@ -2472,7 +2492,7 @@ export interface Components {
       }>;
       metadata?: Record<string, unknown>;
       purchase_order_id?: string;
-      status: "draft" | "pending_approval" | "approved" | "rejected" | "void" | "open" | "paid" | "unpaid" | "partially_paid" | "overdue";
+      status?: "draft" | "pending_approval" | "approved" | "rejected" | "void" | "open" | "paid" | "unpaid" | "partially_paid" | "overdue";
       total_amount: string;
       vendor_id: string;
     };
@@ -2515,7 +2535,7 @@ export interface Components {
           subtotal_amount?: string;
           type: "item" | "discount" | "subtotal" | "description_only";
           unit_amount?: string;
-        };
+        } | Record<string, never>;
         dimensions?: Record<string, unknown>;
         discount_amount?: string;
         line_key?: string;
@@ -2670,7 +2690,7 @@ export interface Components {
       application_status?: "open" | "partially_applied" | "applied";
       approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       created_at?: string;
-      credit_date: string;
+      credit_date?: string;
       credit_id: string;
       currency: string;
       description?: string;
@@ -2729,19 +2749,19 @@ export interface Components {
       tax_ids?: Array<Record<string, unknown>>;
     };
     VendorRecord: {
-      accounts_payable_account_id?: string;
-      address?: Record<string, unknown>;
-      category_ids?: Array<string>;
-      company_name?: string;
-      created_at?: string;
-      currency?: string;
-      default_expense_account_id?: string;
-      email?: string;
-      metadata?: Record<string, unknown>;
+      accounts_payable_account_id: string | null;
+      address: string | null;
+      category_ids: string | null;
+      company_name: string | null;
+      created_at: string;
+      currency: string | null;
+      default_expense_account_id: string | null;
+      email: string | null;
+      metadata: string | null;
       name: string;
-      phone?: string;
-      tax_ids?: Array<Record<string, unknown>>;
-      updated_at?: string;
+      phone: string | null;
+      tax_ids: string | null;
+      updated_at: string;
       vendor_id: string;
     };
     VendorUpdateInput: {
@@ -2770,11 +2790,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   approveExpense: {
@@ -2784,11 +2808,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   approveInvoice: {
@@ -2798,11 +2826,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   approveSalesReceipt: {
@@ -2812,11 +2844,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   approveVendorBill: {
@@ -2826,11 +2862,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   batchCategorizeBankTransactions: {
@@ -2838,15 +2878,21 @@ export interface OperationMap {
     path: "/v1/bank/transactions/batch";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: {
-      transactions?: Array<{
+      transactions: Array<{
         action?: "categorize" | "exclude";
+        category?: string;
+        customer_id?: string;
         exclude_reason?: string;
         expense_account_id?: string;
-        id?: string;
+        id: string;
         revenue_account_id?: string;
-        transaction_type?: string;
+        transaction_type?: "expense" | "deposit" | "transfer_in" | "transfer_out" | "bank_fee" | "refund" | "credit_card_charge" | "credit_card_payment" | "credit_card_credit" | "invoice_payment" | "bill_payment" | "other";
         transfer_account_id?: string;
+        vendor_id?: string;
       }>;
     };
     response: {
@@ -2869,6 +2915,9 @@ export interface OperationMap {
     path: "/v1/accounts/bulk";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: {
       accounts: Array<{
         account_id?: string;
@@ -2888,7 +2937,11 @@ export interface OperationMap {
         failed: number;
         processed: number;
         results: Array<{
-          account?: Record<string, unknown>;
+          account?: {
+            data: ComponentSchemas["AccountRecord"];
+            id: string;
+            object: "account";
+          };
           index: number;
           reason?: Record<string, unknown>;
           status: "success" | "error";
@@ -2906,11 +2959,23 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
-    body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransactionRecord"];
-      object?: "bank_transaction";
-    });
+    headers: {
+      "Idempotency-Key"?: string;
+    };
+    body: {
+      category?: string;
+      customer_id?: string;
+      expense_account_id?: string;
+      revenue_account_id?: string;
+      transaction_type?: "expense" | "deposit" | "transfer_in" | "transfer_out" | "bank_fee" | "refund" | "credit_card_charge" | "credit_card_payment" | "credit_card_credit" | "invoice_payment" | "bill_payment" | "other";
+      transfer_account_id?: string;
+      vendor_id?: string;
+    };
+    response: {
+      data: ComponentSchemas["BankTransactionRecord"];
+      id: string;
+      object: "bank_transaction";
+    };
   };
 
   confirmInvoice: {
@@ -2920,11 +2985,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   confirmJournalEntry: {
@@ -2934,11 +3003,17 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
-    body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["JournalEntryRecord"];
-      object?: "journal_entry";
-    });
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: {
+      period_unlock_password?: string;
+    } | undefined;
+    response: {
+      data: ComponentSchemas["JournalEntryRecord"];
+      id: string;
+      object: "journal_entry";
+    };
   };
 
   confirmPayment: {
@@ -2948,11 +3023,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PaymentRecord"];
-      object?: "payment";
-    });
+    response: {
+      data: ComponentSchemas["PaymentRecord"];
+      id: string;
+      object: "payment";
+    };
   };
 
   createAccount: {
@@ -2960,11 +3039,15 @@ export interface OperationMap {
     path: "/v1/accounts";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["AccountInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["AccountRecord"];
-      object?: "account";
-    });
+    response: {
+      data: ComponentSchemas["AccountRecord"];
+      id: string;
+      object: "account";
+    };
   };
 
   createAttachment: {
@@ -2972,6 +3055,9 @@ export interface OperationMap {
     path: "/v1/attachments";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: {
       base64_content: string;
       content_type: string;
@@ -2985,15 +3071,14 @@ export interface OperationMap {
     };
     response: {
       data: {
-        base64_content?: string | null;
-        byte_size?: number;
-        content_type?: string;
-        description?: string | null;
-        filename?: string;
-        id?: string;
-        kind?: string | null;
-        source?: string | null;
-        title?: string | null;
+        attachment_id: string;
+        byte_size: number | null;
+        content_type: string | null;
+        filename: string;
+        inserted_at: string | null;
+        kind: "receipt" | "attachment" | "generated";
+        storage_path: string;
+        uploaded_by: string | null;
       };
       id: string;
       object: "attachment";
@@ -3005,11 +3090,15 @@ export interface OperationMap {
     path: "/v1/bank_transfers";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["BankTransferInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransferRecord"];
-      object?: "bank_transfer";
-    });
+    response: {
+      data: ComponentSchemas["BankTransferRecord"];
+      id: string;
+      object: "bank_transfer";
+    };
   };
 
   createBillPayment: {
@@ -3017,11 +3106,15 @@ export interface OperationMap {
     path: "/v1/bill_payments";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["BillPaymentInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BillPaymentRecord"];
-      object?: "bill_payment";
-    });
+    response: {
+      data: ComponentSchemas["BillPaymentRecord"];
+      id: string;
+      object: "bill_payment";
+    };
   };
 
   createCreditMemo: {
@@ -3029,11 +3122,15 @@ export interface OperationMap {
     path: "/v1/credit_memos";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["CreditMemoInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   createCustomer: {
@@ -3041,11 +3138,15 @@ export interface OperationMap {
     path: "/v1/customers";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["CustomerInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CustomerRecord"];
-      object?: "customer";
-    });
+    response: {
+      data: ComponentSchemas["CustomerRecord"];
+      id: string;
+      object: "customer";
+    };
   };
 
   createDeposit: {
@@ -3053,11 +3154,15 @@ export interface OperationMap {
     path: "/v1/deposits";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["DepositInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["DepositRecord"];
-      object?: "deposit";
-    });
+    response: {
+      data: ComponentSchemas["DepositRecord"];
+      id: string;
+      object: "deposit";
+    };
   };
 
   createExpense: {
@@ -3065,11 +3170,15 @@ export interface OperationMap {
     path: "/v1/expenses";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["ExpenseInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   createInvoice: {
@@ -3077,11 +3186,15 @@ export interface OperationMap {
     path: "/v1/invoices";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["InvoiceInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   createItem: {
@@ -3089,11 +3202,15 @@ export interface OperationMap {
     path: "/v1/items";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["ItemInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ItemRecord"];
-      object?: "item";
-    });
+    response: {
+      data: ComponentSchemas["ItemRecord"];
+      id: string;
+      object: "item";
+    };
   };
 
   createJournalEntry: {
@@ -3101,11 +3218,15 @@ export interface OperationMap {
     path: "/v1/journal_entries";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
     body: ComponentSchemas["JournalEntryInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["JournalEntryRecord"];
-      object?: "journal_entry";
-    });
+    response: {
+      data: ComponentSchemas["JournalEntryRecord"];
+      id: string;
+      object: "journal_entry";
+    };
   };
 
   createPayment: {
@@ -3113,11 +3234,15 @@ export interface OperationMap {
     path: "/v1/payments";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["PaymentInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PaymentRecord"];
-      object?: "payment";
-    });
+    response: {
+      data: ComponentSchemas["PaymentRecord"];
+      id: string;
+      object: "payment";
+    };
   };
 
   createPurchaseOrder: {
@@ -3125,11 +3250,15 @@ export interface OperationMap {
     path: "/v1/purchase_orders";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["PurchaseOrderInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PurchaseOrderRecord"];
-      object?: "purchase_order";
-    });
+    response: {
+      data: ComponentSchemas["PurchaseOrderRecord"];
+      id: string;
+      object: "purchase_order";
+    };
   };
 
   createQuote: {
@@ -3137,11 +3266,15 @@ export interface OperationMap {
     path: "/v1/quotes";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["QuoteInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["QuoteRecord"];
-      object?: "quote";
-    });
+    response: {
+      data: ComponentSchemas["QuoteRecord"];
+      id: string;
+      object: "quote";
+    };
   };
 
   createRecurringTemplate: {
@@ -3149,6 +3282,9 @@ export interface OperationMap {
     path: "/v1/recurring_templates";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: {
       day_of_month?: number;
       day_of_week?: string;
@@ -3195,11 +3331,15 @@ export interface OperationMap {
     path: "/v1/refund_receipts";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["RefundReceiptInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["RefundReceiptRecord"];
-      object?: "refund_receipt";
-    });
+    response: {
+      data: ComponentSchemas["RefundReceiptRecord"];
+      id: string;
+      object: "refund_receipt";
+    };
   };
 
   createSalesOrder: {
@@ -3207,11 +3347,15 @@ export interface OperationMap {
     path: "/v1/sales_orders";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["SalesOrderInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesOrderRecord"];
-      object?: "sales_order";
-    });
+    response: {
+      data: ComponentSchemas["SalesOrderRecord"];
+      id: string;
+      object: "sales_order";
+    };
   };
 
   createSalesReceipt: {
@@ -3219,11 +3363,15 @@ export interface OperationMap {
     path: "/v1/sales_receipts";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["SalesReceiptInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   createVendor: {
@@ -3231,11 +3379,15 @@ export interface OperationMap {
     path: "/v1/vendors";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["VendorInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorRecord"];
-      object?: "vendor";
-    });
+    response: {
+      data: ComponentSchemas["VendorRecord"];
+      id: string;
+      object: "vendor";
+    };
   };
 
   createVendorBill: {
@@ -3243,11 +3395,15 @@ export interface OperationMap {
     path: "/v1/vendor_bills";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["VendorBillInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   createVendorCredit: {
@@ -3255,11 +3411,15 @@ export interface OperationMap {
     path: "/v1/vendor_credits";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["VendorCreditInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorCreditRecord"];
-      object?: "vendor_credit";
-    });
+    response: {
+      data: ComponentSchemas["VendorCreditRecord"];
+      id: string;
+      object: "vendor_credit";
+    };
   };
 
   createWebhookEndpoint: {
@@ -3267,6 +3427,9 @@ export interface OperationMap {
     path: "/v1/webhook_endpoints";
     pathParams: Record<string, never>;
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: {
       description?: string | null;
       event_types: Array<string>;
@@ -3297,8 +3460,8 @@ export interface OperationMap {
       id: string;
     };
     query: {
-      record_type?: string;
-      record_id?: string;
+      record_type: string;
+      record_id: string;
     };
     body: never;
     response: {
@@ -3315,6 +3478,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3326,6 +3492,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3337,6 +3506,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3359,6 +3531,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3370,6 +3545,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3381,8 +3559,16 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["DeletedEnvelope"];
+    response: {
+      deleted: true;
+      id: string;
+      object: "invoice";
+      tombstoned: true;
+    };
   };
 
   deleteItem: {
@@ -3403,6 +3589,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3436,6 +3625,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3458,6 +3650,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3480,6 +3675,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3491,6 +3689,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: ComponentSchemas["DeletedEnvelope"];
   };
@@ -3517,11 +3718,11 @@ export interface OperationMap {
       id: string;
     };
     query: {
-      record_type?: string;
-      record_id?: string;
+      record_type: string;
+      record_id: string;
     };
     body: never;
-    response: unknown;
+    response: ArrayBuffer;
   };
 
   exportBalanceSheet: {
@@ -3529,7 +3730,13 @@ export interface OperationMap {
     path: "/v1/reports/balance_sheet/export";
     pathParams: Record<string, never>;
     query: {
-      as_of_date?: string;
+      as_of_date: string;
+      comparative_as_of_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3537,7 +3744,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3546,7 +3753,13 @@ export interface OperationMap {
     path: "/v1/reports/balance_sheet/export_pdf";
     pathParams: Record<string, never>;
     query: {
-      as_of_date?: string;
+      as_of_date: string;
+      comparative_as_of_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3554,7 +3767,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3563,8 +3776,15 @@ export interface OperationMap {
     path: "/v1/reports/cash_flow/export";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3572,7 +3792,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3581,8 +3801,15 @@ export interface OperationMap {
     path: "/v1/reports/cash_flow/export_pdf";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3590,7 +3817,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3601,6 +3828,9 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
     response: {
       data: {
@@ -3619,8 +3849,15 @@ export interface OperationMap {
     path: "/v1/reports/income_statement/export";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3628,7 +3865,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3637,8 +3874,15 @@ export interface OperationMap {
     path: "/v1/reports/income_statement/export_pdf";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3646,7 +3890,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3655,7 +3899,13 @@ export interface OperationMap {
     path: "/v1/reports/trial_balance/export";
     pathParams: Record<string, never>;
     query: {
-      as_of_date?: string;
+      as_of_date: string;
+      comparative_as_of_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
+    };
+    headers: {
+      "Idempotency-Key"?: string;
     };
     body: never;
     response: {
@@ -3663,7 +3913,7 @@ export interface OperationMap {
       format?: string;
       id: string;
       object: "export";
-      report_type?: string;
+      report_type: string;
     };
   };
 
@@ -3678,9 +3928,9 @@ export interface OperationMap {
     response: {
       data: {
         account_type: "asset" | "liability" | "equity" | "revenue" | "expense";
-        balance?: string | null;
-        code?: string | null;
-        description?: string | null;
+        balance: string | null;
+        code: string | null;
+        description: string | null;
         is_active: boolean;
         name: string;
         normal_balance: "debit" | "credit";
@@ -3697,22 +3947,22 @@ export interface OperationMap {
       id: string;
     };
     query: {
-      record_type?: string;
-      record_id?: string;
+      record_type: string;
+      record_id: string;
       include_content?: boolean;
     };
     body: never;
     response: {
       data: {
-        base64_content?: string | null;
-        byte_size?: number;
-        content_type?: string;
-        description?: string | null;
-        filename?: string;
-        id?: string;
-        kind?: string | null;
-        source?: string | null;
-        title?: string | null;
+        attachment_id: string;
+        base64_content?: string;
+        byte_size: number | null;
+        content_type: string | null;
+        filename: string;
+        inserted_at: string | null;
+        kind: "receipt" | "attachment" | "generated";
+        storage_path: string;
+        uploaded_by: string | null;
       };
       id: string;
       object: "attachment";
@@ -3724,34 +3974,59 @@ export interface OperationMap {
     path: "/v1/reports/balance_sheet";
     pathParams: Record<string, never>;
     query: {
-      as_of_date?: string;
+      as_of_date: string;
+      comparative_as_of_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
     };
     body: never;
     response: {
-      accounting_method?: string;
-      as_of_date?: string;
-      assets?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
+      accounting_method: "accrual";
+      as_of_date: string;
+      asset_sections: Record<string, {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      }>;
+      balanced: boolean;
+      comparison?: {
+        accounting_method: "accrual";
+        as_of_date: string;
+        asset_sections: Record<string, {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        }>;
+        balanced: boolean;
+        dimensions?: Record<string, string>;
+        equity_sections: Record<string, {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        }>;
+        liability_sections: Record<string, {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        }>;
+        object: "report";
+        report_type: "balance_sheet";
+        tenant_id: string;
+        total_assets: string;
+        total_equity: string;
+        total_liabilities: string;
       };
-      balanced?: boolean;
-      equity?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
-      };
-      liabilities?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
-      };
+      dimensions?: Record<string, string>;
+      equity_sections: Record<string, {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      }>;
+      liability_sections: Record<string, {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      }>;
       object: "report";
       report_type: "balance_sheet";
       tenant_id: string;
-      total_assets?: string;
-      total_equity?: string;
-      total_liabilities?: string;
+      total_assets: string;
+      total_equity: string;
+      total_liabilities: string;
     };
   };
 
@@ -3763,10 +4038,29 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankAccountRecord"];
-      object?: "bank_account";
-    });
+    response: {
+      data: {
+        account_type: "checking" | "savings" | "credit_card" | "money_market" | "other";
+        available_balance: string | null;
+        balance_as_of: string | null;
+        bank_account_id: string;
+        created_at: string;
+        currency: string;
+        current_balance: string | null;
+        gl_account_code: string | null;
+        gl_account_id: string | null;
+        institution_name: string;
+        last_import_at: string | null;
+        last_transaction_date: string | null;
+        mask: string | null;
+        name: string;
+        pending_transactions: number;
+        status: "active" | "inactive" | "closed";
+        total_transactions: number;
+      };
+      id: string;
+      object: "bank_account";
+    };
   };
 
   getBankTransaction: {
@@ -3777,10 +4071,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransactionRecord"];
-      object?: "bank_transaction";
-    });
+    response: {
+      data: ComponentSchemas["BankTransactionRecord"];
+      id: string;
+      object: "bank_transaction";
+    };
   };
 
   getBankTransfer: {
@@ -3791,10 +4086,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransferRecord"];
-      object?: "bank_transfer";
-    });
+    response: {
+      data: ComponentSchemas["BankTransferRecord"];
+      id: string;
+      object: "bank_transfer";
+    };
   };
 
   getBillPayment: {
@@ -3805,10 +4101,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BillPaymentRecord"];
-      object?: "bill_payment";
-    });
+    response: {
+      data: ComponentSchemas["BillPaymentRecord"];
+      id: string;
+      object: "bill_payment";
+    };
   };
 
   getCashFlow: {
@@ -3816,80 +4113,158 @@ export interface OperationMap {
     path: "/v1/reports/cash_flow";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
     };
     body: never;
     response: {
-      accounting_method?: string;
-      actual_change_in_cash?: string;
-      beginning_cash?: string;
-      end_date?: string;
-      ending_cash?: string;
-      financing?: {
-        rows?: Array<{
-          account_code?: string | null;
-          account_id?: string;
-          account_name?: string | null;
-          account_sub_type?: string | null;
-          account_type?: string | null;
-          amount?: string;
-          closing_balance?: string;
-          delta?: string;
-          opening_balance?: string;
-          section?: string;
-        }>;
-        total?: string;
+      accounting_method: "accrual";
+      actual_change_in_cash: string;
+      beginning_cash: string;
+      comparison?: {
+        accounting_method: "accrual";
+        actual_change_in_cash: string;
+        beginning_cash: string;
+        dimensions?: Record<string, string>;
+        end_date: string;
+        ending_cash: string;
+        financing: {
+          rows: Array<{
+            account_code: string | null;
+            account_id: string;
+            account_name: string | null;
+            account_sub_type: string | null;
+            account_type: string | null;
+            amount: string;
+            closing_balance: string;
+            delta: string;
+            opening_balance: string;
+            section: string;
+          }>;
+          total: string;
+        };
+        investing: {
+          rows: Array<{
+            account_code: string | null;
+            account_id: string;
+            account_name: string | null;
+            account_sub_type: string | null;
+            account_type: string | null;
+            amount: string;
+            closing_balance: string;
+            delta: string;
+            opening_balance: string;
+            section: string;
+          }>;
+          total: string;
+        };
+        net_change_in_cash: string;
+        net_income: string;
+        object: "report";
+        operating: {
+          adjustments: Array<{
+            account_code: string | null;
+            account_id: string;
+            account_name: string | null;
+            account_sub_type: string | null;
+            account_type: string | null;
+            amount: string;
+            closing_balance: string;
+            delta: string;
+            opening_balance: string;
+            section: string;
+          }>;
+          total: string;
+          working_capital: Array<{
+            account_code: string | null;
+            account_id: string;
+            account_name: string | null;
+            account_sub_type: string | null;
+            account_type: string | null;
+            amount: string;
+            closing_balance: string;
+            delta: string;
+            opening_balance: string;
+            section: string;
+          }>;
+        };
+        reconciled: boolean;
+        reconciliation_difference: string;
+        report_type: "cash_flow";
+        start_date: string;
+        tenant_id: string;
       };
-      investing?: {
-        rows?: Array<{
-          account_code?: string | null;
-          account_id?: string;
-          account_name?: string | null;
-          account_sub_type?: string | null;
-          account_type?: string | null;
-          amount?: string;
-          closing_balance?: string;
-          delta?: string;
-          opening_balance?: string;
-          section?: string;
+      dimensions?: Record<string, string>;
+      end_date: string;
+      ending_cash: string;
+      financing: {
+        rows: Array<{
+          account_code: string | null;
+          account_id: string;
+          account_name: string | null;
+          account_sub_type: string | null;
+          account_type: string | null;
+          amount: string;
+          closing_balance: string;
+          delta: string;
+          opening_balance: string;
+          section: string;
         }>;
-        total?: string;
+        total: string;
       };
-      net_change_in_cash?: string;
-      net_income?: string;
+      investing: {
+        rows: Array<{
+          account_code: string | null;
+          account_id: string;
+          account_name: string | null;
+          account_sub_type: string | null;
+          account_type: string | null;
+          amount: string;
+          closing_balance: string;
+          delta: string;
+          opening_balance: string;
+          section: string;
+        }>;
+        total: string;
+      };
+      net_change_in_cash: string;
+      net_income: string;
       object: "report";
-      operating?: {
-        adjustments?: Array<{
-          account_code?: string | null;
-          account_id?: string;
-          account_name?: string | null;
-          account_sub_type?: string | null;
-          account_type?: string | null;
-          amount?: string;
-          closing_balance?: string;
-          delta?: string;
-          opening_balance?: string;
-          section?: string;
+      operating: {
+        adjustments: Array<{
+          account_code: string | null;
+          account_id: string;
+          account_name: string | null;
+          account_sub_type: string | null;
+          account_type: string | null;
+          amount: string;
+          closing_balance: string;
+          delta: string;
+          opening_balance: string;
+          section: string;
         }>;
-        total?: string;
-        working_capital?: Array<{
-          account_code?: string | null;
-          account_id?: string;
-          account_name?: string | null;
-          account_sub_type?: string | null;
-          account_type?: string | null;
-          amount?: string;
-          closing_balance?: string;
-          delta?: string;
-          opening_balance?: string;
-          section?: string;
+        total: string;
+        working_capital: Array<{
+          account_code: string | null;
+          account_id: string;
+          account_name: string | null;
+          account_sub_type: string | null;
+          account_type: string | null;
+          amount: string;
+          closing_balance: string;
+          delta: string;
+          opening_balance: string;
+          section: string;
         }>;
       };
-      reconciled?: boolean;
-      reconciliation_difference?: string;
+      reconciled: boolean;
+      reconciliation_difference: string;
       report_type: "cash_flow";
-      start_date?: string;
+      start_date: string;
       tenant_id: string;
     };
   };
@@ -3902,10 +4277,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   getCustomer: {
@@ -3916,10 +4292,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CustomerRecord"];
-      object?: "customer";
-    });
+    response: {
+      data: ComponentSchemas["CustomerRecord"];
+      id: string;
+      object: "customer";
+    };
   };
 
   getDataset: {
@@ -3932,16 +4309,21 @@ export interface OperationMap {
     body: never;
     response: {
       data: {
-        columns?: Array<string>;
-        description?: string | null;
-        filters?: Record<string, unknown>;
-        is_default?: boolean;
-        json_schema?: Record<string, unknown>;
-        name?: string;
-        schema_version?: number;
-        scope?: string;
-        sort?: Array<Record<string, unknown>>;
-        temporal_params?: Record<string, unknown>;
+        columns: Array<string>;
+        created_at: string;
+        description: string | null;
+        filters: Record<string, unknown>;
+        is_default: boolean;
+        json_schema: Record<string, unknown>;
+        name: string;
+        schema_version: string;
+        scope: string;
+        sort: {
+          by?: string;
+          order?: string;
+        };
+        temporal_params: Record<string, unknown>;
+        updated_at: string;
       };
       id: string;
       object: "dataset";
@@ -3956,10 +4338,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["DepositRecord"];
-      object?: "deposit";
-    });
+    response: {
+      data: ComponentSchemas["DepositRecord"];
+      id: string;
+      object: "deposit";
+    };
   };
 
   getExpense: {
@@ -3970,10 +4353,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   getIncomeStatement: {
@@ -3981,33 +4365,78 @@ export interface OperationMap {
     path: "/v1/reports/income_statement";
     pathParams: Record<string, never>;
     query: {
-      start_date?: string;
-      end_date?: string;
+      start_date: string;
+      end_date: string;
+      comparative_start_date?: string;
+      comparative_end_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
     };
     body: never;
     response: {
-      accounting_method?: string;
-      cogs?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
+      accounting_method: "accrual";
+      cogs: {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
       };
-      end_date?: string;
-      expenses?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
+      comparison?: {
+        accounting_method: "accrual";
+        cogs: {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        };
+        dimensions?: Record<string, string>;
+        end_date: string;
+        expenses: {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        };
+        gross_profit: string;
+        income: {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        };
+        net_income: string;
+        net_operating_income: string;
+        net_other_income: string;
+        object: "report";
+        other_expenses: {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        };
+        other_income: {
+          rows: Array<ComponentSchemas["ReportRow"]>;
+          total: string;
+        };
+        report_type: "income_statement";
+        start_date: string;
+        tenant_id: string;
       };
-      gross_profit?: string;
-      income?: {
-        name?: string;
-        rows?: Array<Record<string, unknown>>;
-        total?: string;
+      dimensions?: Record<string, string>;
+      end_date: string;
+      expenses: {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
       };
-      net_income?: string;
+      gross_profit: string;
+      income: {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      };
+      net_income: string;
+      net_operating_income: string;
+      net_other_income: string;
       object: "report";
+      other_expenses: {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      };
+      other_income: {
+        rows: Array<ComponentSchemas["ReportRow"]>;
+        total: string;
+      };
       report_type: "income_statement";
-      start_date?: string;
+      start_date: string;
       tenant_id: string;
     };
   };
@@ -4020,10 +4449,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   getItem: {
@@ -4034,10 +4464,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ItemRecord"];
-      object?: "item";
-    });
+    response: {
+      data: ComponentSchemas["ItemRecord"];
+      id: string;
+      object: "item";
+    };
   };
 
   getJournalEntry: {
@@ -4048,10 +4479,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["JournalEntryRecord"];
-      object?: "journal_entry";
-    });
+    response: {
+      data: ComponentSchemas["JournalEntryRecord"];
+      id: string;
+      object: "journal_entry";
+    };
   };
 
   getPayment: {
@@ -4062,10 +4494,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PaymentRecord"];
-      object?: "payment";
-    });
+    response: {
+      data: ComponentSchemas["PaymentRecord"];
+      id: string;
+      object: "payment";
+    };
   };
 
   getPurchaseOrder: {
@@ -4076,10 +4509,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PurchaseOrderRecord"];
-      object?: "purchase_order";
-    });
+    response: {
+      data: ComponentSchemas["PurchaseOrderRecord"];
+      id: string;
+      object: "purchase_order";
+    };
   };
 
   getQuote: {
@@ -4090,10 +4524,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["QuoteRecord"];
-      object?: "quote";
-    });
+    response: {
+      data: ComponentSchemas["QuoteRecord"];
+      id: string;
+      object: "quote";
+    };
   };
 
   getRefundReceipt: {
@@ -4104,10 +4539,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["RefundReceiptRecord"];
-      object?: "refund_receipt";
-    });
+    response: {
+      data: ComponentSchemas["RefundReceiptRecord"];
+      id: string;
+      object: "refund_receipt";
+    };
   };
 
   getSalesOrder: {
@@ -4118,10 +4554,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesOrderRecord"];
-      object?: "sales_order";
-    });
+    response: {
+      data: ComponentSchemas["SalesOrderRecord"];
+      id: string;
+      object: "sales_order";
+    };
   };
 
   getSalesReceipt: {
@@ -4132,10 +4569,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   getTrialBalance: {
@@ -4143,12 +4581,38 @@ export interface OperationMap {
     path: "/v1/reports/trial_balance";
     pathParams: Record<string, never>;
     query: {
-      as_of_date?: string;
+      as_of_date: string;
+      comparative_as_of_date?: string;
+      method?: "accrual";
+      dimensions?: Record<string, string>;
     };
     body: never;
     response: {
       as_of_date: string;
-      balanced?: boolean;
+      balanced: boolean;
+      comparison?: {
+        as_of_date: string;
+        balanced: boolean;
+        dimensions?: Record<string, string>;
+        object: "report";
+        report_type: "trial_balance";
+        rows: Array<{
+          account_code?: string | null;
+          account_id: string;
+          account_name: string;
+          account_type: string;
+          credit_total: string;
+          debit_total: string;
+          net_credit: string;
+          net_debit: string;
+        }>;
+        tenant_id: string;
+        totals: {
+          credits: string;
+          debits: string;
+        };
+      };
+      dimensions?: Record<string, string>;
       object: "report";
       report_type: "trial_balance";
       rows: Array<{
@@ -4163,9 +4627,8 @@ export interface OperationMap {
       }>;
       tenant_id: string;
       totals: {
-        balanced?: boolean;
-        credits?: string;
-        debits?: string;
+        credits: string;
+        debits: string;
       };
     };
   };
@@ -4178,10 +4641,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorRecord"];
-      object?: "vendor";
-    });
+    response: {
+      data: ComponentSchemas["VendorRecord"];
+      id: string;
+      object: "vendor";
+    };
   };
 
   getVendorBill: {
@@ -4192,10 +4656,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   getVendorCredit: {
@@ -4206,10 +4671,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorCreditRecord"];
-      object?: "vendor_credit";
-    });
+    response: {
+      data: ComponentSchemas["VendorCreditRecord"];
+      id: string;
+      object: "vendor_credit";
+    };
   };
 
   listAccount: {
@@ -4221,7 +4687,7 @@ export interface OperationMap {
       page?: number;
       sort?: string;
       as_of_date?: string;
-      type?: string;
+      type?: "asset" | "liability" | "equity" | "revenue" | "expense";
       active?: boolean;
     };
     body: never;
@@ -4230,8 +4696,8 @@ export interface OperationMap {
       data: Array<{
         data: {
           account_type: "asset" | "liability" | "equity" | "revenue" | "expense";
-          balance?: string | null;
-          code?: string | null;
+          balance: string | null;
+          code: string | null;
           is_active: boolean;
           name: string;
           normal_balance: "debit" | "credit";
@@ -4241,8 +4707,10 @@ export interface OperationMap {
       }>;
       object: "list";
       pagination: {
+        has_more: boolean;
         limit: number;
         page: number;
+        total_count: number;
       };
     };
   };
@@ -4252,22 +4720,31 @@ export interface OperationMap {
     path: "/v1/attachments";
     pathParams: Record<string, never>;
     query: {
-      record_type?: string;
-      record_id?: string;
+      record_type: string;
+      record_id: string;
+      limit?: number;
+      page?: number;
+      sort?: string;
     };
     body: never;
     response: {
-      count?: number;
+      count: number;
       data: Array<{
-        base64_content?: string | null;
-        byte_size?: number;
-        content_type?: string;
-        description?: string | null;
-        filename?: string;
-        id?: string;
-        kind?: string | null;
-        source?: string | null;
-        title?: string | null;
+        attachment_id: string;
+        byte_size: number | null;
+        content_type: string | null;
+        filename: string;
+        inserted_at: string | null;
+        kind: "receipt" | "attachment" | "generated";
+        storage_path: string;
+        uploaded_by: string | null;
+      } | {
+        attachment_id: null;
+        content_type: string | null;
+        filename: string | null;
+        kind: string;
+        legacy: true;
+        storage_path: string;
       }>;
       object: "list";
       pagination: {
@@ -4287,14 +4764,19 @@ export interface OperationMap {
       limit?: number;
       page?: number;
       sort?: string;
+      status?: "active" | "inactive" | "closed";
+      active?: boolean;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["BankAccountRecord"];
-        object?: "bank_account";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["BankAccountRecord"];
+        id: string;
+        object: "bank_account";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listBankTransaction: {
@@ -4306,15 +4788,20 @@ export interface OperationMap {
       page?: number;
       sort?: string;
       bank_account_id?: string;
-      status?: string;
+      start_date?: string;
+      end_date?: string;
+      status?: "pending" | "posted" | "reconciled" | "excluded";
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["BankTransactionRecord"];
-        object?: "bank_transaction";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["BankTransactionRecord"];
+        id: string;
+        object: "bank_transaction";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listBankTransactionMatches: {
@@ -4365,12 +4852,15 @@ export interface OperationMap {
       to_account_id?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["BankTransferRecord"];
-        object?: "bank_transfer";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["BankTransferRecord"];
+        id: string;
+        object: "bank_transfer";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listBillPayment: {
@@ -4384,12 +4874,15 @@ export interface OperationMap {
       status?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["BillPaymentRecord"];
-        object?: "bill_payment";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["BillPaymentRecord"];
+        id: string;
+        object: "bill_payment";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listCreditMemo: {
@@ -4404,12 +4897,15 @@ export interface OperationMap {
       approval_status?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["CreditMemoRecord"];
-        object?: "credit_memo";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["CreditMemoRecord"];
+        id: string;
+        object: "credit_memo";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listCustomer: {
@@ -4423,12 +4919,15 @@ export interface OperationMap {
       name?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["CustomerRecord"];
-        object?: "customer";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["CustomerRecord"];
+        id: string;
+        object: "customer";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listDatasets: {
@@ -4442,16 +4941,13 @@ export interface OperationMap {
     response: {
       data: Array<{
         data: {
-          columns?: Array<string>;
-          description?: string | null;
-          filters?: Record<string, unknown>;
-          is_default?: boolean;
-          json_schema?: Record<string, unknown>;
-          name?: string;
-          schema_version?: number;
-          scope?: string;
-          sort?: Array<Record<string, unknown>>;
-          temporal_params?: Record<string, unknown>;
+          created_at: string;
+          description: string | null;
+          is_default: boolean;
+          name: string;
+          schema_version: string;
+          scope: string;
+          updated_at: string;
         };
         id: string;
         object: "dataset";
@@ -4473,12 +4969,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["DepositRecord"];
-        object?: "deposit";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["DepositRecord"];
+        id: string;
+        object: "deposit";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listExpense: {
@@ -4494,12 +4993,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["ExpenseRecord"];
-        object?: "expense";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["ExpenseRecord"];
+        id: string;
+        object: "expense";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listInvoice: {
@@ -4512,14 +5014,19 @@ export interface OperationMap {
       sort?: string;
       status?: string;
       customer_id?: string;
+      start_date?: string;
+      end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["InvoiceRecord"];
-        object?: "invoice";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["InvoiceRecord"];
+        id: string;
+        object: "invoice";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listItem: {
@@ -4534,12 +5041,15 @@ export interface OperationMap {
       type?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["ItemRecord"];
-        object?: "item";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["ItemRecord"];
+        id: string;
+        object: "item";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listJournalEntry: {
@@ -4550,14 +5060,20 @@ export interface OperationMap {
       limit?: number;
       page?: number;
       sort?: string;
+      status?: string;
+      start_date?: string;
+      end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["JournalEntryRecord"];
-        object?: "journal_entry";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["JournalEntryRecord"];
+        id: string;
+        object: "journal_entry";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listPayment: {
@@ -4574,12 +5090,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["PaymentRecord"];
-        object?: "payment";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["PaymentRecord"];
+        id: string;
+        object: "payment";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listPendingBankTransactions: {
@@ -4590,11 +5109,12 @@ export interface OperationMap {
       limit?: number;
       page?: number;
       sort?: string;
+      bank_account_id?: string;
     };
     body: never;
     response: {
       data: Array<{
-        data: Record<string, unknown>;
+        data: ComponentSchemas["BankTransactionRecord"];
         id: string;
         object: "bank_transaction";
       }>;
@@ -4605,7 +5125,7 @@ export interface OperationMap {
         page: number;
         total_count: number;
       };
-      total_pending?: number;
+      total_pending: number;
     };
   };
 
@@ -4623,12 +5143,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["PurchaseOrderRecord"];
-        object?: "purchase_order";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["PurchaseOrderRecord"];
+        id: string;
+        object: "purchase_order";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listQuote: {
@@ -4646,12 +5169,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["QuoteRecord"];
-        object?: "quote";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["QuoteRecord"];
+        id: string;
+        object: "quote";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listRecurringTemplates: {
@@ -4715,12 +5241,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["RefundReceiptRecord"];
-        object?: "refund_receipt";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["RefundReceiptRecord"];
+        id: string;
+        object: "refund_receipt";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listSalesOrder: {
@@ -4737,12 +5266,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["SalesOrderRecord"];
-        object?: "sales_order";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["SalesOrderRecord"];
+        id: string;
+        object: "sales_order";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listSalesReceipt: {
@@ -4756,12 +5288,15 @@ export interface OperationMap {
       status?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["SalesReceiptRecord"];
-        object?: "sales_receipt";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["SalesReceiptRecord"];
+        id: string;
+        object: "sales_receipt";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listVendor: {
@@ -4775,12 +5310,15 @@ export interface OperationMap {
       name?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["VendorRecord"];
-        object?: "vendor";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["VendorRecord"];
+        id: string;
+        object: "vendor";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listVendorBill: {
@@ -4794,12 +5332,15 @@ export interface OperationMap {
       status?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["VendorBillRecord"];
-        object?: "vendor_bill";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["VendorBillRecord"];
+        id: string;
+        object: "vendor_bill";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listVendorCredit: {
@@ -4818,12 +5359,15 @@ export interface OperationMap {
       end_date?: string;
     };
     body: never;
-    response: ComponentSchemas["ListEnvelope"] & ({
-      data?: Array<ComponentSchemas["RecordEnvelope"] & ({
-        data?: ComponentSchemas["VendorCreditRecord"];
-        object?: "vendor_credit";
-      })>;
-    });
+    response: {
+      data: Array<{
+        data: ComponentSchemas["VendorCreditRecord"];
+        id: string;
+        object: "vendor_credit";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
   };
 
   listWebhookEndpoints: {
@@ -4869,11 +5413,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   queryDatasetData: {
@@ -4883,7 +5431,7 @@ export interface OperationMap {
       id: string;
     };
     query: {
-      format?: string;
+      format?: "json" | "csv";
       limit?: number;
       offset?: number;
     };
@@ -4891,6 +5439,8 @@ export interface OperationMap {
     response: {
       data: Array<Record<string, unknown>>;
       meta: {
+        as_of_date?: string;
+        balanced?: boolean;
         has_more: boolean;
         limit: number;
         offset: number;
@@ -4903,7 +5453,7 @@ export interface OperationMap {
         offset: number;
         total_count: number;
       };
-    };
+    } | string;
   };
 
   reconcileBankTransaction: {
@@ -4913,11 +5463,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransactionRecord"];
-      object?: "bank_transaction";
-    });
+    response: {
+      data: ComponentSchemas["BankTransactionRecord"];
+      id: string;
+      object: "bank_transaction";
+    };
   };
 
   rejectCreditMemo: {
@@ -4927,11 +5481,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   rejectExpense: {
@@ -4941,11 +5499,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   rejectInvoice: {
@@ -4955,11 +5517,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   rejectSalesReceipt: {
@@ -4969,11 +5535,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   rejectVendorBill: {
@@ -4983,11 +5553,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   submitCreditMemo: {
@@ -4997,11 +5571,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   submitExpense: {
@@ -5011,11 +5589,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   submitInvoice: {
@@ -5025,11 +5607,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   submitSalesReceipt: {
@@ -5039,11 +5625,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   submitVendorBill: {
@@ -5053,11 +5643,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   syncBankAccount: {
@@ -5067,11 +5661,19 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankAccountRecord"];
-      object?: "bank_account";
-    });
+    response: {
+      data: {
+        last_import_at: string | null;
+        message: string;
+        status: "sync_initiated";
+      };
+      id: string;
+      object: "bank_account_sync";
+    };
   };
 
   unreconcileBankTransaction: {
@@ -5081,11 +5683,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransactionRecord"];
-      object?: "bank_transaction";
-    });
+    response: {
+      data: ComponentSchemas["BankTransactionRecord"];
+      id: string;
+      object: "bank_transaction";
+    };
   };
 
   updateAccount: {
@@ -5096,10 +5702,19 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["AccountUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["AccountRecord"];
-      object?: "account";
-    });
+    response: {
+      data: {
+        account_type: "asset" | "liability" | "equity" | "revenue" | "expense";
+        balance: string | null;
+        code: string | null;
+        description: string | null;
+        is_active: boolean;
+        name: string;
+        normal_balance: "debit" | "credit";
+      };
+      id: string;
+      object: "account";
+    };
   };
 
   updateBankTransfer: {
@@ -5109,11 +5724,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["BankTransferUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BankTransferRecord"];
-      object?: "bank_transfer";
-    });
+    response: {
+      data: ComponentSchemas["BankTransferRecord"];
+      id: string;
+      object: "bank_transfer";
+    };
   };
 
   updateBillPayment: {
@@ -5123,11 +5742,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["BillPaymentUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["BillPaymentRecord"];
-      object?: "bill_payment";
-    });
+    response: {
+      data: ComponentSchemas["BillPaymentRecord"];
+      id: string;
+      object: "bill_payment";
+    };
   };
 
   updateCreditMemo: {
@@ -5137,11 +5760,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["CreditMemoUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   updateCustomer: {
@@ -5152,10 +5779,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["CustomerUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CustomerRecord"];
-      object?: "customer";
-    });
+    response: {
+      data: ComponentSchemas["CustomerRecord"];
+      id: string;
+      object: "customer";
+    };
   };
 
   updateDeposit: {
@@ -5165,11 +5793,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["DepositUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["DepositRecord"];
-      object?: "deposit";
-    });
+    response: {
+      data: ComponentSchemas["DepositRecord"];
+      id: string;
+      object: "deposit";
+    };
   };
 
   updateExpense: {
@@ -5179,11 +5811,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["ExpenseUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   updateInvoice: {
@@ -5193,11 +5829,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["InvoiceUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   updateItem: {
@@ -5208,10 +5848,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["ItemUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ItemRecord"];
-      object?: "item";
-    });
+    response: {
+      data: ComponentSchemas["ItemRecord"];
+      id: string;
+      object: "item";
+    };
   };
 
   updateJournalEntry: {
@@ -5221,11 +5862,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
     body: ComponentSchemas["JournalEntryUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["JournalEntryRecord"];
-      object?: "journal_entry";
-    });
+    response: {
+      data: ComponentSchemas["JournalEntryRecord"];
+      id: string;
+      object: "journal_entry";
+    };
   };
 
   updateJournalEntryMemo: {
@@ -5235,35 +5880,14 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
     body: {
-      memo: string;
+      memo: string | null;
     };
     response: {
-      data: {
-        entry_date?: string;
-        entry_number?: string | null;
-        lines?: Array<{
-          account_code?: string | null;
-          account_id: string;
-          account_name?: string | null;
-          class_id?: string | null;
-          credit_amount?: string | null;
-          debit_amount?: string | null;
-          dimensions?: Record<string, unknown>;
-          id: string;
-          line_number: number;
-          location_id?: string | null;
-          memo?: string | null;
-        }>;
-        memo?: string | null;
-        posted_at?: string | null;
-        status?: string;
-        totals?: {
-          balanced?: boolean;
-          credits?: string;
-          debits?: string;
-        };
-      };
+      data: ComponentSchemas["JournalEntryRecord"];
       id: string;
       object: "journal_entry";
     };
@@ -5277,10 +5901,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["PurchaseOrderUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["PurchaseOrderRecord"];
-      object?: "purchase_order";
-    });
+    response: {
+      data: ComponentSchemas["PurchaseOrderRecord"];
+      id: string;
+      object: "purchase_order";
+    };
   };
 
   updateQuote: {
@@ -5291,10 +5916,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["QuoteUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["QuoteRecord"];
-      object?: "quote";
-    });
+    response: {
+      data: ComponentSchemas["QuoteRecord"];
+      id: string;
+      object: "quote";
+    };
   };
 
   updateRefundReceipt: {
@@ -5304,11 +5930,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["RefundReceiptUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["RefundReceiptRecord"];
-      object?: "refund_receipt";
-    });
+    response: {
+      data: ComponentSchemas["RefundReceiptRecord"];
+      id: string;
+      object: "refund_receipt";
+    };
   };
 
   updateSalesOrder: {
@@ -5319,10 +5949,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["SalesOrderUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesOrderRecord"];
-      object?: "sales_order";
-    });
+    response: {
+      data: ComponentSchemas["SalesOrderRecord"];
+      id: string;
+      object: "sales_order";
+    };
   };
 
   updateSalesReceipt: {
@@ -5332,11 +5963,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["SalesReceiptUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   updateVendor: {
@@ -5347,10 +5982,11 @@ export interface OperationMap {
     };
     query: Record<string, never>;
     body: ComponentSchemas["VendorUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorRecord"];
-      object?: "vendor";
-    });
+    response: {
+      data: ComponentSchemas["VendorRecord"];
+      id: string;
+      object: "vendor";
+    };
   };
 
   updateVendorBill: {
@@ -5360,11 +5996,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["VendorBillUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
   updateVendorCredit: {
@@ -5374,11 +6014,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: ComponentSchemas["VendorCreditUpdateInput"];
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorCreditRecord"];
-      object?: "vendor_credit";
-    });
+    response: {
+      data: ComponentSchemas["VendorCreditRecord"];
+      id: string;
+      object: "vendor_credit";
+    };
   };
 
   voidCreditMemo: {
@@ -5388,11 +6032,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["CreditMemoRecord"];
-      object?: "credit_memo";
-    });
+    response: {
+      data: ComponentSchemas["CreditMemoRecord"];
+      id: string;
+      object: "credit_memo";
+    };
   };
 
   voidExpense: {
@@ -5402,11 +6050,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["ExpenseRecord"];
-      object?: "expense";
-    });
+    response: {
+      data: ComponentSchemas["ExpenseRecord"];
+      id: string;
+      object: "expense";
+    };
   };
 
   voidInvoice: {
@@ -5416,11 +6068,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["InvoiceRecord"];
-      object?: "invoice";
-    });
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
   };
 
   voidSalesReceipt: {
@@ -5430,11 +6086,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["SalesReceiptRecord"];
-      object?: "sales_receipt";
-    });
+    response: {
+      data: ComponentSchemas["SalesReceiptRecord"];
+      id: string;
+      object: "sales_receipt";
+    };
   };
 
   voidVendorBill: {
@@ -5444,11 +6104,15 @@ export interface OperationMap {
       id: string;
     };
     query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
     body: never;
-    response: ComponentSchemas["RecordEnvelope"] & ({
-      data?: ComponentSchemas["VendorBillRecord"];
-      object?: "vendor_bill";
-    });
+    response: {
+      data: ComponentSchemas["VendorBillRecord"];
+      id: string;
+      object: "vendor_bill";
+    };
   };
 
 }
@@ -5512,7 +6176,7 @@ export const operations = {
   deleteVendorBill: { method: "DELETE", path: "/v1/vendor_bills/{id}" },
   deleteVendorCredit: { method: "DELETE", path: "/v1/vendor_credits/{id}" },
   deleteWebhookEndpoint: { method: "DELETE", path: "/v1/webhook_endpoints/{id}" },
-  downloadAttachment: { method: "GET", path: "/v1/attachments/{id}/download" },
+  downloadAttachment: { method: "GET", path: "/v1/attachments/{id}/download", binary: true },
   exportBalanceSheet: { method: "POST", path: "/v1/reports/balance_sheet/export" },
   exportBalanceSheetPdf: { method: "POST", path: "/v1/reports/balance_sheet/export_pdf" },
   exportCashFlow: { method: "POST", path: "/v1/reports/cash_flow/export" },
@@ -5618,5 +6282,6 @@ export const operations = {
   [K in OperationId]: {
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
+    binary?: true;
   };
 };

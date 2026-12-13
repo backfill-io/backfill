@@ -8,8 +8,6 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
 
   alias Backfill.Domains.Ledger
 
-  @endpoint BackfillWeb.Endpoint
-
   setup %{conn: conn} do
     # Create tenant and API client
     tenant =

@@ -193,6 +193,28 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
     end
   end
 
+  test "all journal writes require an explicit retry identity", %{conn: conn} do
+    client = api_client_fixture()
+    path = "/v1/journal_entries/#{Ecto.UUID.generate()}"
+
+    for {method, url} <- [
+          {:post, "/v1/journal_entries"},
+          {:put, path},
+          {:delete, path},
+          {:post, path <> "/confirm"},
+          {:patch, path <> "/memo"}
+        ] do
+      response =
+        conn
+        |> bearer_auth(client)
+        |> delete_req_header("idempotency-key")
+        |> Phoenix.ConnTest.dispatch(@endpoint, method, url, %{})
+        |> json_response(422)
+
+      assert %{"code" => "validation_error", "details" => %{"idempotency_key" => _}} = response
+    end
+  end
+
   describe "POST /v1/journal_entries" do
     test "creates a draft journal entry with lines", %{conn: conn} do
       client = api_client_fixture()
@@ -204,6 +226,7 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
         |> post("/v1/journal_entries", %{
           "entry_date" => "2025-06-15",
           "memo" => "Test entry",
+          "period_unlock_password" => "synthetic-unlock",
           "lines" => [
             %{"account_id" => cash.id, "debit_amount" => "100.00"},
             %{"account_id" => revenue.id, "credit_amount" => "100.00"}
@@ -211,6 +234,8 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
         })
 
       response = json_response(conn, 201)
+      refute conn.resp_body =~ "synthetic-unlock"
+      refute Map.has_key?(response["data"], "period_unlock_password")
       assert response["object"] == "journal_entry"
       assert response["data"]["status"] == "draft"
       assert response["data"]["memo"] == "Test entry"
@@ -249,19 +274,6 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
         |> json_response(201)
 
       assert retried["id"] == first["id"]
-    end
-
-    test "requires an explicit retry identity", %{conn: conn} do
-      client = api_client_fixture()
-
-      conn =
-        conn
-        |> bearer_auth(client)
-        |> delete_req_header("idempotency-key")
-        |> post("/v1/journal_entries", %{})
-
-      assert %{"status" => "error", "code" => "validation_error"} =
-               json_response(conn, 422)
     end
 
     test "accepts finance write scope for journal-entry mutations", %{conn: conn} do

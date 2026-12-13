@@ -145,6 +145,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
 
     %{
       "line_key" => line.line_key || dims["line_key"],
+      "line_type" => Map.get(line, :line_type),
       "line_ref" => dims["line_ref"],
       "source_line_ref" => dims["source_line_ref"],
       "description" => line.description,
@@ -161,6 +162,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
   def to_detail_line_from_payload(line) do
     %{
       "line_key" => line["line_key"] || line["line_ref"] || line["source_line_ref"],
+      "line_type" => line["line_type"],
       "line_ref" => line["line_ref"],
       "source_line_ref" => line["source_line_ref"],
       "description" => line["description"],

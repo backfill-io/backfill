@@ -133,7 +133,7 @@ defmodule Backfill.Finance.SalesList do
     RefundReceipt
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
     |> ListFilters.filter_status(filters[:status])
-    |> ListFilters.filter_date_range(:document_date, filters[:date_from], filters[:date_to])
+    |> ListFilters.filter_datetime_range(:refund_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> sort_refund_receipt(field, direction)
   end

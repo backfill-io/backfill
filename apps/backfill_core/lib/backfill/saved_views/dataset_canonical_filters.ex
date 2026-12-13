@@ -282,7 +282,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
       value ->
         case Date.from_iso8601(value) do
           {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
+            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
             where(query, [r], r.refund_date <= ^day_end)
 
           _ ->

@@ -40,7 +40,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   @status_values %{
     "draft" => :draft,
     "open" => :open,
+    "partially_fulfilled" => :partially_fulfilled,
+    "fulfilled" => :fulfilled,
+    "partially_invoiced" => :partially_invoiced,
+    "invoiced" => :invoiced,
     "closed" => :closed,
+    "canceled" => :canceled,
     "void" => :void
   }
 

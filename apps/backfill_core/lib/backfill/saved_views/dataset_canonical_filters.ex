@@ -90,6 +90,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_deposit_filters(query, filters) do
     query
     |> maybe_filter_deposit_search(filters)
+    |> maybe_filter_deposit_account(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_deposit_status(filters)
     |> filter_date_from(:deposit_date, filter_value(filters, ["from", "date_from"]))
@@ -322,6 +323,19 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
           ilike(r.source_id, ^"%#{search}%") or
             ilike(fragment("coalesce(?, '')", r.document_number), ^"%#{search}%")
         )
+    end
+  end
+
+  defp maybe_filter_deposit_account(query, filters) do
+    case filters["account"] do
+      id when id in [nil, ""] ->
+        query
+
+      id ->
+        case Ecto.UUID.cast(id) do
+          {:ok, uuid} -> where(query, [r], r.deposit_to_account_id == ^uuid)
+          :error -> where(query, false)
+        end
     end
   end
 

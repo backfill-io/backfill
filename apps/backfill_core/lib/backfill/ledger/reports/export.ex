@@ -18,6 +18,7 @@ defmodule Backfill.Ledger.Reports.Export do
   alias Backfill.PDF.ReconciliationReportPDF
 
   @default_base_dir "/tmp/exports"
+  @percent_scale 100
 
   @doc """
   Exports a trial balance report to CSV.
@@ -1110,7 +1111,7 @@ defmodule Backfill.Ledger.Reports.Export do
       if Decimal.eq?(comp, 0) do
         ""
       else
-        percent = change |> Decimal.div(comp) |> Decimal.mult(100) |> Decimal.round(1)
+        percent = change |> Decimal.div(comp) |> Decimal.mult(@percent_scale) |> Decimal.round(1)
         {:percent, percent}
       end
 

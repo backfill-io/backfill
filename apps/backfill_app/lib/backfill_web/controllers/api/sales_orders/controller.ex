@@ -123,13 +123,7 @@ defmodule BackfillWeb.Api.SalesOrders.Controller do
           errors = %{"total_amount" => ["conflicts with the saved line amounts"]}
           {:error, {:invalid_payload, errors}}
         else
-          case Ash.update(changeset, actor: actor, tenant: tenant_id) do
-            {:ok, updated} ->
-              render_sales_order(conn, :ok, tenant_id, actor, updated.id)
-
-            {:error, error} ->
-              {:error, {:invalid_payload, H.format_ash_error(error)}}
-          end
+          persist_update(conn, changeset, actor, tenant_id)
         end
 
       {:error, _} ->
@@ -163,6 +157,16 @@ defmodule BackfillWeb.Api.SalesOrders.Controller do
 
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch sales order"}}
+    end
+  end
+
+  defp persist_update(conn, changeset, actor, tenant_id) do
+    case Ash.update(changeset, actor: actor, tenant: tenant_id) do
+      {:ok, updated} ->
+        render_sales_order(conn, :ok, tenant_id, actor, updated.id)
+
+      {:error, error} ->
+        {:error, {:invalid_payload, H.format_ash_error(error)}}
     end
   end
 

@@ -39,6 +39,19 @@ defmodule BackfillWeb.Helpers.ListPage.SavedViews do
 
   alias Backfill.Domains.Platform
 
+  @doc "Save list fields and separate ID assigns under their public URL keys."
+  def config(spec, base_path) do
+    fields = Map.new(spec.fields, fn {key, url} -> {url, key} end)
+    ids = Map.new(spec.ids, fn {id, name} -> {Atom.to_string(id), {:assign, name}} end)
+
+    %{
+      scope: spec.scope,
+      base_path: base_path,
+      url_keys: spec.aliases,
+      filter_keys: Map.merge(fields, ids)
+    }
+  end
+
   @doc """
   Load saved views for the given scope into socket assigns.
 

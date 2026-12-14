@@ -33,15 +33,26 @@ defmodule Backfill.SavedViews.DatasetFilters do
   end
 
   def maybe_filter_datetime_range(query, filters, field) do
-    {from, until} =
-      DateRange.utc_bounds(
-        filter_value(filters, ["date_from", "from"]),
-        filter_value(filters, ["date_to", "to"])
-      )
+    filter_datetime_range(
+      query,
+      field,
+      filter_value(filters, ["date_from", "from"]),
+      filter_value(filters, ["date_to", "to"])
+    )
+  end
 
+  def filter_datetime_range(query, field, date_from, date_to) do
+    {from, until} = DateRange.utc_bounds(date_from, date_to)
     query = if from, do: where(query, [r], field(r, ^field) >= ^from), else: query
     if until, do: where(query, [r], field(r, ^field) < ^until), else: query
   end
+
+  def filter_import_job(query, id) when id in [nil, ""], do: query
+
+  def filter_import_job(query, id) when is_binary(id),
+    do: where(query, [r], fragment("?->>'import_job_id' = ?", r.metadata, ^id))
+
+  def filter_import_job(query, _invalid), do: where(query, false)
 
   # Purchase orders and vendor credits store UUIDs. Bills, bill payments and
   # expenses can also refer to a vendor by its original source identifier.
@@ -62,9 +73,9 @@ defmodule Backfill.SavedViews.DatasetFilters do
     Enum.find([filters[key], filters[legacy]], &(&1 not in [nil, ""]))
   end
 
-  defp filter_uuid(query, _field, nil), do: query
+  def filter_uuid(query, _field, nil), do: query
 
-  defp filter_uuid(query, key, id) do
+  def filter_uuid(query, key, id) do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} -> where(query, [r], field(r, ^key) == ^uuid)
       :error -> where(query, false)

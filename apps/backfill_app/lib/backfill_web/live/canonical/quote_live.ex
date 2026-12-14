@@ -26,6 +26,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import DocumentEditor, only: [is_line_editor_event: 1]
 
   alias Backfill.Canonical.Quote, as: CanonicalQuote
+  alias Backfill.Finance.OrderFilters
   alias Backfill.Inbound.Finance.QuoteWorkflow
   alias Backfill.Platform.TransactionCalculator
   alias BackfillWeb.Canonical.QuoteLive.Data
@@ -33,6 +34,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
+  alias BackfillWeb.Helpers.ListPage.SavedViews
   alias BackfillWeb.ListConfigs.QuoteListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
@@ -42,17 +44,11 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [presence: 1]
 
-  @filter_spec [
-    search: "q",
-    status: "status",
-    approval_status: "approval",
-    source: "source",
-    date_from: "from",
-    date_to: "to"
-  ]
+  @order_filters OrderFilters.spec(:quotes)
+  @filter_spec @order_filters.fields
 
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter, import_job_id: :import_job_id],
+    id_filters: @order_filters.ids,
     config_module: QuoteListConfig,
     resource_name: :quotes,
     load_fn: :load_quotes,
@@ -61,20 +57,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_quote_detail,
     contract: Backfill.Contracts.Surface.Quote,
-    saved_views: %{
-      scope: :quotes,
-      base_path: "/quotes",
-      url_keys: %{"customer_filter" => "customer_id"},
-      filter_keys: %{
-        "customer_id" => {:assign, :customer_filter},
-        "q" => :search,
-        "status" => :status,
-        "approval" => :approval_status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: SavedViews.config(@order_filters, "/quotes")
 
   @impl true
   def mount(_params, _session, socket) do

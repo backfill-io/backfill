@@ -30,6 +30,11 @@ defmodule BackfillWeb.Helpers.ListPage.Pagination do
   alias Backfill.Resources.Finance.Vendor
   import Phoenix.Component, only: [assign: 2, assign: 3]
 
+  @doc "Read the same ID filters for the list, immediate export and queued export."
+  def id_values(assigns, id_filters) do
+    Map.new(id_filters, fn {key, assign} -> {key, assigns[assign]} end)
+  end
+
   @doc "Build the same actor-scoped, filtered and sorted query for the list and its export."
   def query(socket, build, extra_filters \\ []) do
     assigns = socket.assigns

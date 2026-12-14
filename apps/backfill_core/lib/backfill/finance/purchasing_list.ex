@@ -80,7 +80,7 @@ defmodule Backfill.Finance.PurchasingList do
   def purchase_orders(tenant_id, actor, filters, sort) do
     PurchaseOrder
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.document_search(filters[:search])
+    |> ListFilters.document_search(filters[:search], :vendor_name)
     |> ListFilters.filter_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])

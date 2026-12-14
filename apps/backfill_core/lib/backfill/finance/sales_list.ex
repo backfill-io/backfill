@@ -15,14 +15,6 @@ defmodule Backfill.Finance.SalesList do
 
   require Query
 
-  @status_filters %{
-    "draft" => :draft,
-    "open" => :open,
-    "accepted" => :accepted,
-    "expired" => :expired,
-    "void" => :void
-  }
-
   @quote_sort_fields %{
     "issued_at" => :issued_at,
     "document_number" => :document_number,
@@ -108,8 +100,8 @@ defmodule Backfill.Finance.SalesList do
   def quotes(tenant_id, actor, filters, sort) do
     Quote
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.document_search(filters[:search])
-    |> ListFilters.equal(:status, @status_filters[filters[:status]])
+    |> ListFilters.document_search(filters[:search], :customer_name)
+    |> ListFilters.filter_enum_status(:status, filters[:status])
     |> ListFilters.filter_approval_status(filters[:approval_status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])

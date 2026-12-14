@@ -9,20 +9,24 @@ defmodule Backfill.Documents.ListFilters do
   """
 
   alias Ash.Query
+  alias Ash.Resource.Info
   alias Backfill.Documents.DateRange
 
   require Query
 
-  @approval_status_filters %{
-    "draft" => :draft,
-    "pending_approval" => :pending_approval,
-    "approved" => :approved,
-    "rejected" => :rejected,
-    "void" => :void
-  }
+  @doc "Resolve a list or dataset status against the resource's allowed atoms."
+  def status_value(resource, field, value) when is_binary(value) and value != "" do
+    allowed = Info.attribute(resource, field).constraints[:one_of]
+    Enum.find(allowed, &(Atom.to_string(&1) == value))
+  end
+
+  def status_value(_resource, _field, _value), do: nil
+
+  def filter_enum_status(query, field, value),
+    do: equal(query, field, status_value(query.resource, field, value))
 
   def filter_approval_status(query, value),
-    do: equal(query, :approval_status, @approval_status_filters[value])
+    do: filter_enum_status(query, :approval_status, value)
 
   def equal(query, _field, value) when value in [nil, ""], do: query
   def equal(query, field, value), do: Query.do_filter(query, [{field, [eq: value]}])
@@ -35,6 +39,18 @@ defmodule Backfill.Documents.ListFilters do
   def document_search(query, search) do
     pattern = "%#{search}%"
     Query.filter(query, ilike(document_number, ^pattern) or ilike(source_id, ^pattern))
+  end
+
+  def document_search(query, value, _name_field) when value in [nil, ""], do: query
+
+  def document_search(query, search, name_field) do
+    pattern = "%#{search}%"
+
+    Query.filter(
+      query,
+      ilike(document_number, ^pattern) or ilike(source_id, ^pattern) or
+        ilike(^Ash.Expr.ref(name_field), ^pattern)
+    )
   end
 
   def payment_or_approval_status(query, value)

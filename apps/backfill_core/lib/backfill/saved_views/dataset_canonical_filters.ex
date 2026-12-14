@@ -44,7 +44,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
     |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
     |> maybe_filter_customer(filters)
-    |> maybe_filter_import_job(filters)
+    |> DatasetFilters.filter_import_job(filters["import_job_id"])
   end
 
   def apply_credit_memo_filters(query, filters) do
@@ -63,7 +63,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_payment_status(filters)
     |> maybe_filter_payment_date(filters)
     |> maybe_filter_customer(filters)
-    |> maybe_filter_import_job(filters)
+    |> DatasetFilters.filter_import_job(filters["import_job_id"])
   end
 
   def apply_refund_receipt_filters(query, filters) do
@@ -152,13 +152,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
           [r],
           ilike(r.document_type, ^"%#{search}%") or ilike(r.subtype, ^"%#{search}%")
         )
-    end
-  end
-
-  defp maybe_filter_import_job(query, filters) do
-    case filters["import_job_id"] do
-      value when value in [nil, ""] -> query
-      id -> where(query, [r], fragment("?->>'import_job_id' = ?", r.metadata, ^id))
     end
   end
 

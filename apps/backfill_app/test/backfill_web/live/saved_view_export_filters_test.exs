@@ -30,24 +30,14 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
               {"END", ~U[2026-04-02 23:59:59.999999Z]},
               {"AFTER", ~U[2026-04-03 00:00:00.000000Z]}
             ] do
-          attrs = %{
-            tenant_id: tenant.id,
-            source_system: "api",
-            source_id: number,
-            document_number: number,
-            currency: "USD",
-            total_amount: Decimal.new("25.00"),
-            issued_at: issued_at
-          }
-
-          order(scope, attrs, tenant: tenant.id, authorize?: false)
+          order(scope, tenant, number, %{issued_at: issued_at})
         end
 
       {:ok, view, _} = live(conn, unquote(path) <> "?from=2026-04-02&to=2026-04-02")
 
       for record <- records do
-        assert has_element?(view, "tr[phx-value-id='#{record.id}']") ==
-                 record.document_number in ~w(START END)
+        expected = record.document_number in ~w(START END)
+        assert has_element?(view, "tr[phx-value-id='#{record.id}']") == expected
       end
 
       saved = save_view(view, scope, conn.assigns.actor)
@@ -62,6 +52,100 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
       assert first =~ "END"
       assert second =~ "START"
     end
+  end
+
+  for {scope, path, name_field, status} <- [
+        {:quotes, "/quotes", :customer_name, "open"},
+        {:purchase_orders, "/purchase-orders", :vendor_name, "approved"}
+      ] do
+    test "#{scope} preserve name search, status and import job through saving and export", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      scope = unquote(scope)
+      job = Ecto.UUID.generate()
+      status = unquote(status)
+
+      records =
+        for {number, name, job_id, state} <- [
+              {"INCLUDED", "North Market", job, status},
+              {"OTHER-JOB", "North Market", Ecto.UUID.generate(), status},
+              {"OTHER-NAME", "South Market", job, status},
+              {"OTHER-STATUS", "North Market", job, "draft"}
+            ] do
+          order(scope, tenant, number, %{
+            unquote(name_field) => name,
+            metadata: %{"import_job_id" => job_id},
+            status: state
+          })
+        end
+
+      params = %{"q" => "north", "status" => status, "import_job_id" => job}
+      {:ok, view, _} = live(conn, unquote(path) <> "?" <> URI.encode_query(params))
+      saved = save_view(view, scope, conn.assigns.actor)
+      assert saved.filters == params
+
+      {:ok, reloaded, _} = live(conn, unquote(path))
+      load_view(reloaded, saved, params)
+
+      for record <- records do
+        expected = record.document_number == "INCLUDED"
+        assert has_element?(reloaded, "tr[phx-value-id='#{record.id}']") == expected
+      end
+
+      assert {:ok, %{rows: [%{"document_number" => "INCLUDED"}], total_count: 1}} =
+               DatasetExecutor.execute(saved, tenant.id)
+
+      assert [row] = export_rows(saved, conn.assigns.actor)
+      assert row =~ "INCLUDED"
+    end
+  end
+
+  test "quote filters restore legacy keys and prefer non-empty URL values on conflicts", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    customer = customer(tenant, "quote-customer")
+
+    for approval <- ["approved", "pending_approval"] do
+      order(:quotes, tenant, "Q-#{approval}", %{
+        customer_id: customer.id,
+        status: "open",
+        approval_status: approval
+      })
+    end
+
+    saved =
+      create_view(conn.assigns.actor, :quotes, %{
+        "customer_filter" => customer.id,
+        "search" => "Q-",
+        "status_filter" => "open",
+        "source_filter" => "api",
+        "approval" => "pending_approval",
+        "approval_status" => "approved",
+        "from" => "",
+        "date_from" => "2026-04-02",
+        "to" => "2026-04-02",
+        "date_to" => "2026-04-01"
+      })
+
+    {:ok, view, _} = live(conn, ~p"/quotes")
+
+    load_view(view, saved, %{
+      "customer_id" => customer.id,
+      "q" => "Q-",
+      "status" => "open",
+      "source" => "api",
+      "approval" => "pending_approval",
+      "from" => "2026-04-02",
+      "to" => "2026-04-02"
+    })
+
+    assert has_element?(view, "tr[phx-value-id]", "Q-pending_approval")
+    refute has_element?(view, "tr[phx-value-id]", "Q-approved")
+
+    assert {:ok, %{rows: [%{"document_number" => "Q-pending_approval"}], total_count: 1}} =
+             DatasetExecutor.execute(saved, tenant.id)
   end
 
   test "invoice URL filters select the same rows on reload, across pages and in the full CSV", %{
@@ -370,11 +454,26 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     refute has_element?(reloaded, "#ledger-extra-filters")
   end
 
-  defp order(:quotes, attrs, opts), do: ingest_quote!(attrs, opts)
-  defp order(:purchase_orders, attrs, opts), do: ingest_purchase_order!(attrs, opts)
+  defp order(scope, tenant, number, overrides) do
+    attrs = %{
+      tenant_id: tenant.id,
+      source_system: "api",
+      source_id: number,
+      document_number: number,
+      currency: "USD",
+      total_amount: Decimal.new("25.00"),
+      issued_at: ~U[2026-04-02 12:00:00Z]
+    }
 
-  defp order(:sales_orders, attrs, opts),
-    do: Procurement.create_canonical_sales_order!(attrs, opts)
+    attrs = Map.merge(attrs, overrides)
+    opts = [tenant: tenant.id, authorize?: false]
+
+    case scope do
+      :quotes -> ingest_quote!(attrs, opts)
+      :sales_orders -> Procurement.create_canonical_sales_order!(attrs, opts)
+      :purchase_orders -> ingest_purchase_order!(attrs, opts)
+    end
+  end
 
   defp save_view(view, scope, actor) do
     view |> element("button[phx-click=open_save_view_modal]") |> render_click()

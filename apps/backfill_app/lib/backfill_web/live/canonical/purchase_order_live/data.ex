@@ -8,6 +8,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
   use BackfillWeb, :verified_routes
   alias Backfill.Documents.ListPage
   alias Backfill.Domains.Procurement
+  alias Backfill.Finance.OrderFilters
   alias Backfill.Finance.PurchasingList
   alias BackfillWeb.Canonical.PurchaseOrderLive.Views
   alias BackfillWeb.Components.OrderDetailsForm
@@ -23,10 +24,8 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &PurchasingList.purchase_orders/4,
-      vendor_id: socket.assigns[:vendor_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    ids = Pagination.id_values(socket.assigns, OrderFilters.ids(:purchase_orders))
+    Pagination.query(socket, &PurchasingList.purchase_orders/4, ids)
   end
 
   def load_purchase_orders(socket) do

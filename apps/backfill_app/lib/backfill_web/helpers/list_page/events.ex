@@ -25,7 +25,7 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
   alias Backfill.Workers.CsvExportWorker
   alias BackfillWeb.CsvExportDownloadController
   alias BackfillWeb.Helpers.JournalEntries
-  alias BackfillWeb.Helpers.ListPage.{Parsing, Sorting}
+  alias BackfillWeb.Helpers.ListPage.{Pagination, Parsing, Sorting}
   alias BackfillWeb.ListViewConfig
   alias BackfillWeb.Live.UserAuthHooks
 
@@ -61,7 +61,7 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
   defp enqueue(socket, contract, id_filters) do
     assigns = socket.assigns
     actor = assigns.actor
-    ids = Map.new(id_filters, fn {key, assign} -> {key, assigns[assign]} end)
+    ids = Pagination.id_values(assigns, id_filters)
 
     args = %{
       "export_id" => Ecto.UUID.generate(),

@@ -23,12 +23,14 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion}
-  alias Backfill.Resources.Finance.{Customer, Invoice, VendorBill}
+  alias Backfill.Resources.Finance.{Customer, Invoice, VendorBill, VendorCredit}
 
   @types %{
     invoice: ["invoice", "finance.invoice"],
-    vendor_bill: ["vendor_bill", "finance.vendor_bill"]
+    vendor_bill: ["vendor_bill", "finance.vendor_bill"],
+    vendor_credit: ["vendor_credit", "finance.vendor_credit"]
   }
+  @resources %{invoice: Invoice, vendor_bill: VendorBill, vendor_credit: VendorCredit}
   @settlements [
     "payment",
     "finance.payment",
@@ -42,7 +44,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
 
   @doc "Returns open document snapshots and explicit historical coverage metadata."
   def open_documents(tenant_id, kind, as_of_date) do
-    resource = if kind == :invoice, do: Invoice, else: VendorBill
+    resource = Map.fetch!(@resources, kind)
 
     current =
       Repo.all(from(d in resource, where: d.tenant_id == ^tenant_id)) |> Map.new(&{&1.id, &1})
@@ -171,6 +173,19 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     end
   end
 
+  # Credit applications change the unused balance just as bill settlements
+  # change the open balance. Require both sides of the retained projection.
+  defp consistent_balance?(%{version: %{document_type: type, payload: payload}})
+       when type in ["vendor_credit", "finance.vendor_credit"] do
+    with {:ok, applied} <- Decimal.cast(payload["amount_applied"]),
+         {:ok, remaining} <- Decimal.cast(payload["amount_remaining"]) do
+      not Decimal.negative?(applied) and not Decimal.negative?(remaining) and
+        Decimal.eq?(Decimal.add(applied, remaining), decimal(payload["total_amount"]))
+    else
+      :error -> false
+    end
+  end
+
   defp consistent_balance?(_other_document), do: true
 
   defp usable_version?(%{version: version}) do
@@ -225,6 +240,14 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     case payload["approval_status"] || payload["status"] do
       status when status in ["draft", "void", "pending_approval", "rejected"] -> status
       _approved_or_provider_status -> "approved"
+    end
+  end
+
+  # Older credits can carry only application status. Explicit approval wins.
+  defp approval(payload, :vendor_credit) do
+    case payload["approval_status"] || payload["status"] do
+      status when status in ["open", "partially_applied", "applied"] -> "approved"
+      status -> status
     end
   end
 
@@ -290,6 +313,16 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     {snapshot, false}
   end
 
+  # Drafts without any posting history do not affect AP. Never substitute a
+  # credit's current remaining amount for missing historical evidence.
+  defp legacy_snapshot(%VendorCredit{approval_status: status}, :vendor_credit, [])
+       when status in [:draft, :pending_approval, :rejected],
+       do: {nil, true}
+
+  defp legacy_snapshot(%VendorCredit{} = credit, :vendor_credit, _history) do
+    {%{document_date: credit.document_date || credit.credit_date, approval_status: nil}, false}
+  end
+
   defp legacy_snapshot(current, kind, _history) do
     total = current.total_amount
     remaining = if kind == :invoice, do: current.balance_due, else: current.amount_remaining
@@ -339,6 +372,8 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
       snapshot.approval_status == "approved" and not snapshot.closed_as_paid? and
         snapshot.payment_status != "uncollectible" and
         Decimal.positive?(snapshot.balance_due)
+
+  defp attach_counterparties(documents, _tenant_id, :vendor_credit), do: documents
 
   defp attach_counterparties(documents, tenant_id, :vendor_bill),
     do: VendorBillIdentity.resolve(tenant_id, documents)

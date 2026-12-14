@@ -52,8 +52,10 @@ defmodule Backfill.Domains.Procurement do
 
     resource Backfill.Resources.Finance.SalesOrder do
       define(:create_canonical_sales_order, action: :ingest)
+      define(:create_manual_sales_order, action: :create_manual)
       define(:get_canonical_sales_order, action: :read, get_by: [:id])
       define(:list_canonical_sales_orders, action: :read)
+      define(:edit_sales_order_draft, action: :edit_draft)
     end
 
     resource Backfill.Resources.Finance.CreditMemo do

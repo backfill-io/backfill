@@ -2,7 +2,7 @@
 
 defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
   @moduledoc """
-  Form helpers for creating sales orders inside the details pane.
+  Form helpers for creating sales orders and editing draft headers.
   """
 
   import Phoenix.Component, only: [assign: 3, to_form: 1]
@@ -15,6 +15,8 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
   alias Backfill.Canonical.SalesOrder, as: CanonicalSalesOrder
   alias Backfill.Documents.VersionedLineItems
   alias Backfill.Domains.Procurement
+  alias Backfill.Permissions
+  alias Backfill.Repo
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
@@ -56,13 +58,39 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
           _ -> {:noreply, push_navigate(socket, to: ~p"/sales-orders")}
         end
 
-      {:error, reason} ->
+      {:error, _reason} ->
         {:noreply,
          socket
          |> assign(:submitting, false)
-         |> put_flash(:error, "Failed to create sales order: #{inspect(reason)}")}
+         |> put_flash(:error, "Could not create order. Check the number and line items.")}
     end
   end
+
+  def editable?(%{status: :draft, approval_status: :draft, tenant_id: tenant_id}, actor),
+    do: Permissions.permitted_in_tenant?(actor, tenant_id, "finance:write")
+
+  def editable?(_, _), do: false
+
+  def save_draft(socket, %{"document_number" => number, "issued_at" => date})
+      when is_binary(number) and is_binary(date) do
+    %{sales_order: order, actor: actor, tenant: tenant} = socket.assigns
+    attrs = %{document_number: number, issue_date: date}
+
+    with :edit <- socket.assigns.live_action,
+         true <- editable?(order, actor),
+         {:ok, updated} <-
+           Procurement.edit_sales_order_draft(order, attrs, tenant: tenant.id, actor: actor) do
+      {:noreply,
+       socket
+       |> put_flash(:success, "Draft updated")
+       |> push_navigate(to: ~p"/sales-orders/#{updated.id}")}
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not save this draft. Reload and try again.")}
+    end
+  end
+
+  def save_draft(socket, _params), do: {:noreply, socket}
 
   def handle_customer_selected(%{id: customer_id}, socket) do
     form_data = current_form_data(socket) |> Map.put("customer_id", customer_id || "")
@@ -76,7 +104,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
 
     attrs = %{
       tenant_id: tenant.id,
-      source_system: "manual",
       source_id: blank_to_nil(params["document_number"]) || "manual-#{Ash.UUID.generate()}",
       document_number: blank_to_nil(params["document_number"]),
       customer_id: blank_to_nil(params["customer_id"]),
@@ -91,12 +118,16 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
       metadata: %{}
     }
 
-    with {:ok, sales_order} <-
-           Procurement.create_canonical_sales_order(attrs, tenant: tenant.id, actor: actor),
-         {:ok, _version} <-
-           create_version_and_lines(tenant, sales_order, params, lines, total_amount, actor) do
-      {:ok, sales_order}
+    operation = fn ->
+      with {:ok, sales_order} <-
+             Procurement.create_manual_sales_order(attrs, tenant: tenant.id, actor: actor),
+           {:ok, _version} <-
+             create_version_and_lines(tenant, sales_order, params, lines, total_amount, actor) do
+        {:ok, sales_order}
+      end
     end
+
+    Repo.transact(fn -> Repo.with_tenant(tenant.id, operation) end)
   end
 
   defp current_form_data(socket) do

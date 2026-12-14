@@ -312,6 +312,7 @@ defmodule BackfillWeb.Router do
       live("/sales-orders", Canonical.SalesOrderLive, :index)
       live("/sales-orders/new", Canonical.SalesOrderLive, :new)
       live("/sales-orders/:id", Canonical.SalesOrderLive, :show)
+      live("/sales-orders/:id/edit", Canonical.SalesOrderLive, :edit)
 
       live("/credit-memos", Canonical.CreditMemoLive, :index)
       live("/credit-memos/new", Canonical.CreditMemoLive, :new)

@@ -35,7 +35,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   alias BackfillWeb.ListConfigs.SalesOrderListConfig
   alias BackfillWeb.Live.Canonical.{DocumentFormTotals, DocumentLineItems}
 
-  import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
+  import BackfillWeb.CoreComponents, only: [icon: 1, input: 1, styled_select: 1]
 
   use BackfillWeb.ListPage,
     config_module: SalesOrderListConfig,
@@ -91,7 +91,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
     socket =
       case socket.assigns.live_action do
-        :show ->
+        action when action in [:show, :edit] ->
           sales_order_id = params["id"]
 
           socket
@@ -121,7 +121,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
       end)
 
     show_detail = assigns.live_action == :new or assigns.sales_order != nil
-    assigns = assigns |> assign(:visible_cols, visible_cols) |> assign(:show_detail, show_detail)
+
+    assigns =
+      assigns
+      |> assign(:visible_cols, visible_cols)
+      |> assign(:show_detail, show_detail)
+      |> assign(:can_edit, SalesOrderForm.editable?(assigns.sales_order, assigns.actor))
 
     ~H"""
     <Layouts.app {assigns}>
@@ -252,7 +257,17 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
                   actor={@actor}
                   show_right_rail={false}
                 >
+                  <:core_actions>
+                    <.link
+                      :if={@can_edit and @live_action == :show}
+                      navigate={~p"/sales-orders/#{@sales_order.id}/edit"}
+                      class="btn btn-ghost btn-sm gap-1"
+                    >
+                      <.icon name="hero-pencil-square" class="size-4" /> Edit draft
+                    </.link>
+                  </:core_actions>
                   <:overview_content>
+                    <.draft_form :if={@can_edit and @live_action == :edit} order={@sales_order} />
                     <.sales_order_overview
                       sales_order={@sales_order}
                       line_items={@sales_order_line_items}
@@ -393,6 +408,39 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
         </TransactionTotalsPanel.totals_form_layout>
       </.form>
     </div>
+    """
+  end
+
+  attr(:order, :map, required: true)
+
+  defp draft_form(assigns) do
+    ~H"""
+    <.form
+      for={%{}}
+      id="sales-order-draft"
+      phx-submit="save_draft"
+      class="mb-6 rounded-lg border border-neutral p-4"
+    >
+      <h3 class="mb-3 text-sm font-medium">Edit draft</h3>
+      <.input
+        name="sales_order[document_number]"
+        label="Document number"
+        value={@order.document_number}
+      />
+      <.input
+        type="date"
+        name="sales_order[issued_at]"
+        label="Issue date"
+        required={not is_nil(@order.issued_at)}
+        value={@order.issued_at && DateTime.to_date(@order.issued_at)}
+      />
+      <div class="mt-4 flex justify-end gap-2">
+        <.link navigate={~p"/sales-orders/#{@order.id}"} class="btn btn-ghost btn-sm">Cancel</.link>
+        <button type="submit" class="btn btn-primary btn-sm" phx-disable-with="Saving…">
+          Save changes
+        </button>
+      </div>
+    </.form>
     """
   end
 
@@ -566,6 +614,14 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   @impl true
   def handle_event(event, params, socket) when is_line_editor_event(event),
     do: DocumentEditor.handle(event, params, socket, :sales_order)
+
+  @impl true
+  def handle_event("save_draft", %{"sales_order" => params}, socket),
+    do: SalesOrderForm.save_draft(socket, params)
+
+  @impl true
+  def handle_event("save", _params, %{assigns: %{live_action: :edit}} = socket),
+    do: {:noreply, socket}
 
   @impl true
   def handle_event("save", %{"sales_order" => _params} = params, socket) do

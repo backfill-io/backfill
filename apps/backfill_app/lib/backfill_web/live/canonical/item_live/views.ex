@@ -233,7 +233,7 @@ defmodule BackfillWeb.Canonical.ItemLive.Views do
     """
   end
 
-  defp item_cell(%{column: "type"} = assigns) do
+  defp item_cell(%{column: column} = assigns) when column in ["type", "item_type"] do
     ~H"""
     <span class={[
       "badge badge-sm",

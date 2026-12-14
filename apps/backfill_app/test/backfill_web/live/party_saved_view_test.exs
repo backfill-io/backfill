@@ -64,11 +64,15 @@ defmodule BackfillWeb.PartySavedViewTest do
     end
   end
 
-  test "a malformed UUID cannot widen a saved selection", %{tenant: tenant} do
+  test "a malformed party or import job ID cannot widen a saved selection", %{tenant: tenant} do
     customer = party_id(tenant, :customer_id, "Account")
     document(:quotes, tenant, {:customer_id, customer}, "QUOTE")
 
-    for filters <- [%{"customer_filter" => "invalid"}, %{"customer_id" => false}] do
+    for filters <- [
+          %{"customer_filter" => "invalid"},
+          %{"customer_id" => false},
+          %{"customer_id" => customer, "import_job_id" => false}
+        ] do
       view = %{scope: :quotes, filters: filters}
       assert {:ok, %{rows: [], total_count: 0}} = DatasetExecutor.execute(view, tenant.id)
     end

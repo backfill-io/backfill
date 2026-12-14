@@ -7,16 +7,60 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Accounts.Authentication
+  alias Backfill.Connectors.Csv.Parser
   alias Backfill.Contracts.Surface.{InvoiceProjectionMetadata, PaymentProjectionMetadata}
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.{Finance, Platform}
   alias Backfill.Repo
+  alias Backfill.Resources.Finance.{PurchaseOrder, Quote}
   alias Backfill.SavedViews.DatasetExecutor
+  alias Backfill.Test.TenantRecords
   alias Backfill.Workers.CsvExportWorker
   alias BackfillWeb.ExportPath
 
   setup context do
     register_and_log_in_user(context, native_session: true)
+  end
+
+  for {scope, path, resource, party, legacy_key} <- [
+        {:quotes, "/quotes", Quote, :customer_id, "customer_filter"},
+        {:purchase_orders, "/purchase-orders", PurchaseOrder, :vendor_id, "vendor_filter"}
+      ],
+      {mode, count} <- [immediate: 1, queued: ExportFile.batch_size() + 1] do
+    test "#{mode} #{scope} CSV keeps both #{party} and import_job_id", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      party = unquote(party)
+      party_id = Ecto.UUID.generate()
+      job_id = Ecto.UUID.generate()
+      count = unquote(count)
+      params = %{Atom.to_string(party) => party_id, "import_job_id" => job_id}
+      numbers = for n <- 1..count, do: "MATCH-#{n}"
+
+      seed_orders(tenant.id, unquote(resource), {party, party_id}, job_id, numbers)
+      {:ok, view, _} = live(conn, unquote(path) <> "?" <> URI.encode_query(params))
+      render_click(element(view, "[phx-click=export_csv]"))
+      finish_order_export(unquote(mode), params)
+      assert_push_event(view, "download_url", %{url: url})
+      export_path(tenant.id, unquote(scope), Path.basename(URI.parse(url).path))
+
+      csv = conn |> get(url) |> response(200)
+      {headers, rows} = Parser.preview(csv, limit: count + 1)
+      column = Enum.find_index(headers, &(&1 == "document_number"))
+      assert Enum.sort(Enum.map(rows, &Enum.at(&1, column))) == Enum.sort(numbers)
+
+      legacy = %{unquote(legacy_key) => party_id, "import_job_id" => job_id}
+
+      for filters <- [params, legacy] do
+        saved = %{scope: unquote(scope), filters: filters}
+
+        assert {:ok, %{rows: rows, total_count: ^count}} =
+                 DatasetExecutor.execute(saved, tenant.id, limit: count)
+
+        assert Enum.sort(Enum.map(rows, & &1["document_number"])) == Enum.sort(numbers)
+      end
+    end
   end
 
   test "large invoice lists queue once and download the requested customer, sort and projected due dates",
@@ -172,6 +216,39 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     path = Path.join([ExportPath.base_dir(), tenant_id, "#{table}_#{id}.csv"])
     on_exit(fn -> File.rm(path) end)
     path
+  end
+
+  defp finish_order_export(:immediate, _params), do: refute_enqueued(worker: CsvExportWorker)
+
+  defp finish_order_export(:queued, params) do
+    assert [job] = all_enqueued(worker: CsvExportWorker)
+    assert Map.take(job.args["filters"], Map.keys(params)) == params
+    assert :ok = perform_job(CsvExportWorker, job.args)
+  end
+
+  defp seed_orders(tenant_id, resource, {party, party_id}, job_id, numbers) do
+    time = ~U[2026-04-02 23:59:59.999999Z]
+
+    order = fn number, party_value, job ->
+      %{
+        party => party_value,
+        tenant_id: tenant_id,
+        source_system: "api",
+        source_id: number,
+        document_number: number,
+        metadata: %{"import_job_id" => job},
+        currency: "USD",
+        total_amount: Decimal.new("10.00"),
+        issued_at: time,
+        inserted_at: time,
+        updated_at: time
+      }
+    end
+
+    matches = Enum.map(numbers, &order.(&1, party_id, job_id))
+    other_party = order.("OTHER-PARTY", Ecto.UUID.generate(), job_id)
+    other_job = order.("OTHER-JOB", party_id, Ecto.UUID.generate())
+    TenantRecords.insert_all(tenant_id, resource, [other_party, other_job | matches])
   end
 
   defp customer(tenant) do

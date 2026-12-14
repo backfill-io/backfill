@@ -53,7 +53,9 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
     saved_views: %{
       scope: :credit_memos,
       base_path: "/credit-memos",
+      url_keys: %{"customer_filter" => "customer_id"},
       filter_keys: %{
+        "customer_id" => {:assign, :customer_filter},
         "q" => :search,
         "status" => :status,
         "source" => :source,

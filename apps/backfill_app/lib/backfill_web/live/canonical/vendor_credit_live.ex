@@ -57,7 +57,9 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
     saved_views: %{
       scope: :vendor_credits,
       base_path: "/vendor-credits",
+      url_keys: %{"vendor_filter" => "vendor_id"},
       filter_keys: %{
+        "vendor_id" => {:assign, :vendor_filter},
         "q" => :search,
         "status" => :status,
         "source" => :source,

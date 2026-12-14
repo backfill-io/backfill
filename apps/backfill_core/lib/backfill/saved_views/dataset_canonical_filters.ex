@@ -7,7 +7,14 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   alias Backfill.Ledger.Explorer
   alias Backfill.SavedViews.DatasetFilters
 
-  import Backfill.SavedViews.DatasetFilters, only: [filter_value: 2, maybe_filter_source: 3]
+  import Backfill.SavedViews.DatasetFilters,
+    only: [
+      filter_value: 2,
+      maybe_filter_customer: 2,
+      maybe_filter_source: 3,
+      maybe_filter_vendor: 3
+    ]
+
   import Ecto.Query
 
   @payment_statuses ~w(paid unpaid partially_paid uncollectible)a
@@ -41,6 +48,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_credit_memo_filters(query, filters) do
     query
     |> maybe_filter_number_or_source_id(filters)
+    |> maybe_filter_customer(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_credit_memo_status(filters)
     |> maybe_filter_credit_memo_date_from(filters)
@@ -71,6 +79,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_bill_payment_filters(query, filters) do
     query
     |> maybe_filter_bill_payment_search(filters)
+    |> maybe_filter_vendor(filters, :string)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_bill_payment_status(filters)
     |> filter_date_from(:payment_date, filter_value(filters, ["from", "date_from"]))
@@ -100,6 +109,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_sales_receipt_filters(query, filters) do
     query
     |> maybe_filter_sales_receipt_search(filters)
+    |> maybe_filter_customer(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_sales_receipt_status(filters)
     |> maybe_filter_sales_receipt_category(filters)
@@ -110,6 +120,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_vendor_bill_filters(query, filters) do
     query
     |> maybe_filter_vendor_bill_search(filters)
+    |> maybe_filter_vendor(filters, :string)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_payment_or_approval_status(filters)
     |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
@@ -119,6 +130,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   def apply_expense_filters(query, filters) do
     query
     |> maybe_filter_expense_search(filters)
+    |> maybe_filter_vendor(filters, :string)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_expense_status(filters)
     |> maybe_filter_expense_category(filters)
@@ -140,19 +152,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
           [r],
           ilike(r.document_type, ^"%#{search}%") or ilike(r.subtype, ^"%#{search}%")
         )
-    end
-  end
-
-  defp maybe_filter_customer(query, filters) do
-    case filter_value(filters, ["customer_id", "customer_filter"]) do
-      nil ->
-        query
-
-      id ->
-        case Ecto.UUID.cast(id) do
-          {:ok, uuid} -> where(query, [r], r.customer_id == ^uuid)
-          :error -> where(query, false)
-        end
     end
   end
 

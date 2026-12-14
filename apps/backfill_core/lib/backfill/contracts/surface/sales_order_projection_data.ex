@@ -9,6 +9,14 @@ defmodule Backfill.Contracts.Surface.SalesOrderProjectionData do
   alias Backfill.Contracts.Surface.RollupResolver
   alias Backfill.Contracts.Surface.SalesOrderProjectionMetadata
 
+  @list_attributes ~w(
+    id source_id source_system document_number customer_id
+    status approval_status currency total_amount issued_at
+  )a
+
+  @doc "Sales order attributes for list rows. The query joins the customer name separately."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -38,6 +46,7 @@ defmodule Backfill.Contracts.Surface.SalesOrderProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> SalesOrderProjectionMetadata.serialize_row()
   end

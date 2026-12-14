@@ -120,35 +120,16 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def invoices(filters, tenant_id) do
+    attributes = InvoiceProjectionData.list_attributes()
+
     query =
       from(inv in Invoice,
         left_join: customer in Customer,
         on: customer.id == inv.customer_id and customer.tenant_id == inv.tenant_id,
         where: inv.tenant_id == ^tenant_id,
         order_by: [desc: inv.document_date, desc: inv.inserted_at],
-        select: %{
-          id: inv.id,
-          source_id: inv.source_id,
-          source_system: inv.source_system,
-          connection_id: inv.connection_id,
-          document_number: inv.document_number,
-          recorded_at: inv.recorded_at,
-          total_amount: inv.total_amount,
-          balance_due: inv.balance_due,
-          currency: inv.currency,
-          approval_status: inv.approval_status,
-          document_date: inv.document_date,
-          effective_date: inv.effective_date,
-          subtotal: inv.subtotal,
-          tax_amount: inv.tax_amount,
-          discount_amount: inv.discount_amount,
-          metadata: inv.metadata,
-          customer: %{
-            source_id: customer.source_id,
-            name: customer.name,
-            email: customer.email
-          }
-        }
+        select: map(inv, ^attributes),
+        select_merge: %{customer: map(customer, [:source_id, :name, :email])}
       )
 
     query = DatasetCanonicalFilters.apply_invoice_filters(query, filters)
@@ -438,27 +419,13 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def vendor_bills(filters, tenant_id) do
+    attributes = VendorBillProjectionData.list_attributes()
+
     query =
       from(vb in VendorBill,
         where: vb.tenant_id == ^tenant_id,
         order_by: [desc: vb.document_date, desc: vb.inserted_at],
-        select: %{
-          id: vb.id,
-          source_id: vb.source_id,
-          source_system: vb.source_system,
-          connection_id: vb.connection_id,
-          document_number: vb.document_number,
-          vendor_id: vb.vendor_id,
-          amount_remaining: vb.amount_remaining,
-          approval_status: vb.approval_status,
-          payment_status: vb.payment_status,
-          currency: vb.currency,
-          total_amount: vb.total_amount,
-          document_date: vb.document_date,
-          bill_date: vb.bill_date,
-          due_date: vb.due_date,
-          metadata: vb.metadata
-        }
+        select: map(vb, ^attributes)
       )
 
     query = DatasetCanonicalFilters.apply_vendor_bill_filters(query, filters)

@@ -55,15 +55,10 @@ defmodule Backfill.Csv.ListExport do
 
     case projection(contract, tenant_id, actor) do
       {metadata, project} ->
-        query =
-          if contract in [Surface.InvoiceProjectionMetadata, Surface.Payment],
-            do: Query.load(query, :customer),
-            else: query
-
         ResourceExporter.export_projected(
           table(contract),
           metadata.csv_headers(),
-          query,
+          projection_query(query, contract),
           tenant_id,
           opts,
           project
@@ -73,6 +68,18 @@ defmodule Backfill.Csv.ListExport do
         ResourceExporter.export(contract, query, tenant_id, opts)
     end
   end
+
+  defp projection_query(query, Surface.InvoiceProjectionMetadata) do
+    query
+    |> Query.select([:customer_id | Surface.InvoiceProjectionData.list_attributes()])
+    |> Query.load(:customer)
+  end
+
+  defp projection_query(query, Surface.VendorBill),
+    do: Query.select(query, Surface.VendorBillProjectionData.list_attributes())
+
+  defp projection_query(query, Surface.Payment), do: Query.load(query, :customer)
+  defp projection_query(query, _contract), do: query
 
   defp projection(Surface.InvoiceProjectionMetadata, tenant_id, actor) do
     {Surface.InvoiceProjectionMetadata, &SalesList.project_invoice_rows(&1, tenant_id, actor)}

@@ -3,14 +3,37 @@
 defmodule Backfill.Contracts.ProjectionSupportTest do
   use ExUnit.Case, async: true
 
-  alias Backfill.Contracts.Surface.ExpenseProjections
-  alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
   alias Backfill.Contracts.Canonical.Invoice
-  alias Backfill.Contracts.Surface.CustomerProjectionMetadata
-  alias Backfill.Contracts.Surface.ItemProjections
-  alias Backfill.Contracts.Surface.Item, as: ItemContract
   alias Backfill.Contracts.Projection
   alias Backfill.Contracts.ProjectionSupport
+  alias Backfill.Contracts.Surface.CustomerProjectionMetadata
+  alias Backfill.Contracts.Surface.ExpenseProjections
+  alias Backfill.Contracts.Surface.InvoiceProjectionData
+  alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
+  alias Backfill.Contracts.Surface.Item, as: ItemContract
+  alias Backfill.Contracts.Surface.ItemProjections
+  alias Backfill.Contracts.Surface.SalesOrderProjectionData
+  alias Backfill.Contracts.Surface.VendorBillProjectionData
+
+  test "list projections accept null fields but reject missing or unselected inputs" do
+    for {projection, field} <- [
+          {InvoiceProjectionData, :balance_due},
+          {SalesOrderProjectionData, :approval_status},
+          {VendorBillProjectionData, :amount_remaining}
+        ] do
+      document = Map.new(projection.list_attributes(), &{&1, nil})
+      column = Atom.to_string(field)
+      assert %{^column => nil} = projection.list_row(document)
+
+      assert_raise ArgumentError, "missing projection attribute #{inspect(field)}", fn ->
+        projection.list_row(Map.delete(document, field))
+      end
+
+      assert_raise ArgumentError, "unloaded projection attribute #{inspect(field)}", fn ->
+        projection.list_row(Map.put(document, field, %Ash.NotLoaded{field: field}))
+      end
+    end
+  end
 
   test "builds object projections with shared defaults" do
     projection =

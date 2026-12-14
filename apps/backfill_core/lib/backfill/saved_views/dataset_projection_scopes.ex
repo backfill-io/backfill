@@ -175,6 +175,8 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:sales_orders, tenant_id) do
+    attributes = SalesOrderProjectionData.list_attributes()
+
     %{
       query:
         from(so in SalesOrder,
@@ -182,19 +184,8 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
           on: customer.id == so.customer_id and customer.tenant_id == so.tenant_id,
           where: so.tenant_id == ^tenant_id,
           order_by: [desc: so.issued_at, desc: so.inserted_at],
-          select: %{
-            id: so.id,
-            source_id: so.source_id,
-            document_number: so.document_number,
-            customer_id: so.customer_id,
-            customer_name: customer.name,
-            status: so.status,
-            approval_status: so.approval_status,
-            currency: so.currency,
-            total_amount: so.total_amount,
-            issued_at: so.issued_at,
-            source_system: so.source_system
-          }
+          select: map(so, ^attributes),
+          select_merge: %{customer_name: customer.name}
         ),
       row_mapper: &SalesOrderProjectionData.list_row/1
     }

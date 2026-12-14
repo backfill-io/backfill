@@ -6,6 +6,24 @@ defmodule Backfill.Contracts.ProjectionSupport do
   alias Backfill.Contracts.Projection
   alias Backfill.Contracts.Types
 
+  @doc "Require the selected inputs for a list row, including fields whose value is nil."
+  def require_attributes!(document, attributes) do
+    Enum.each(attributes, fn field ->
+      case Map.fetch(document, field) do
+        :error ->
+          raise ArgumentError, "missing projection attribute #{inspect(field)}"
+
+        {:ok, %Ash.NotLoaded{}} ->
+          raise ArgumentError, "unloaded projection attribute #{inspect(field)}"
+
+        {:ok, _value} ->
+          :ok
+      end
+    end)
+
+    document
+  end
+
   defmacro define_metadata(opts) do
     projection_module = Keyword.fetch!(opts, :projection_module)
     list_fields = Keyword.fetch!(opts, :list_fields)

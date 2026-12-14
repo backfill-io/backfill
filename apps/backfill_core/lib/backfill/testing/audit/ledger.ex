@@ -179,15 +179,7 @@ defmodule Backfill.Testing.Audit.Ledger do
 
   @spec source_identities_unique(String.t()) :: map()
   def source_identities_unique(tenant_id) do
-    duplicate_versions =
-      Repo.all(
-        from(version in CanonicalVersion,
-          where: version.tenant_id == ^tenant_id,
-          group_by: [version.document_id, version.payload_hash],
-          having: count(version.id) > 1,
-          select: %{document_id: version.document_id, payload_hash: version.payload_hash}
-        )
-      )
+    canonical_duplicates = duplicate_version_identities(tenant_id)
 
     duplicate_entries =
       Repo.all(
@@ -201,12 +193,12 @@ defmodule Backfill.Testing.Audit.Ledger do
         )
       )
 
-    passed? = duplicate_versions == [] and duplicate_entries == []
+    passed? = canonical_duplicates == 0 and duplicate_entries == []
 
     Check.result("ledger.source_identities_unique", passed?,
       expected: %{canonical_duplicates: 0, journal_duplicates: 0},
       actual: %{
-        canonical_duplicates: length(duplicate_versions),
+        canonical_duplicates: canonical_duplicates,
         journal_duplicates: length(duplicate_entries)
       },
       message:
@@ -215,6 +207,35 @@ defmodule Backfill.Testing.Audit.Ledger do
           else: "duplicate canonical or journal source identities detected"
         )
     )
+  end
+
+  # Match CanonicalVersion's three unique indexes. A reversal can restore
+  # a previous payload under a different mutation or legacy event.
+  defp duplicate_version_identities(tenant_id) do
+    duplicates =
+      from(version in CanonicalVersion,
+        where: version.tenant_id == ^tenant_id,
+        having: count() > 1,
+        select: %{occurrences: count()}
+      )
+
+    mutations =
+      from(v in duplicates, where: not is_nil(v.mutation_id), group_by: v.mutation_id)
+
+    events =
+      from(v in duplicates,
+        where: not is_nil(v.legacy_event_claim_digest),
+        group_by: v.legacy_event_claim_digest
+      )
+
+    content =
+      from(v in duplicates,
+        where: is_nil(v.mutation_id) and is_nil(v.legacy_event_claim_digest),
+        group_by: [v.document_id, v.payload_hash]
+      )
+
+    groups = mutations |> union_all(^events) |> union_all(^content)
+    Repo.one!(from(group in subquery(groups), select: count()))
   end
 
   @spec reversals_preserve_provenance(String.t()) :: map()

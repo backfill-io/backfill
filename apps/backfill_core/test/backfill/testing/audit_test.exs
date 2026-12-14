@@ -8,12 +8,64 @@ defmodule Backfill.Testing.AuditTest do
   import Backfill.TenantsFixtures
   import Ecto.Query
 
-  alias Backfill.Domains.Inbox
+  alias Backfill.Documents.Versioning
+  alias Backfill.Domains.{Inbox, Ledger}
   alias Backfill.Quarantine
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.JournalEntryLine
   alias Backfill.Testing.{Audit, Runner, Scenario, SemanticSnapshot}
+
+  test "distinct legacy events can have the same document payload" do
+    tenant = tenant_fixture(with_default_chart: true)
+    record = %{id: Ecto.UUID.generate(), document_date: ~D[2026-06-01]}
+    payload = %{"currency" => "USD", "total_amount" => "10.00"}
+
+    [first, second] =
+      for event <- ["first", "second"] do
+        {:ok, version} =
+          Versioning.create_version(record, "finance.invoice", tenant.id,
+            payload_map: payload,
+            legacy_event_claim_digest: Scenario.hash(%{event: event}),
+            legacy_intent_digest: Scenario.hash(payload),
+            provenance_coverage_reason: "after_save_hook_legacy_unsupported"
+          )
+
+        version
+      end
+
+    assert first.id != second.id
+    assert first.payload_hash == second.payload_hash
+    audit = Audit.run(tenant, ["ledger.source_identities_unique"])
+
+    assert [%{"status" => "passed", "actual" => %{"canonical_duplicates" => 0}}] =
+             audit["checks"]
+  end
+
+  test "duplicate active journal sources still fail the identity audit" do
+    tenant = tenant_fixture(with_default_chart: true)
+
+    for number <- ["first", "second"] do
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: tenant.id,
+          entry_number: number,
+          entry_date: ~D[2026-06-01],
+          currency: "USD",
+          status: :draft,
+          source_system: "test",
+          source_id: "repeated-source"
+        },
+        tenant: tenant.id,
+        authorize?: false
+      )
+    end
+
+    audit = Audit.run(tenant, ["ledger.source_identities_unique"])
+
+    assert [%{"status" => "failed", "actual" => %{"journal_duplicates" => 1}}] =
+             audit["checks"]
+  end
 
   test "detects a canonical version with no posting or pending policy job" do
     tenant = tenant_fixture(with_default_chart: true)

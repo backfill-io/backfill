@@ -23,6 +23,7 @@ defmodule Backfill.Provenance.CreditMemoApplicationTest do
 
   alias Backfill.Resources.Finance.{CreditMemo, Invoice}
   alias Backfill.TenantsFixtures
+  alias Backfill.Testing.Audit
   alias Backfill.Workers.RunPoliciesWorker
 
   setup do
@@ -227,6 +228,11 @@ defmodule Backfill.Provenance.CreditMemoApplicationTest do
              "active"
 
     assert Decimal.eq?(reapplied.amount_applied, Decimal.new("100"))
+
+    audit = Audit.run(context.tenant, ["ledger.source_identities_unique"])
+
+    assert [%{"status" => "passed", "actual" => %{"canonical_duplicates" => 0}}] =
+             audit["checks"]
 
     delete_key = "credit-memo-reconcile-delete-#{Ecto.UUID.generate()}"
 

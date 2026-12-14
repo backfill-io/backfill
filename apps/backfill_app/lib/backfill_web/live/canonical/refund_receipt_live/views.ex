@@ -165,7 +165,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Views do
           </div>
           <div>
             <dt class="text-base-content/60">Refund Date</dt>
-            <dd>{format_date(@receipt.document_date || @receipt.refund_date)}</dd>
+            <dd>{format_date(@receipt.refund_date || @receipt.document_date)}</dd>
           </div>
           <div>
             <dt class="text-base-content/60">Reason</dt>

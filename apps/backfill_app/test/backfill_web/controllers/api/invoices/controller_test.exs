@@ -145,6 +145,61 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
       assert length(invoices) == 2
     end
 
+    test "sorts by the projected due date before paginating" do
+      client = api_client_fixture()
+      tenant = client.tenant
+      legacy = invoice_fixture(tenant, %{due_date: ~D[2026-05-18]})
+      revised = invoice_fixture(tenant, %{due_date: ~D[2026-05-16]})
+
+      stored =
+        invoice_fixture(tenant, %{document_date: ~D[2026-04-02], due_date: ~D[2026-05-18]})
+
+      effective = invoice_fixture(tenant, %{effective_date: ~D[2026-05-17]})
+      payload = %{"currency" => "USD", "total_amount" => "100.00", "status" => "draft"}
+
+      {:ok, _} =
+        create_version_from_payload(
+          tenant.id,
+          revised.id,
+          "finance.invoice",
+          Map.put(payload, "due_at", "2026-05-20T12:30:00Z")
+        )
+
+      {:ok, _} = create_version_from_payload(tenant.id, stored.id, "finance.invoice", payload)
+
+      first = invoice_page(client, %{sort: "due_date,-document_date", limit: 2})
+      second = invoice_page(client, %{sort: "due_date,-document_date", limit: 2, page: 2})
+
+      assert first["pagination"]["total_count"] == 4
+      assert first["pagination"]["has_more"]
+      refute second["pagination"]["has_more"]
+
+      assert Enum.map(first["data"] ++ second["data"], &{&1["id"], &1["data"]["due_at"]}) == [
+               {effective.id, "2026-05-17"},
+               {stored.id, "2026-05-18"},
+               {legacy.id, "2026-05-18"},
+               {revised.id, "2026-05-20T12:30:00Z"}
+             ]
+
+      descending = invoice_page(client, %{sort: "-due_date,document_date"})
+
+      assert Enum.map(descending["data"], & &1["id"]) == [
+               revised.id,
+               legacy.id,
+               stored.id,
+               effective.id
+             ]
+
+      default = invoice_page(client, %{})
+
+      assert Enum.map(default["data"], & &1["id"]) == [
+               effective.id,
+               stored.id,
+               revised.id,
+               legacy.id
+             ]
+    end
+
     test "rejects invalid filters", %{conn: conn} do
       client = api_client_fixture()
 
@@ -660,6 +715,13 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
       )
 
     json_response(conn, 201)["id"]
+  end
+
+  defp invoice_page(client, params) do
+    build_conn()
+    |> bearer_auth(client)
+    |> get("/v1/invoices", params)
+    |> json_response(200)
   end
 
   defp invoice_fixture(tenant, attrs) do

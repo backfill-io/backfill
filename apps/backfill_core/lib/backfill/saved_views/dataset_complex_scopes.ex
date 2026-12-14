@@ -448,6 +448,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
           connection_id: vb.connection_id,
           document_number: vb.document_number,
           vendor_id: vb.vendor_id,
+          amount_remaining: vb.amount_remaining,
           approval_status: vb.approval_status,
           payment_status: vb.payment_status,
           currency: vb.currency,

@@ -134,6 +134,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
           document_number: inv.document_number,
           recorded_at: inv.recorded_at,
           total_amount: inv.total_amount,
+          balance_due: inv.balance_due,
           currency: inv.currency,
           approval_status: inv.approval_status,
           document_date: inv.document_date,

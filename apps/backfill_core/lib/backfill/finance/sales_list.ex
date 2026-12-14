@@ -151,21 +151,30 @@ defmodule Backfill.Finance.SalesList do
     "inserted_at" => :inserted_at
   }
 
-  defp sort_invoice(query, "due_date", sort_dir) do
-    # Keep the SQL sort in the same order as InvoiceProjectionData.due_at/2.
-    Query.sort(query, [
-      {calc(
-         fragment(
-           "COALESCE((SELECT NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?, ?)",
-           id,
-           tenant_id,
-           due_date,
-           effective_date
-         ),
-         type: :date
-       ), sort_dir}
-    ])
+  @doc "Sort the list and REST pages by the same date as InvoiceProjectionData.due_at/2."
+  def invoice_due_date_sort do
+    calc(
+      fragment(
+        """
+        COALESCE((
+          SELECT NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date
+          FROM canonical_versions cv
+          WHERE cv.document_id = ? AND cv.tenant_id = ?
+            AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE
+          LIMIT 1
+        ), ?, ?)
+        """,
+        id,
+        tenant_id,
+        due_date,
+        effective_date
+      ),
+      type: :date
+    )
   end
+
+  defp sort_invoice(query, "due_date", direction),
+    do: Query.sort(query, [{invoice_due_date_sort(), direction}])
 
   defp sort_invoice(query, column, direction),
     do: ListPage.sort(query, {column, direction}, @invoice_sort_fields, :document_date)

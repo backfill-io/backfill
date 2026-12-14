@@ -29,6 +29,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
 
   import Ash.Query
 
+  alias Backfill.Finance.SalesList
   alias Backfill.Inbound.Finance.InvoiceWorkflow
   alias Backfill.Inbound.Payloads.Invoice, as: InvoicePayload
   alias Backfill.Platform.TransactionCalculator
@@ -46,7 +47,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   @sort_fields %{
     "created_at" => :inserted_at,
     "document_date" => :document_date,
-    "due_date" => :due_date,
+    "due_date" => SalesList.invoice_due_date_sort(),
     "status" => :approval_status,
     "updated_at" => :updated_at
   }

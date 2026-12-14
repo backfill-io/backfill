@@ -4,6 +4,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   @moduledoc false
 
   alias Backfill.Contracts.Canonical.CreditMemoStatus
+  alias Backfill.Documents.DateRange
   alias Backfill.Ledger.Explorer
   alias Backfill.SavedViews.DatasetFilters
 
@@ -11,6 +12,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     only: [
       filter_value: 2,
       maybe_filter_customer: 2,
+      maybe_filter_datetime_range: 3,
       maybe_filter_source: 3,
       maybe_filter_vendor: 3
     ]
@@ -51,8 +53,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_customer(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_credit_memo_status(filters)
-    |> maybe_filter_credit_memo_date_from(filters)
-    |> maybe_filter_credit_memo_date_to(filters)
+    |> maybe_filter_datetime_range(filters, :issued_at)
   end
 
   def apply_payment_filters(query, filters) do
@@ -60,8 +61,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_payment_search(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_payment_status(filters)
-    |> maybe_filter_payment_date_from(filters)
-    |> maybe_filter_payment_date_to(filters)
+    |> maybe_filter_payment_date(filters)
     |> maybe_filter_customer(filters)
     |> maybe_filter_import_job(filters)
   end
@@ -71,8 +71,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_refund_receipt_search(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_refund_receipt_status(filters)
-    |> maybe_filter_refund_receipt_date_from(filters)
-    |> maybe_filter_refund_receipt_date_to(filters)
+    |> maybe_filter_datetime_range(filters, :refund_date)
     |> maybe_filter_customer(filters)
   end
 
@@ -248,46 +247,6 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
         case parse_existing_atom(status) do
           nil -> query
           status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_refund_receipt_date_from(query, filters) do
-    case filter_value(filters, ["date_from", "from"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], r.refund_date >= ^day_start)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_refund_receipt_date_to(query, filters) do
-    case filter_value(filters, ["date_to", "to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
-            where(query, [r], r.refund_date <= ^day_end)
-
-          _ ->
-            query
         end
     end
   end
@@ -647,84 +606,17 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     end
   end
 
-  defp maybe_filter_payment_date_from(query, filters) do
-    case filter_value(filters, ["from", "date_from"]) do
-      nil ->
-        query
+  defp maybe_filter_payment_date(query, filters) do
+    {from, until} =
+      DateRange.utc_bounds(
+        filter_value(filters, ["from", "date_from"]),
+        filter_value(filters, ["to", "date_to"])
+      )
 
-      "" ->
-        query
+    query =
+      if from, do: where(query, [r], coalesce(r.occurred_at, r.inserted_at) >= ^from), else: query
 
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], coalesce(r.occurred_at, r.inserted_at) >= ^datetime)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_payment_date_to(query, filters) do
-    case filter_value(filters, ["to", "date_to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            next_day = DateTime.new!(Date.add(date, 1), ~T[00:00:00], "Etc/UTC")
-            where(query, [r], coalesce(r.occurred_at, r.inserted_at) < ^next_day)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_credit_memo_date_from(query, filters) do
-    case filter_value(filters, ["date_from", "from"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], r.issued_at >= ^datetime)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_credit_memo_date_to(query, filters) do
-    case filter_value(filters, ["date_to", "to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
-            where(query, [r], r.issued_at <= ^day_end)
-
-          _ ->
-            query
-        end
-    end
+    if until, do: where(query, [r], coalesce(r.occurred_at, r.inserted_at) < ^until), else: query
   end
 
   defp parse_payment_status("pending"), do: :pending

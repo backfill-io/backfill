@@ -6,11 +6,63 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
   import Backfill.FinanceFixtures
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.{Finance, Ledger, Platform}
+  alias Backfill.Domains.{Finance, Ledger, Platform, Procurement}
   alias Backfill.SavedViews.DatasetExecutor
   alias BackfillWeb.ExportPath
 
   setup [:register_and_log_in_user]
+
+  for {scope, path} <- [
+        {:quotes, "/quotes"},
+        {:sales_orders, "/sales-orders"},
+        {:purchase_orders, "/purchase-orders"}
+      ] do
+    test "#{scope} lists, datasets and CSV include the final microsecond of the issue day", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      scope = unquote(scope)
+
+      records =
+        for {number, issued_at} <- [
+              {"BEFORE", ~U[2026-04-01 23:59:59.999999Z]},
+              {"START", ~U[2026-04-02 00:00:00.000000Z]},
+              {"END", ~U[2026-04-02 23:59:59.999999Z]},
+              {"AFTER", ~U[2026-04-03 00:00:00.000000Z]}
+            ] do
+          attrs = %{
+            tenant_id: tenant.id,
+            source_system: "api",
+            source_id: number,
+            document_number: number,
+            currency: "USD",
+            total_amount: Decimal.new("25.00"),
+            issued_at: issued_at
+          }
+
+          order(scope, attrs, tenant: tenant.id, authorize?: false)
+        end
+
+      {:ok, view, _} = live(conn, unquote(path) <> "?from=2026-04-02&to=2026-04-02")
+
+      for record <- records do
+        assert has_element?(view, "tr[phx-value-id='#{record.id}']") ==
+                 record.document_number in ~w(START END)
+      end
+
+      saved = save_view(view, scope, conn.assigns.actor)
+      legacy = %{saved | filters: %{"date_from" => "2026-04-02", "date_to" => "2026-04-02"}}
+
+      for dataset <- [saved, legacy] do
+        assert {:ok, %{rows: rows, total_count: 2}} = DatasetExecutor.execute(dataset, tenant.id)
+        assert Enum.sort(Enum.map(rows, & &1["document_number"])) == ~w(END START)
+      end
+
+      assert [first, second] = export_rows(saved, conn.assigns.actor)
+      assert first =~ "END"
+      assert second =~ "START"
+    end
+  end
 
   test "invoice URL filters select the same rows on reload, across pages and in the full CSV", %{
     conn: conn,
@@ -317,6 +369,12 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     reloaded |> element("button[phx-click=clear_filters]") |> render_click()
     refute has_element?(reloaded, "#ledger-extra-filters")
   end
+
+  defp order(:quotes, attrs, opts), do: ingest_quote!(attrs, opts)
+  defp order(:purchase_orders, attrs, opts), do: ingest_purchase_order!(attrs, opts)
+
+  defp order(:sales_orders, attrs, opts),
+    do: Procurement.create_canonical_sales_order!(attrs, opts)
 
   defp save_view(view, scope, actor) do
     view |> element("button[phx-click=open_save_view_modal]") |> render_click()

@@ -10,6 +10,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     only: [
       filter_value: 2,
       maybe_filter_customer: 2,
+      maybe_filter_datetime_range: 3,
       maybe_filter_source: 3,
       maybe_filter_vendor: 3
     ]
@@ -23,8 +24,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_quote_status(filters)
     |> maybe_filter_quote_approval_status(filters)
-    |> maybe_filter_quote_date_from(filters)
-    |> maybe_filter_quote_date_to(filters)
+    |> maybe_filter_datetime_range(filters, :issued_at)
   end
 
   def apply_purchase_order_filters(query, filters) do
@@ -33,8 +33,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     |> maybe_filter_vendor(filters, :uuid)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_purchase_order_status(filters)
-    |> maybe_filter_purchase_order_date_from(filters)
-    |> maybe_filter_purchase_order_date_to(filters)
+    |> maybe_filter_datetime_range(filters, :issued_at)
   end
 
   def apply_vendor_credit_filters(query, filters) do
@@ -73,8 +72,7 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     |> maybe_filter_sales_order_search(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_sales_order_status(filters)
-    |> maybe_filter_sales_order_date_from(filters)
-    |> maybe_filter_sales_order_date_to(filters)
+    |> maybe_filter_datetime_range(filters, :issued_at)
   end
 
   def apply_item_filters(query, filters) do
@@ -135,14 +133,6 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     end
   end
 
-  defp maybe_filter_quote_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_quote_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
-  end
-
   defp maybe_filter_purchase_order_search(query, filters) do
     case filter_value(filters, ["q", "search"]) do
       nil ->
@@ -176,14 +166,6 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
           status_atom -> where(query, [r], r.approval_status == ^status_atom)
         end
     end
-  end
-
-  defp maybe_filter_purchase_order_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_purchase_order_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
   end
 
   defp maybe_filter_vendor_credit_search(query, filters) do
@@ -360,14 +342,6 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
     end
   end
 
-  defp maybe_filter_sales_order_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_sales_order_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
-  end
-
   defp maybe_filter_item_search(query, filters) do
     case filter_value(filters, ["q", "search"]) do
       nil ->
@@ -440,46 +414,6 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
         case Date.from_iso8601(value) do
           {:ok, date} -> where(query, [r], field(r, ^field) <= ^date)
           _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_datetime_field_from(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], field(r, ^field) >= ^day_start)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_datetime_field_to(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
-            where(query, [r], field(r, ^field) <= ^day_end)
-
-          _ ->
-            query
         end
     end
   end

@@ -1,7 +1,9 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.SavedViews.DatasetFilters do
-  @moduledoc "Shared saved-view filter aliases, party IDs and source-system selection."
+  @moduledoc "Shared saved-view filters for timestamps, party IDs and source systems."
+  alias Backfill.Documents.DateRange
+
   import Ecto.Query
 
   @doc "Resolve saved and URL filter names identically for Ledger Explorer and datasets."
@@ -28,6 +30,17 @@ defmodule Backfill.SavedViews.DatasetFilters do
 
   def maybe_filter_customer(query, filters) do
     filter_uuid(query, :customer_id, party_id(filters, "customer_id", "customer_filter"))
+  end
+
+  def maybe_filter_datetime_range(query, filters, field) do
+    {from, until} =
+      DateRange.utc_bounds(
+        filter_value(filters, ["date_from", "from"]),
+        filter_value(filters, ["date_to", "to"])
+      )
+
+    query = if from, do: where(query, [r], field(r, ^field) >= ^from), else: query
+    if until, do: where(query, [r], field(r, ^field) < ^until), else: query
   end
 
   # Purchase orders and vendor credits store UUIDs. Bills, bill payments and

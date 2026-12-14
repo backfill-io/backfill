@@ -9,6 +9,7 @@ defmodule Backfill.Documents.ListFilters do
   """
 
   alias Ash.Query
+  alias Backfill.Documents.DateRange
 
   require Query
 
@@ -53,49 +54,28 @@ defmodule Backfill.Documents.ListFilters do
 
   Accepts `Date` structs, ISO 8601 date strings, `nil`, or `""` for `from`/`to`.
   """
-  def filter_date_range(query, _field, from, to) when from in [nil, ""] and to in [nil, ""],
-    do: query
-
   def filter_date_range(query, field, from, to) do
     query
-    |> apply_gte(field, parse_date(from))
-    |> apply_lte(field, parse_date(to))
+    |> apply_bound(field, :gte, DateRange.parse(from))
+    |> apply_bound(field, :lte, DateRange.parse(to))
   end
 
   @doc """
   Like `filter_date_range/4` but for DateTime fields.
 
-  Includes the full UTC day through its last microsecond.
+  Includes the full UTC day by excluding the following midnight.
   """
-  def filter_datetime_range(query, _field, from, to) when from in [nil, ""] and to in [nil, ""],
-    do: query
+  def filter_datetime_range(query, field, date_from, date_to) do
+    {from, until} = DateRange.utc_bounds(date_from, date_to)
 
-  def filter_datetime_range(query, field, from, to) do
     query
-    |> apply_gte(field, to_start_of_day(parse_date(from)))
-    |> apply_lte(field, to_end_of_day(parse_date(to)))
+    |> apply_bound(field, :gte, from)
+    |> apply_bound(field, :lt, until)
   end
 
-  defp parse_date(nil), do: nil
-  defp parse_date(""), do: nil
-  defp parse_date(%Date{} = date), do: date
+  defp apply_bound(query, _field, _operator, nil), do: query
 
-  defp parse_date(date_str) when is_binary(date_str) do
-    case Date.from_iso8601(date_str) do
-      {:ok, date} -> date
-      _ -> nil
-    end
+  defp apply_bound(query, field, operator, value) do
+    Query.do_filter(query, [{field, [{operator, value}]}])
   end
-
-  defp to_start_of_day(nil), do: nil
-  defp to_start_of_day(%Date{} = date), do: DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-
-  defp to_end_of_day(nil), do: nil
-  defp to_end_of_day(%Date{} = date), do: DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
-
-  defp apply_gte(query, _field, nil), do: query
-  defp apply_gte(query, field, value), do: Ash.Query.do_filter(query, [{field, [gte: value]}])
-
-  defp apply_lte(query, _field, nil), do: query
-  defp apply_lte(query, field, value), do: Ash.Query.do_filter(query, [{field, [lte: value]}])
 end

@@ -4,6 +4,7 @@ defmodule Backfill.Finance.CashList do
   @moduledoc "Actor-scoped list and export queries for deposits, bank transfers and payments."
 
   alias Ash.Query
+  alias Backfill.Documents.DateRange
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
   alias Backfill.Resources.CanonicalVersion
@@ -50,8 +51,7 @@ defmodule Backfill.Finance.CashList do
     |> payment_search(filters[:search])
     |> ListFilters.filter_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
-    |> maybe_filter_date_from(filters[:date_from])
-    |> maybe_filter_date_to(filters[:date_to])
+    |> maybe_filter_payment_date(filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> ListFilters.import_job(filters[:import_job_id])
     |> sort_payment(field, direction)
@@ -94,34 +94,11 @@ defmodule Backfill.Finance.CashList do
     )
   end
 
-  defp maybe_filter_date_from(query, nil), do: query
+  defp maybe_filter_payment_date(query, date_from, date_to) do
+    {from, until} = DateRange.utc_bounds(date_from, date_to)
 
-  defp maybe_filter_date_from(query, ""), do: query
-
-  defp maybe_filter_date_from(query, date_str) do
-    case Date.from_iso8601(date_str) do
-      {:ok, date} ->
-        datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-        Query.filter(query, (occurred_at || inserted_at) >= ^datetime)
-
-      _ ->
-        query
-    end
-  end
-
-  defp maybe_filter_date_to(query, nil), do: query
-
-  defp maybe_filter_date_to(query, ""), do: query
-
-  defp maybe_filter_date_to(query, date_str) do
-    case Date.from_iso8601(date_str) do
-      {:ok, date} ->
-        next_day = DateTime.new!(Date.add(date, 1), ~T[00:00:00], "Etc/UTC")
-        Query.filter(query, (occurred_at || inserted_at) < ^next_day)
-
-      _ ->
-        query
-    end
+    query = if from, do: Query.filter(query, (occurred_at || inserted_at) >= ^from), else: query
+    if until, do: Query.filter(query, (occurred_at || inserted_at) < ^until), else: query
   end
 
   defp sort_payment(query, sort_field, sort_dir) do

@@ -13,8 +13,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
+  alias Backfill.Contracts.Surface.InvoiceProjectionData
   alias Backfill.Domains.{Document, Finance, Procurement}
   alias Backfill.Provenance.InvoiceLineIdentity
+  alias Backfill.Resources.CanonicalUtils
   alias BackfillWeb.Canonical.InvoiceFormLive.Form
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
@@ -70,9 +72,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
          {:ok, latest_version} <-
            Document.get_latest_document_version(invoice.id,
              tenant: tenant.id,
-             actor: socket.assigns.actor
+             actor: socket.assigns.actor,
+             not_found_error?: false
            ) do
-      payload = latest_version.payload || %{}
+      payload = (latest_version && latest_version.payload) || %{}
       metadata = payload["metadata"] || %{}
 
       # Get terms from metadata (where we store it) or fall back to default
@@ -84,13 +87,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
         "currency" => payload["currency"] || invoice.currency,
         "source_system" => invoice.source_system || "manual",
         "issued_at" => format_date_for_input(payload["issued_at"] || invoice.document_date),
-        "due_at" => format_date_for_input(payload["due_at"] || invoice.effective_date),
+        "due_at" => invoice_due_date(invoice, payload),
         "terms" => terms,
         "customer_id" => payload["customer_id"] || invoice.customer_id
       }
-
-      lines = parse_payload_lines(payload["lines"] || [], preserve_identity?: true)
-      lines = if Enum.empty?(lines), do: [initial_line_item(0)], else: lines
 
       # Load selected customer if present
       socket = update_selected_customer(socket, form_data["customer_id"])
@@ -111,11 +111,11 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
       stored_dims = payload["dimensions"] || %{}
 
       socket
-      |> assign(:page_title, "Edit Invoice")
+      |> assign(:page_title, if(latest_version, do: "Edit Invoice", else: "View Invoice"))
       |> assign(:invoice, invoice)
       |> assign(:latest_version, latest_version)
       |> assign(:form_data, form_data)
-      |> assign(:line_items, lines)
+      |> assign(:line_items, edit_lines(latest_version))
       |> assign(:existing_attachment, existing_attachment)
       |> assign(:dimension_class, stored_dims["class"])
       |> assign(:dimension_location, stored_dims["location"])
@@ -125,6 +125,21 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
         |> put_flash(:error, "Invoice not found")
         |> push_navigate(to: ~p"/invoices")
     end
+  end
+
+  defp edit_lines(nil), do: []
+
+  defp edit_lines(%{payload: payload}) do
+    case parse_payload_lines(payload["lines"] || [], preserve_identity?: true) do
+      [] -> [initial_line_item(0)]
+      lines -> lines
+    end
+  end
+
+  defp invoice_due_date(invoice, payload) do
+    invoice
+    |> InvoiceProjectionData.due_at(CanonicalUtils.to_date(payload["due_at"]))
+    |> format_date_for_input()
   end
 
   # ============================================================================
@@ -162,7 +177,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Data do
         "source_system" => "manual",
         "issued_at" =>
           format_date_for_input(payload["issued_at"] || source_invoice.document_date),
-        "due_at" => format_date_for_input(payload["due_at"] || source_invoice.effective_date),
+        "due_at" => invoice_due_date(source_invoice, payload),
         "terms" => terms,
         "customer_id" => customer_id
       }

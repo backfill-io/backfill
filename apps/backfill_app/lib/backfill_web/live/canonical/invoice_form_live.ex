@@ -11,6 +11,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
   Implements the edit-as-new-version pattern:
   - Create: Creates new Invoice resource + initial CanonicalVersion
   - Edit: Loads latest version's payload, on save creates new version with parent_version_id
+  - Invoices without a current version open read-only because updates require a parent.
 
   Features:
   - Customer dropdown with inline "Add Customer" side pane
@@ -37,6 +38,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
   alias BackfillWeb.Components.SlideOutPanel
   alias BackfillWeb.Components.TransactionTotalsPanel
   alias BackfillWeb.Helpers.AccountOptions
+  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.TransactionCalculation
 
@@ -163,7 +165,8 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
           |> Data.load_invoice_for_edit(invoice_id)
       end
 
-    {:noreply, socket}
+    read_only? = socket.assigns.live_action == :edit and is_nil(socket.assigns.latest_version)
+    {:noreply, assign(socket, :read_only?, read_only?)}
   end
 
   attr(:invoice, :any, default: nil)
@@ -226,6 +229,12 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
   def handle_event("force_close", _params, socket) do
     navigate_away(socket)
   end
+
+  # The invoice writer requires a current version to update. Keep stale edit
+  # links readable without accepting changes or creating a replacement version.
+  @impl true
+  def handle_event(_event, _params, %{assigns: %{read_only?: true}} = socket),
+    do: {:noreply, socket}
 
   @impl true
   def handle_event("validate", params, socket),

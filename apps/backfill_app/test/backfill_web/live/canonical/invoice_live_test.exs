@@ -926,6 +926,46 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
   describe "PDF download" do
     setup [:create_invoice]
 
+    for {scenario, version_due, printed_due} <- [
+          {"overrides the stored date", "2026-05-20T00:00:00Z", "May 20, 2026"},
+          {"omits the due date", nil, "May 16, 2026"}
+        ] do
+      @tag :tmp_dir
+      unless System.find_executable("pdftotext") do
+        @tag skip: "Invoice PDF text checks require Poppler's pdftotext"
+      end
+
+      test "prints the detail due date when the latest version #{scenario}", ctx do
+        invoice =
+          ctx.invoice
+          |> Ash.Changeset.for_update(:update, %{due_date: ~D[2026-05-16]})
+          |> Ash.update!(tenant: ctx.tenant.id, authorize?: false)
+
+        payload = %{
+          "status" => "approved",
+          "currency" => "USD",
+          "total_amount" => "1000.00",
+          "issued_at" => "2026-04-01T00:00:00Z"
+        }
+
+        due_at = unquote(version_due)
+        payload = if due_at, do: Map.put(payload, "due_at", due_at), else: payload
+
+        {:ok, _} =
+          create_version_from_payload(ctx.tenant.id, invoice.id, "finance.invoice", payload)
+
+        {:ok, view, _} = live(ctx.conn, ~p"/invoices/#{invoice.id}")
+        assert has_element?(view, "#invoice-detail-due-date", unquote(printed_due))
+        view |> element("button[phx-click=download_pdf]") |> render_click()
+        assert_push_event(view, "download_file", %{data: data})
+
+        path = Path.join(ctx.tmp_dir, "invoice.pdf")
+        File.write!(path, Base.decode64!(data))
+        assert {text, 0} = System.cmd("pdftotext", ["-layout", path, "-"])
+        assert String.replace(text, ~r/\s+/, " ") =~ "Due Date: " <> unquote(printed_due)
+      end
+    end
+
     test "sends the generated PDF with the invoice date and number", ctx do
       socket =
         Component.assign(%Socket{},

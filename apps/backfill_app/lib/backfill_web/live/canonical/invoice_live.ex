@@ -264,7 +264,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       customer = socket.assigns.invoice_customer
       line_items = socket.assigns.invoice_line_items
 
-      case InvoicePDF.generate(invoice, customer, line_items) do
+      case InvoicePDF.generate(invoice, customer, line_items, socket.assigns[:invoice_due_date]) do
         {:ok, pdf_binary} ->
           filename = Filename.invoice(invoice, socket.assigns.tenant.name)
 

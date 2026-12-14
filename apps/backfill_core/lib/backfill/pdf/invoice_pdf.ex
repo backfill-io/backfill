@@ -19,8 +19,9 @@ defmodule Backfill.PDF.InvoicePDF do
   Generate a PDF for an invoice and return the binary data.
   """
   @spec generate(map(), map() | nil, list()) :: {:ok, binary()} | {:error, term()}
-  def generate(invoice, customer, line_items) do
-    assigns = build_assigns(invoice, customer, line_items)
+  @spec generate(map(), map() | nil, list(), Date.t() | nil) :: {:ok, binary()} | {:error, term()}
+  def generate(invoice, customer, line_items, due_date \\ nil) do
+    assigns = build_assigns(invoice, customer, line_items, due_date)
     {markup, _} = Code.eval_quoted(@template, assigns: assigns)
     Helpers.render_to_pdf(markup)
   end
@@ -38,13 +39,13 @@ defmodule Backfill.PDF.InvoicePDF do
     end
   end
 
-  defp build_assigns(invoice, customer, line_items) do
+  defp build_assigns(invoice, customer, line_items, due_date) do
     %{
       document_number: escape(invoice.document_number || "INV-#{String.slice(invoice.id, 0, 8)}"),
       document_date: Helpers.format_date(invoice.document_date),
       bill_to: render_bill_to(invoice, customer),
       status: escape(String.capitalize(to_string(invoice.approval_status || :draft))),
-      due_date: Helpers.format_date(InvoiceProjectionData.due_at(invoice, nil)),
+      due_date: Helpers.format_date(due_date || InvoiceProjectionData.due_at(invoice, nil)),
       currency: escape(invoice.currency),
       line_items_rows: render_line_items(line_items, invoice.currency),
       subtotal_row: render_subtotal(invoice),

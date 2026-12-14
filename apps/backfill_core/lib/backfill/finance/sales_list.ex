@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.Finance.SalesList do
-  @moduledoc "Actor-scoped list and export queries for invoices, quotes, sales receipts and refund receipts."
+  @moduledoc "Actor-scoped list and export queries for sales documents."
 
   import Ash.Expr
 
@@ -11,7 +11,7 @@ defmodule Backfill.Finance.SalesList do
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
   alias Backfill.Resources.CanonicalVersion
-  alias Backfill.Resources.Finance.{Invoice, Quote, RefundReceipt, SalesReceipt}
+  alias Backfill.Resources.Finance.{Invoice, Quote, RefundReceipt, SalesOrder, SalesReceipt}
 
   require Query
 
@@ -100,6 +100,40 @@ defmodule Backfill.Finance.SalesList do
     |> ListPage.sort(sort, @quote_sort_fields, :issued_at)
   end
 
+  @sales_order_sort_fields %{
+    "issued_at" => :issued_at,
+    "approval_status" => :approval_status,
+    "document_number" => :document_number,
+    "total_amount" => :total_amount,
+    "status" => :status,
+    "currency" => :currency,
+    "source_system" => :source_system,
+    "inserted_at" => :inserted_at
+  }
+
+  def sales_orders(tenant_id, actor, filters, sort) do
+    SalesOrder
+    |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
+    |> sales_order_search(filters[:search])
+    |> ListFilters.filter_enum_status(:status, filters[:status])
+    |> ListFilters.filter_source(filters[:source])
+    |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
+    |> ListPage.sort(sort, @sales_order_sort_fields, :issued_at)
+    |> Query.sort(id: :asc)
+  end
+
+  defp sales_order_search(query, search) when search in [nil, ""], do: query
+
+  defp sales_order_search(query, search) do
+    like = "%#{search}%"
+
+    Query.filter(
+      query,
+      ilike(document_number, ^like) or ilike(source_id, ^like) or
+        exists(customer, tenant_id == ^query.tenant and ilike(name, ^like))
+    )
+  end
+
   def sales_receipts(tenant_id, actor, filters, {field, direction}) do
     SalesReceipt
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
@@ -121,6 +155,7 @@ defmodule Backfill.Finance.SalesList do
     |> ListFilters.filter_datetime_range(:refund_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> sort_refund_receipt(field, direction)
+    |> Query.sort(id: :asc)
   end
 
   @doc "The invoice table needs the version due date, without decoding every line and attachment."
@@ -185,16 +220,21 @@ defmodule Backfill.Finance.SalesList do
   defp sort_sales_receipt(query, column, direction),
     do: ListPage.sort(query, {column, direction}, @sales_receipt_sort_fields, :receipt_date)
 
-  defp sort_refund_receipt(query, sort_field, sort_dir) do
-    field =
-      case sort_field do
-        "document_date" -> :refund_date
-        "refund_date" -> :refund_date
-        _ -> String.to_existing_atom(sort_field)
-      end
+  @refund_receipt_sort_fields %{
+    "refund_date" => :refund_date,
+    "document_date" => :refund_date,
+    "document_number" => :document_number,
+    "total_amount" => :total_amount,
+    "reason" => :reason,
+    "status" => :status,
+    "net_amount" => :net_amount,
+    "source_system" => :source_system,
+    "inserted_at" => :inserted_at
+  }
 
-    Query.sort(query, [{field, sort_dir}])
-  rescue
-    ArgumentError -> Query.sort(query, [{:refund_date, :desc}])
-  end
+  defp sort_refund_receipt(query, "customer_name", direction),
+    do: Query.sort(query, [{calc(customer.name, type: :string), direction}])
+
+  defp sort_refund_receipt(query, column, direction),
+    do: ListPage.sort(query, {column, direction}, @refund_receipt_sort_fields, :refund_date)
 end

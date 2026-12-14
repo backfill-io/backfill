@@ -10,6 +10,7 @@ defmodule Backfill.Csv.ListExport do
   alias Backfill.Actor
   alias Backfill.Contracts.Surface
   alias Backfill.Csv.ResourceExporter
+  alias Backfill.Resources.Finance.Customer
 
   alias Backfill.Finance.{
     CashList,
@@ -39,6 +40,8 @@ defmodule Backfill.Csv.ListExport do
     "payments" => {Surface.Payment, &CashList.payments/4},
     "purchase_orders" => {Surface.PurchaseOrder, &PurchasingList.purchase_orders/4},
     "quotes" => {Surface.Quote, &SalesList.quotes/4},
+    "refund_receipts" => {Surface.RefundReceipt, &SalesList.refund_receipts/4},
+    "sales_orders" => {Surface.SalesOrder, &SalesList.sales_orders/4},
     "sales_receipts" => {Surface.SalesReceipt, &SalesList.sales_receipts/4},
     "vendor_bills" => {Surface.VendorBill, &PurchasingList.vendor_bills/4},
     "vendor_credits" => {Surface.VendorCredit, &CreditList.vendor_credits/4},
@@ -101,6 +104,18 @@ defmodule Backfill.Csv.ListExport do
   defp projection_query(query, Surface.BankTransfer),
     do: Query.select(query, Surface.BankTransferProjectionData.list_attributes())
 
+  defp projection_query(query, Surface.SalesOrder) do
+    query
+    |> Query.select(Surface.SalesOrderProjectionData.list_attributes())
+    |> Query.load(customer: Query.select(Customer, [:name]))
+  end
+
+  defp projection_query(query, Surface.RefundReceipt) do
+    query
+    |> Query.select([:customer_id | Surface.RefundReceiptProjectionData.list_attributes()])
+    |> Query.load(customer: Query.select(Customer, [:name]))
+  end
+
   defp projection(Surface.InvoiceProjectionMetadata, tenant_id, actor) do
     {Surface.InvoiceProjectionMetadata, &SalesList.project_invoice_rows(&1, tenant_id, actor)}
   end
@@ -116,6 +131,14 @@ defmodule Backfill.Csv.ListExport do
          )
        end)
      end}
+  end
+
+  defp projection(Surface.SalesOrder, _, _) do
+    {Surface.SalesOrderProjectionMetadata, &sales_order_rows/1}
+  end
+
+  defp projection(Surface.RefundReceipt, _, _) do
+    {Surface.RefundReceiptProjectionMetadata, &refund_receipt_rows/1}
   end
 
   defp projection(Surface.SalesReceipt, tenant_id, actor) do
@@ -136,4 +159,19 @@ defmodule Backfill.Csv.ListExport do
   end
 
   defp projection(_, _, _), do: nil
+
+  # Keep signed amounts numeric so CSV formula protection only quotes text.
+  defp refund_receipt_rows(receipts) do
+    for receipt <- receipts do
+      row = Surface.RefundReceiptProjectionData.list_row(receipt)
+      %{row | "total_amount" => receipt.total_amount, "net_amount" => receipt.net_amount}
+    end
+  end
+
+  defp sales_order_rows(orders) do
+    for order <- orders do
+      row = Surface.SalesOrderProjectionData.list_row(order)
+      %{row | "total_amount" => order.total_amount}
+    end
+  end
 end

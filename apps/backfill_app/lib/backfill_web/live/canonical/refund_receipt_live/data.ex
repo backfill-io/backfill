@@ -21,7 +21,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
   # Data Loading
   # ============================================================================
 
-  defp list_query(socket) do
+  def build_export_query(socket) do
     Pagination.query(socket, :refund_receipts, &SalesList.refund_receipts/4)
   end
 
@@ -30,7 +30,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
 
     Pagination.load(
       socket,
-      list_query(socket),
+      build_export_query(socket),
       [refund_receipts: [], grouped_refund_receipts: nil, customers: %{}],
       fn socket, receipts ->
         customers = load_customers_for_receipts(receipts, tenant.id, socket.assigns[:actor])

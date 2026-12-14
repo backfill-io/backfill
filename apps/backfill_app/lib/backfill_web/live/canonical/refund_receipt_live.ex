@@ -38,6 +38,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
     config_module: RefundReceiptListConfig,
     resource_name: :refund_receipts,
     load_fn: :load_refund_receipts,
+    contract: Backfill.Contracts.Surface.RefundReceipt,
     push_url_fn: :push_url_params,
     select_fn: :select_refund_receipt,
     clear_fn: :clear_selection,
@@ -657,6 +658,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
   defp decimal_string(%Decimal{} = value), do: Decimal.to_string(value)
   defp decimal_string(value), do: to_string(value)
 
+  defp build_export_query(socket), do: Data.build_export_query(socket)
   defp load_refund_receipts(socket), do: Data.load_refund_receipts(socket)
 
   defp load_refund_receipt_detail(socket, id), do: Data.load_refund_receipt_detail(socket, id)

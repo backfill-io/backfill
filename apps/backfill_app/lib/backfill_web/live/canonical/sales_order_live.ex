@@ -13,7 +13,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
   alias Ash.Query
   alias Backfill.Contracts.ProjectionSupport
-  alias Backfill.Documents.ListFilters
+  alias Backfill.Finance.SalesList
   alias Backfill.Resources.Finance.SalesOrder
   alias BackfillWeb.Canonical.SalesOrderLive.Form, as: SalesOrderForm
   alias BackfillWeb.Components.DocumentTable
@@ -32,6 +32,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
+  alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.ListConfigs.SalesOrderListConfig
   alias BackfillWeb.Live.Canonical.{DocumentFormTotals, DocumentLineItems}
 
@@ -41,6 +42,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     config_module: SalesOrderListConfig,
     resource_name: :sales_orders,
     load_fn: :load_sales_orders,
+    contract: Backfill.Contracts.Surface.SalesOrder,
     push_url_fn: :push_url_params,
     select_fn: :select_sales_order,
     clear_fn: :clear_selection,
@@ -162,7 +164,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
             saved_views={@saved_views}
             selected_view_id={@selected_view_id}
             show_save_modal={@show_save_modal}
-            export={false}
           />
         </:toolbar>
 
@@ -592,17 +593,17 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   def handle_info({"item_selected", payload}, socket),
     do: DocumentEditor.select_item(socket, payload)
 
+  defp build_export_query(socket) do
+    Pagination.query(socket, :sales_orders, &SalesList.sales_orders/4)
+  end
+
   defp load_sales_orders(socket) do
-    tenant_id = socket.assigns.tenant.id
-    actor = socket.assigns[:actor]
     per_page = socket.assigns.per_page
 
     query =
-      SalesOrder
-      |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
+      socket
+      |> build_export_query()
       |> Query.load(customer: Query.select(Backfill.Resources.Finance.Customer, [:name]))
-      |> apply_filters(socket.assigns.filters)
-      |> apply_sort(socket.assigns.sort_field, socket.assigns.sort_dir)
 
     case Backfill.Documents.ListPage.read(query, socket.assigns.page, per_page) do
       {:ok, sales_orders, total_count} ->
@@ -658,42 +659,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
         |> assign(:sales_order, nil)
         |> assign(:sales_order_line_items, [])
     end
-  end
-
-  defp apply_filters(query, filters) do
-    query
-    |> maybe_filter_search(filters[:search])
-    |> ListFilters.filter_enum_status(:status, filters[:status])
-    |> ListFilters.filter_source(filters[:source])
-    |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
-  end
-
-  defp maybe_filter_search(query, nil), do: query
-  defp maybe_filter_search(query, ""), do: query
-
-  defp maybe_filter_search(query, search) do
-    like = "%#{search}%"
-
-    Query.filter(
-      query,
-      ilike(document_number, ^like) or ilike(source_id, ^like) or
-        exists(customer, tenant_id == ^query.tenant and ilike(name, ^like))
-    )
-  end
-
-  defp apply_sort(query, sort_field, sort_dir) do
-    field =
-      case sort_field do
-        "document_number" -> :document_number
-        "total_amount" -> :total_amount
-        "status" -> :status
-        "currency" -> :currency
-        "source_system" -> :source_system
-        "inserted_at" -> :inserted_at
-        _ -> :issued_at
-      end
-
-    Query.sort(query, [{field, sort_dir}])
   end
 
   defp group_records(records, nil), do: records

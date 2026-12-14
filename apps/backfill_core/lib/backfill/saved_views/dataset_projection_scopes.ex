@@ -189,6 +189,7 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
             customer_id: so.customer_id,
             customer_name: customer.name,
             status: so.status,
+            approval_status: so.approval_status,
             currency: so.currency,
             total_amount: so.total_amount,
             issued_at: so.issued_at,

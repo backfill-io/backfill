@@ -3,6 +3,7 @@
 defmodule Backfill.SavedViews.DatasetFilters do
   @moduledoc "Shared saved-view filters for timestamps, party IDs and source systems."
   alias Backfill.Documents.DateRange
+  alias Backfill.Finance.ListFilterSpec
 
   import Ecto.Query
 
@@ -28,17 +29,37 @@ defmodule Backfill.SavedViews.DatasetFilters do
     end
   end
 
-  def maybe_filter_customer(query, filters) do
-    filter_uuid(query, :customer_id, party_id(filters, "customer_id", "customer_filter"))
+  defp filter_value(filters, keys) when is_list(keys) do
+    Enum.find_value(keys, fn key ->
+      case Map.get(filters, key) do
+        nil -> nil
+        "" -> nil
+        value -> value
+      end
+    end)
   end
 
-  def maybe_filter_datetime_range(query, filters, field) do
-    filter_datetime_range(
-      query,
-      field,
-      filter_value(filters, ["date_from", "from"]),
-      filter_value(filters, ["date_to", "to"])
-    )
+  def equal(query, _field, value) when value in [nil, ""], do: query
+  def equal(query, key, value), do: where(query, [r], field(r, ^key) == ^value)
+
+  def search(query, _scope, nil), do: query
+
+  def search(query, scope, search) do
+    pattern = "%#{search}%"
+
+    matches =
+      Enum.reduce(ListFilterSpec.search_fields(scope), dynamic(false), fn key, acc ->
+        dynamic([r], ^acc or ilike(field(r, ^key), ^pattern))
+      end)
+
+    where(query, ^matches)
+  end
+
+  def filter_date_range(query, field, date_from, date_to) do
+    from = DateRange.parse(date_from)
+    through = DateRange.parse(date_to)
+    query = if from, do: where(query, [r], field(r, ^field) >= ^from), else: query
+    if through, do: where(query, [r], field(r, ^field) <= ^through), else: query
   end
 
   def filter_datetime_range(query, field, date_from, date_to) do
@@ -54,24 +75,10 @@ defmodule Backfill.SavedViews.DatasetFilters do
 
   def filter_import_job(query, _invalid), do: where(query, false)
 
-  # Purchase orders and vendor credits store UUIDs. Bills, bill payments and
-  # expenses can also refer to a vendor by its original source identifier.
-  def maybe_filter_vendor(query, filters, :uuid) do
-    filter_uuid(query, :vendor_id, party_id(filters, "vendor_id", "vendor_filter"))
-  end
-
-  def maybe_filter_vendor(query, filters, :string) do
-    case party_id(filters, "vendor_id", "vendor_filter") do
-      nil -> query
-      id when is_binary(id) -> where(query, [r], r.vendor_id == ^id)
-      _ -> where(query, false)
-    end
-  end
-
-  # Preserve malformed values, including false, so they cannot widen the result.
-  defp party_id(filters, key, legacy) do
-    Enum.find([filters[key], filters[legacy]], &(&1 not in [nil, ""]))
-  end
+  # Bills, bill payments and expenses can refer to a vendor by its source identifier.
+  def filter_vendor(query, nil), do: query
+  def filter_vendor(query, id) when is_binary(id), do: equal(query, :vendor_id, id)
+  def filter_vendor(query, _invalid), do: where(query, false)
 
   def filter_uuid(query, _field, nil), do: query
 
@@ -80,25 +87,5 @@ defmodule Backfill.SavedViews.DatasetFilters do
       {:ok, uuid} -> where(query, [r], field(r, ^key) == ^uuid)
       :error -> where(query, false)
     end
-  end
-
-  def maybe_filter_source(query, filters, keys) do
-    source = if is_binary(keys), do: Map.get(filters, keys), else: filter_value(filters, keys)
-
-    case source do
-      "" -> query
-      nil -> query
-      source -> where(query, [r], r.source_system == ^source)
-    end
-  end
-
-  def filter_value(filters, keys) when is_list(keys) do
-    Enum.find_value(keys, fn key ->
-      case Map.get(filters, key) do
-        nil -> nil
-        "" -> nil
-        value -> value
-      end
-    end)
   end
 end

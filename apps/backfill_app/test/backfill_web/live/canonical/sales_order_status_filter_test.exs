@@ -37,6 +37,17 @@ defmodule BackfillWeb.Canonical.SalesOrderStatusFilterTest do
         {status, order.id}
       end)
 
+    {:ok, view, _} = live(conn, ~p"/sales-orders")
+    render_change(view, "filter_change", %{"status" => "open"})
+    assert has_element?(view, "tr[phx-value-id='#{orders[:open]}']")
+    refute has_element?(view, "tr[phx-value-id='#{orders[:draft]}']")
+    render_click(view, "clear_filters", %{})
+    assert has_element?(view, "tr[phx-value-id='#{orders[:draft]}']")
+
+    send(view.pid, {"filter_change", %{"search" => "SO-draft"}})
+    assert has_element?(view, "tr[phx-value-id='#{orders[:draft]}']")
+    refute has_element?(view, "tr[phx-value-id='#{orders[:open]}']")
+
     Enum.each(orders, fn {status, id} ->
       {:ok, _view, html} = live(conn, ~p"/sales-orders?status=#{status}")
 

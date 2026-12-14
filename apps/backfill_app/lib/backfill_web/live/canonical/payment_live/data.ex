@@ -29,10 +29,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   # ============================================================================
 
   def export_query(socket) do
-    Pagination.query(socket, &CashList.payments/4,
-      customer_id: socket.assigns[:customer_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :payments, &CashList.payments/4)
   end
 
   def load_payments(socket) do

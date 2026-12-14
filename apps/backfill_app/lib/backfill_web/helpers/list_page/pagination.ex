@@ -26,6 +26,7 @@ defmodule BackfillWeb.Helpers.ListPage.Pagination do
 
   alias Backfill.Documents.ListPage
   alias Backfill.Finance.DirectoryList
+  alias Backfill.Finance.ListFilterSpec
   alias Backfill.Resources.Finance.Customer
   alias Backfill.Resources.Finance.Vendor
   import Phoenix.Component, only: [assign: 2, assign: 3]
@@ -36,9 +37,9 @@ defmodule BackfillWeb.Helpers.ListPage.Pagination do
   end
 
   @doc "Build the same actor-scoped, filtered and sorted query for the list and its export."
-  def query(socket, build, extra_filters \\ []) do
+  def query(socket, scope, build) do
     assigns = socket.assigns
-    filters = Map.merge(assigns.filters, Map.new(extra_filters))
+    filters = Map.merge(assigns.filters, id_values(assigns, ListFilterSpec.ids(scope)))
     build.(assigns.tenant.id, assigns[:actor], filters, {assigns.sort_field, assigns.sort_dir})
   end
 

@@ -18,6 +18,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
   alias Backfill.COA.Templates
   alias Backfill.Domains.Platform
   alias Backfill.Finance.DirectoryList
+  alias Backfill.Finance.ListFilterSpec
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Policies.Config
   alias Backfill.Resources.Finance.Account
@@ -30,7 +31,6 @@ defmodule BackfillWeb.ChartOfAccountsLive do
   require Ash.Query
   require Logger
 
-  import Backfill.MapUtils, only: [maybe_put: 3]
   import BackfillWeb.Components.Modal
 
   # Display "Income" instead of "Revenue" to match common accounting terminology
@@ -110,11 +110,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
       |> assign(:page_title, "Chart of Accounts")
       |> assign(:tenant, tenant)
       |> assign(:current_page, :chart_of_accounts)
-      |> assign(:type_filter, "")
-      |> assign(:source_filter, "")
-      |> assign(:slot_filter, "")
-      |> assign(:sub_type_filter, "")
-      |> assign(:search, "")
+      |> assign(:account_filters, ListFilterSpec.from_saved(:accounts, %{}))
       |> assign(:sort_by, :code)
       |> assign(:sort_order, :asc)
       # Detail pane state
@@ -142,13 +138,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    socket =
-      socket
-      |> assign(:type_filter, params["type"] || "")
-      |> assign(:source_filter, params["source"] || "")
-      |> assign(:slot_filter, params["slot"] || "")
-      |> assign(:sub_type_filter, params["sub_type"] || "")
-      |> assign(:search, params["search"] || "")
+    socket = assign(socket, :account_filters, ListFilterSpec.from_saved(:accounts, params))
 
     socket =
       if connected?(socket) do
@@ -218,13 +208,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
 
   @impl true
   def handle_event("filter_change", params, socket) do
-    filter_params =
-      %{}
-      |> maybe_put(:type, params["type"])
-      |> maybe_put(:source, params["source"])
-      |> maybe_put(:slot, params["slot_filter"])
-      |> maybe_put(:sub_type, params["sub_type"])
-      |> maybe_put(:search, params["search"])
+    filter_params = ListFilterSpec.url_params(:accounts, params)
 
     {:noreply,
      push_patch(socket,
@@ -639,20 +623,11 @@ defmodule BackfillWeb.ChartOfAccountsLive do
     sort_by = socket.assigns.sort_by
     sort_order = socket.assigns.sort_order
 
-    filters =
-      Map.take(socket.assigns, [
-        :type_filter,
-        :source_filter,
-        :slot_filter,
-        :sub_type_filter,
-        :search
-      ])
-
     {accounts, all_accounts} =
       DirectoryList.chart_of_accounts(
         tenant_id,
         socket.assigns[:actor],
-        filters,
+        socket.assigns.account_filters,
         {sort_by, sort_order}
       )
 
@@ -809,28 +784,35 @@ defmodule BackfillWeb.ChartOfAccountsLive do
             <input
               type="text"
               name="search"
-              value={@search}
-              placeholder="Search by name or code..."
+              value={@account_filters.search || ""}
+              placeholder="Name, code, source ID or parent..."
               class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 text-base-content focus:outline-none focus:ring-2 focus:ring-primary"
             />
           </div>
           <.styled_select
             name="type"
-            value={@type_filter}
+            value={@account_filters.type || ""}
             label="Type"
             options={[{"All Types", ""} | Enum.map(@account_types, &{format_type_label(&1), &1})]}
             wrapper_class="w-full md:flex-1 md:min-w-[120px] md:max-w-[150px]"
           />
           <.styled_select
             name="source"
-            value={@source_filter}
+            value={@account_filters.source || ""}
             label="Source"
             options={[{"All Sources", ""} | Enum.map(@account_sources, &{&1, &1})]}
             wrapper_class="w-full md:flex-1 md:min-w-[120px] md:max-w-[150px]"
           />
           <.styled_select
+            name="active"
+            value={@account_filters.active || ""}
+            label="Active"
+            options={[{"All", ""}, {"Active", "true"}, {"Inactive", "false"}]}
+            wrapper_class="w-full md:flex-1 md:min-w-[120px] md:max-w-[150px]"
+          />
+          <.styled_select
             name="slot_filter"
-            value={@slot_filter}
+            value={@account_filters.slot || ""}
             label="Slot Status"
             options={[{"All", ""}, {"Has Slot", "assigned"}, {"No Slot", "unassigned"}]}
             wrapper_class="w-full md:flex-1 md:min-w-[120px] md:max-w-[150px]"
@@ -838,7 +820,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
           <%= if length(@account_sub_types) > 0 do %>
             <.styled_select
               name="sub_type"
-              value={@sub_type_filter}
+              value={@account_filters.sub_type || ""}
               label="Sub-type"
               options={[{"All Sub-types", ""} | Enum.map(@account_sub_types, &{format_sub_type_label(&1), &1})]}
               wrapper_class="w-full md:flex-1 md:min-w-[140px] md:max-w-[180px]"

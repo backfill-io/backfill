@@ -8,7 +8,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   use BackfillWeb, :verified_routes
   alias Backfill.Documents.ListPage
   alias Backfill.Domains.Procurement
-  alias Backfill.Finance.OrderFilters
   alias Backfill.Finance.SalesList
   alias BackfillWeb.Canonical.QuoteLive.Views
   alias BackfillWeb.Components.OrderDetailsForm
@@ -26,8 +25,7 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    ids = Pagination.id_values(socket.assigns, OrderFilters.ids(:quotes))
-    Pagination.query(socket, &SalesList.quotes/4, ids)
+    Pagination.query(socket, :quotes, &SalesList.quotes/4)
   end
 
   def load_quotes(socket) do

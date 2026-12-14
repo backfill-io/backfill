@@ -26,14 +26,12 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   import DocumentEditor, only: [is_line_editor_event: 1]
 
   alias Backfill.Canonical.PurchaseOrder, as: CanonicalPO
-  alias Backfill.Finance.OrderFilters
   alias Backfill.Inbound.Finance.PurchaseOrderWorkflow
   alias BackfillWeb.Canonical.PurchaseOrderLive.Data
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
-  alias BackfillWeb.Helpers.ListPage.SavedViews
   alias BackfillWeb.ListConfigs.PurchaseOrderListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
@@ -42,11 +40,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_date: 1, presence: 1]
 
-  @order_filters OrderFilters.spec(:purchase_orders)
-  @filter_spec @order_filters.fields
-
   use BackfillWeb.ListPage,
-    id_filters: @order_filters.ids,
     config_module: PurchaseOrderListConfig,
     resource_name: :purchase_orders,
     load_fn: :load_purchase_orders,
@@ -55,7 +49,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_po_detail,
     contract: Backfill.Contracts.Surface.PurchaseOrder,
-    saved_views: SavedViews.config(@order_filters, "/purchase-orders")
+    saved_views: {:purchase_orders, "/purchase-orders"}
 
   @impl true
   def mount(_params, _session, socket) do

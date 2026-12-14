@@ -27,10 +27,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
   alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
-  @filter_spec [search: "q", status: "status", source: "source", date_from: "from", date_to: "to"]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter, import_job_id: :import_job_id],
     config_module: PaymentListConfig,
     resource_name: :payments,
     load_fn: :load_payments,
@@ -40,27 +37,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
     selected_record_key: :selected_payment,
     load_detail_fn: {BackfillWeb.Canonical.PaymentLive.Data, :load_payment_detail},
     contract: Backfill.Contracts.Surface.Payment,
-    saved_views: %{
-      scope: :payments,
-      base_path: "/payments",
-      url_keys: %{
-        "search" => "q",
-        "status_filter" => "status",
-        "source_filter" => "source",
-        "date_from" => "from",
-        "date_to" => "to",
-        "customer_filter" => "customer_id"
-      },
-      filter_keys: %{
-        "search" => :search,
-        "status_filter" => :status,
-        "source_filter" => :source,
-        "date_from" => :date_from,
-        "date_to" => :date_to,
-        "customer_id" => {:assign, :customer_filter},
-        "import_job_id" => {:assign, :import_job_id}
-      }
-    }
+    saved_views: {:payments, "/payments"}
 
   @impl true
   def mount(params, _session, socket) do

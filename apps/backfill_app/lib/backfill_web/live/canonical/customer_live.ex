@@ -30,10 +30,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
   alias BackfillWeb.Live.Canonical.DirectoryForm
   import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
-  @filter_spec [search: "q", source: "source"]
-
   use BackfillWeb.ListPage,
-    id_filters: [import_job_id: :import_job_id],
     config_module: CustomerListConfig,
     resource_name: :customers,
     load_fn: :load_customers,
@@ -42,11 +39,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_customer_detail,
     contract: Backfill.Contracts.Surface.Customer,
-    saved_views: %{
-      scope: :customers,
-      base_path: "/customers",
-      filter_keys: %{"q" => :search, "source" => :source}
-    }
+    saved_views: {:customers, "/customers"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -169,9 +162,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
   # ============================================================================
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &DirectoryList.customers/4,
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :customers, &DirectoryList.customers/4)
   end
 
   defp load_customers(socket) do

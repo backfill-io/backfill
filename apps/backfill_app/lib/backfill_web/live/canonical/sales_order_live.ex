@@ -14,7 +14,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   alias Ash.Query
   alias Backfill.Contracts.ProjectionSupport
   alias Backfill.Documents.ListFilters
-  alias Backfill.Finance.OrderFilters
   alias Backfill.Resources.Finance.SalesOrder
   alias BackfillWeb.Canonical.SalesOrderLive.Form, as: SalesOrderForm
   alias BackfillWeb.Components.DocumentTable
@@ -31,18 +30,14 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   alias BackfillWeb.Components.TransactionTotalsPanel
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.Formatting
+  alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
-  alias BackfillWeb.Helpers.ListPage.SavedViews
   alias BackfillWeb.ListConfigs.SalesOrderListConfig
   alias BackfillWeb.Live.Canonical.{DocumentFormTotals, DocumentLineItems}
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
 
-  @order_filters OrderFilters.spec(:sales_orders)
-  @filter_spec @order_filters.fields
-
   use BackfillWeb.ListPage,
-    id_filters: @order_filters.ids,
     config_module: SalesOrderListConfig,
     resource_name: :sales_orders,
     load_fn: :load_sales_orders,
@@ -51,7 +46,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_sales_order_detail,
     selected_record_key: :sales_order,
-    saved_views: SavedViews.config(@order_filters, "/sales-orders")
+    saved_views: {:sales_orders, "/sales-orders"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -542,6 +537,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   end
 
   @impl true
+  def handle_event("filter_change", params, socket),
+    do: Events.apply_filters(socket, params, @filter_spec, &push_url_params/1)
+
+  def handle_event("clear_filters", _params, socket),
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1)
+
   def handle_event("close_detail", _params, socket) do
     {:noreply, push_navigate(socket, to: ~p"/sales-orders")}
   end

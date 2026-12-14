@@ -5,7 +5,8 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
   Horizontal filter bar matching the Ledger Explorer pattern.
 
   Provides a consistent filter UI with date ranges, select dropdowns,
-  search input, and a clear all button.
+  search input, and a clear all button. A list with a `:search` filter
+  gets a search input unless it has already configured one.
 
   ## Filter Config Example
 
@@ -46,7 +47,11 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
 
   def party_table_filters(assigns) do
     ~H"""
-    <.table_filters filters={@filters} filter_config={@filter_config}>
+    <.table_filters
+      filters={@filters}
+      filter_config={@filter_config}
+      extra_filter_count={if @value in [nil, ""], do: 0, else: 1}
+    >
       <:extra_filters>
         <div>
           <label class="block text-xs font-medium text-base-content/60 mb-1">{String.capitalize(@party)}</label>
@@ -84,14 +89,14 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
   slot(:actions, doc: "Right-aligned actions (export, etc.)")
 
   def table_filters(assigns) do
-    has_active_filters = has_active_filters?(assigns.filters, assigns.filter_config)
+    config = with_search(assigns.filter_config, assigns.filters)
 
     active_filter_count =
-      count_active_filters(assigns.filters, assigns.filter_config) + assigns.extra_filter_count
+      count_active_filters(assigns.filters, config) + assigns.extra_filter_count
 
     assigns =
       assigns
-      |> assign(:has_active_filters, has_active_filters || assigns.extra_filter_count > 0)
+      |> assign(:filter_config, config)
       |> assign(:active_filter_count, active_filter_count)
 
     ~H"""
@@ -119,7 +124,7 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
             {render_slot(@extra_filters)}
           <% end %>
 
-          <%= if @has_active_filters do %>
+          <%= if @active_filter_count > 0 do %>
             <div class="self-end">
               <button
                 type="button"
@@ -327,18 +332,13 @@ defmodule BackfillWeb.Components.ListPage.TableFilters do
     end)
   end
 
-  defp has_active_filters?(filters, config) do
-    Enum.any?(config, fn cfg ->
-      case cfg[:type] do
-        type when type in [:date_range, :date_range_picker] ->
-          value_present?(get_filter_value(filters, cfg[:from_key])) or
-            value_present?(get_filter_value(filters, cfg[:to_key]))
-
-        _ ->
-          value_present?(get_filter_value(filters, cfg[:key]))
-      end
-    end)
+  defp with_search(config, %{search: _}) do
+    if Enum.any?(config, &(&1[:key] in [:search, "search"])),
+      do: config,
+      else: [%{type: :search, key: :search} | config]
   end
+
+  defp with_search(config, _filters), do: config
 
   defp value_present?(nil), do: false
   defp value_present?(""), do: false

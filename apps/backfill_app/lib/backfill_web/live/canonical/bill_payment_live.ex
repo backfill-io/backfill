@@ -33,21 +33,12 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
   alias BackfillWeb.Helpers.ListPage.Pagination
-  alias BackfillWeb.Helpers.ListPage.UrlState
   alias BackfillWeb.ListConfigs.BillPaymentListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
 
-  @filter_spec [
-    status: "status",
-    source: "source",
-    date_from: {"from", :date},
-    date_to: {"to", :date}
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [vendor_id: :vendor_filter],
     config_module: BillPaymentListConfig,
     resource_name: :payments,
     load_fn: :load_payments,
@@ -55,19 +46,9 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     select_fn: :select_payment,
     clear_fn: :clear_selection,
     selected_record_key: :selected_payment,
+    push_url_replace: true,
     contract: Backfill.Contracts.Surface.BillPayment,
-    saved_views: %{
-      scope: :bill_payments,
-      base_path: "/bill-payments",
-      url_keys: %{"vendor_filter" => "vendor_id"},
-      filter_keys: %{
-        "vendor_id" => {:assign, :vendor_filter},
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:bill_payments, "/bill-payments"}
 
   @impl true
   def mount(params, _session, socket) do
@@ -721,7 +702,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.reset_filters(socket, [], &push_url_params/1, vendor_filter: nil)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1, vendor_filter: nil)
 
   # ============================================================================
   # Handle Info (from LiveComponents)
@@ -746,9 +727,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   # ============================================================================
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &PurchasingList.bill_payments/4,
-      vendor_id: socket.assigns[:vendor_filter]
-    )
+    Pagination.query(socket, :bill_payments, &PurchasingList.bill_payments/4)
   end
 
   defp load_payments(socket) do
@@ -794,19 +773,6 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   end
 
   defp group_records(records, _), do: records
-
-  # ============================================================================
-  # URL State Management
-  # ============================================================================
-
-  defp push_url_params(socket) do
-    params =
-      UrlState.build_list_params(socket, BillPaymentListConfig, @filter_spec)
-      |> Backfill.MapUtils.maybe_put("vendor_id", socket.assigns[:vendor_filter])
-
-    path = ~p"/bill-payments?#{params}"
-    push_patch(socket, to: path, replace: true)
-  end
 
   # ============================================================================
   # Helper Functions

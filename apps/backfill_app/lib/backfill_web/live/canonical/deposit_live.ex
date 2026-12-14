@@ -36,15 +36,6 @@ defmodule BackfillWeb.Canonical.DepositLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_date: 1, parse_decimal: 1, presence: 1]
 
-  @filter_spec [
-    search: "q",
-    account: "account",
-    status: "status",
-    source: "source",
-    date_from: "from",
-    date_to: "to"
-  ]
-
   use BackfillWeb.ListPage,
     config_module: DepositListConfig,
     resource_name: :deposits,
@@ -54,18 +45,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_deposit_detail,
     contract: Backfill.Contracts.Surface.Deposit,
-    saved_views: %{
-      scope: :deposits,
-      base_path: "/deposits",
-      filter_keys: %{
-        "q" => :search,
-        "account" => :account,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:deposits, "/deposits"}
 
   @impl true
   def mount(params, _session, socket) do

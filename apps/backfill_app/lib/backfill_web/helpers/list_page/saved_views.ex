@@ -38,16 +38,19 @@ defmodule BackfillWeb.Helpers.ListPage.SavedViews do
   import Phoenix.LiveView, only: [push_patch: 2, put_flash: 3]
 
   alias Backfill.Domains.Platform
+  alias Backfill.Finance.ListFilterSpec
 
-  @doc "Save list fields and separate ID assigns under their public URL keys."
+  @doc "Build the saved filter keys from the same fields and ID assigns used by the list."
   def config(spec, base_path) do
-    fields = Map.new(spec.fields, fn {key, url} -> {url, key} end)
+    fields =
+      Map.new(spec.fields, fn {key, _} -> {ListFilterSpec.saved_key(spec.scope, key), key} end)
+
     ids = Map.new(spec.ids, fn {id, name} -> {Atom.to_string(id), {:assign, name}} end)
 
     %{
       scope: spec.scope,
       base_path: base_path,
-      url_keys: spec.aliases,
+      list_filters: true,
       filter_keys: Map.merge(fields, ids)
     }
   end
@@ -82,27 +85,26 @@ defmodule BackfillWeb.Helpers.ListPage.SavedViews do
           Phoenix.LiveView.Socket.t()
   def load_saved_view(socket, %{"id" => view_id}, config) do
     base_path = Map.fetch!(config, :base_path)
-    url_keys = Map.get(config, :url_keys, %{})
 
     case Enum.find(socket.assigns.saved_views, &(&1.id == view_id)) do
       nil ->
         put_flash(socket, :error, "View not found")
 
       view ->
-        # If a view contains both formats, prefer a non-empty URL key over its alias.
-        filters = Map.reject(view.filters, fn {_key, value} -> value in [nil, ""] end)
-
-        params =
-          Map.new(filters, fn {key, value} ->
-            url_key = Map.get(url_keys, key, key)
-            {url_key, Map.get(filters, url_key, value)}
-          end)
+        params = url_params(config, view.filters)
 
         socket
         |> assign(:selected_view_id, view_id)
         |> push_patch(to: "#{base_path}?#{URI.encode_query(params)}")
     end
   end
+
+  @doc "Resolve saved and legacy filter names to the public keys used in the list URL."
+  def url_params(%{list_filters: true, scope: scope}, filters),
+    do: ListFilterSpec.url_params(scope, filters)
+
+  def url_params(_config, filters),
+    do: Map.reject(filters, fn {_key, value} -> value in [nil, ""] end)
 
   @doc """
   Handle the "save_current_view" event.

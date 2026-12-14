@@ -277,17 +277,7 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
 
   @doc "Apply a form's filter fields, preserving omitted values for partial submissions."
   def apply_filters(socket, params, spec, push_url, opts \\ []) do
-    previous = if opts[:replace], do: %{}, else: socket.assigns.filters
-
-    filters =
-      Map.new(spec, fn
-        {key, {_param, :date}} ->
-          {key, Parsing.parse_date(params[to_string(key)]) || previous[key]}
-
-        field ->
-          key = if is_atom(field), do: field, else: elem(field, 0)
-          {key, params[to_string(key)] || previous[key] || ""}
-      end)
+    filters = Map.new(spec, &filter_value(&1, params, socket.assigns.filters))
 
     updated =
       socket |> Phoenix.Component.assign(:filters, filters) |> Phoenix.Component.assign(:page, 1)
@@ -306,6 +296,17 @@ defmodule BackfillWeb.Helpers.ListPage.Events do
       end
 
     {:noreply, push_url.(updated)}
+  end
+
+  defp filter_value({key, {_param, :date}}, params, previous) do
+    case Map.fetch(params, to_string(key)) do
+      {:ok, value} -> {key, Parsing.parse_date(value)}
+      :error -> {key, previous[key]}
+    end
+  end
+
+  defp filter_value({key, _param}, params, previous) do
+    {key, params[to_string(key)] || previous[key] || ""}
   end
 
   def reset_filters(socket, spec, push_url, reset \\ []) do

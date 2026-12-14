@@ -37,16 +37,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
   alias BackfillWeb.Live.Canonical.TransactionCalculation
   import BackfillWeb.Helpers.ListPage.Parsing, only: [parse_date: 1, presence: 1]
 
-  @filter_spec [
-    status: "status",
-    category: "category",
-    source: "source",
-    date_from: {"from", :date},
-    date_to: {"to", :date}
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter],
     config_module: SalesReceiptListConfig,
     resource_name: :sales_receipts,
     load_fn: :load_sales_receipts,
@@ -57,19 +48,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
     load_detail_fn: :load_sales_receipt_detail,
     push_url_replace: true,
     contract: Backfill.Contracts.Surface.SalesReceipt,
-    saved_views: %{
-      scope: :sales_receipts,
-      base_path: "/sales-receipts",
-      url_keys: %{"customer_filter" => "customer_id"},
-      filter_keys: %{
-        "customer_id" => {:assign, :customer_filter},
-        "status" => :status,
-        "category" => :category,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:sales_receipts, "/sales-receipts"}
 
   @impl true
   def mount(params, _session, socket) do
@@ -244,7 +223,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.reset_filters(socket, [], &push_url_params/1, customer_filter: nil)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1, customer_filter: nil)
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) when tab in ["activity", "versions"],

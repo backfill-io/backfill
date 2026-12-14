@@ -16,6 +16,10 @@ defmodule Backfill.Contracts.ItemTypeNormalizer do
   @good_aliases MapSet.new(~w(good goods product inventory non_inventory non-inventory))
   @service_aliases MapSet.new(~w(service services))
 
+  @doc "Legacy stored type names equivalent to the normalized item type."
+  def aliases(:good), do: MapSet.to_list(@good_aliases)
+  def aliases(:service), do: MapSet.to_list(@service_aliases)
+
   def contract_string(nil), do: nil
   def contract_string(type) when is_atom(type), do: contract_string(Atom.to_string(type))
 

@@ -27,10 +27,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
   # ============================================================================
 
   def export_query(socket) do
-    Pagination.query(socket, &PurchasingList.expenses/4,
-      vendor_id: socket.assigns[:vendor_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :expenses, &PurchasingList.expenses/4)
   end
 
   def load_expenses(socket) do

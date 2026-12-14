@@ -24,10 +24,7 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &CreditList.credit_memos/4,
-      customer_id: socket.assigns[:customer_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :credit_memos, &CreditList.credit_memos/4)
   end
 
   def load_credit_memos(socket) do

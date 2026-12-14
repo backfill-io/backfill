@@ -57,6 +57,7 @@ defmodule BackfillWeb.ListConfigs.ExpenseListConfig do
         label: "Status",
         options: [{"All Status", ""} | M.status_filter_options()]
       },
+      %{type: :search, key: :category, label: "Category", placeholder: "Exact category"},
       %{
         type: :select,
         key: :source,

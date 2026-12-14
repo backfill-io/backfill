@@ -11,10 +11,19 @@ defmodule Backfill.Documents.ListFilters do
   alias Ash.Query
   alias Ash.Resource.Info
   alias Backfill.Documents.DateRange
+  alias Backfill.Finance.ListFilterSpec
+  alias Backfill.Resources.Finance.SalesReceipt
 
+  require Ash.Expr
   require Query
 
   @doc "Resolve a list or dataset status against the resource's allowed atoms."
+  def status_value(SalesReceipt, :approval_status, "closed"), do: :approved
+  def status_value(SalesReceipt, :approval_status, "pending"), do: :pending_approval
+
+  def status_value(resource, field, value) when is_atom(value) and not is_nil(value),
+    do: status_value(resource, field, Atom.to_string(value))
+
   def status_value(resource, field, value) when is_binary(value) and value != "" do
     allowed = Info.attribute(resource, field).constraints[:one_of]
     Enum.find(allowed, &(Atom.to_string(&1) == value))
@@ -34,30 +43,38 @@ defmodule Backfill.Documents.ListFilters do
   def import_job(query, value) when value in [nil, ""], do: query
   def import_job(query, value), do: Query.filter(query, metadata["import_job_id"] == ^value)
 
-  def document_search(query, value) when value in [nil, ""], do: query
+  def search(query, _scope, value) when value in [nil, ""], do: query
 
-  def document_search(query, search) do
-    pattern = "%#{search}%"
-    Query.filter(query, ilike(document_number, ^pattern) or ilike(source_id, ^pattern))
-  end
-
-  def document_search(query, value, _name_field) when value in [nil, ""], do: query
-
-  def document_search(query, search, name_field) do
+  def search(query, scope, search) do
     pattern = "%#{search}%"
 
-    Query.filter(
-      query,
-      ilike(document_number, ^pattern) or ilike(source_id, ^pattern) or
-        ilike(^Ash.Expr.ref(name_field), ^pattern)
-    )
+    expression =
+      Enum.reduce(ListFilterSpec.search_fields(scope), Ash.Expr.expr(false), fn field, acc ->
+        Ash.Expr.expr(^acc or ilike(^Ash.Expr.ref(field), ^pattern))
+      end)
+
+    Query.filter(query, ^expression)
   end
 
-  def payment_or_approval_status(query, value)
-      when value in ~w(paid unpaid partially_paid uncollectible),
-      do: equal(query, :payment_status, value)
+  def invoice_status(resource, value) do
+    case status_value(resource, :payment_status, value) do
+      nil -> {:approval_status, status_value(resource, :approval_status, value)}
+      status -> {:payment_status, status}
+    end
+  end
 
-  def payment_or_approval_status(query, value), do: filter_approval_status(query, value)
+  def payment_or_approval_status(query, value) do
+    {field, status} = invoice_status(query.resource, value)
+    equal(query, field, status)
+  end
+
+  @doc "An application status is displayed only for an approved credit."
+  def credit_status(resource, value) do
+    case status_value(resource, :application_status, value) do
+      nil -> {status_value(resource, :approval_status, value), nil}
+      status -> {:approved, status}
+    end
+  end
 
   def filter_status(query, value) when value in [nil, ""], do: query
   def filter_status(query, status), do: Ash.Query.do_filter(query, status: [eq: status])

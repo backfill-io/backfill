@@ -26,7 +26,6 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import DocumentEditor, only: [is_line_editor_event: 1]
 
   alias Backfill.Canonical.Quote, as: CanonicalQuote
-  alias Backfill.Finance.OrderFilters
   alias Backfill.Inbound.Finance.QuoteWorkflow
   alias Backfill.Platform.TransactionCalculator
   alias BackfillWeb.Canonical.QuoteLive.Data
@@ -34,7 +33,6 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
-  alias BackfillWeb.Helpers.ListPage.SavedViews
   alias BackfillWeb.ListConfigs.QuoteListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
@@ -44,11 +42,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [presence: 1]
 
-  @order_filters OrderFilters.spec(:quotes)
-  @filter_spec @order_filters.fields
-
   use BackfillWeb.ListPage,
-    id_filters: @order_filters.ids,
     config_module: QuoteListConfig,
     resource_name: :quotes,
     load_fn: :load_quotes,
@@ -57,7 +51,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_quote_detail,
     contract: Backfill.Contracts.Surface.Quote,
-    saved_views: SavedViews.config(@order_filters, "/quotes")
+    saved_views: {:quotes, "/quotes"}
 
   @impl true
   def mount(_params, _session, socket) do

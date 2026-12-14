@@ -9,12 +9,6 @@ defmodule BackfillWeb.ListPage do
 
   ## Usage
 
-      @saved_views_config %{
-        scope: :vendors,
-        base_path: "/vendors",
-        filter_keys: %{"search" => :search, "source" => :source}
-      }
-
       use BackfillWeb.ListPage,
         config_module: VendorListConfig,
         resource_name: :vendors,
@@ -22,7 +16,7 @@ defmodule BackfillWeb.ListPage do
         push_url_fn: :push_url_params,
         select_fn: :select_vendor,
         clear_fn: :clear_selection,
-        saved_views: @saved_views_config
+        saved_views: {:vendors, "/vendors"}
 
   ## Options
 
@@ -32,7 +26,7 @@ defmodule BackfillWeb.ListPage do
   - `:push_url_fn` - Name of private URL push function (required)
   - `:select_fn` - Name of private select function `fn(socket, id) -> socket` (required)
   - `:clear_fn` - Name of private clear function `fn(socket) -> socket` (required)
-  - `:saved_views` - Saved views config map (required)
+  - `:saved_views` - {scope, base_path} for finance lists or a custom config map
   - `:selected_record_key` - Atom for selected record assign (default: derived from resource_name)
   - `:load_detail_fn` - Name of private detail loading function, or `{Module, :function}` tuple.
     When provided, generates default `select_fn/2` and `clear_fn/1` implementations. (optional)
@@ -40,11 +34,12 @@ defmodule BackfillWeb.ListPage do
   - `:push_url_replace` - Whether to use `replace: true` on push_patch in push_url_fn (default: false)
   """
 
+  alias Backfill.Finance.ListFilterSpec
+
   alias BackfillWeb.Helpers.ListPage.{
     BulkActions,
     Events,
     Pagination,
-    Parsing,
     SavedViews,
     Selection,
     State,
@@ -55,6 +50,24 @@ defmodule BackfillWeb.ListPage do
   alias Phoenix.Component
   alias Plug.Conn.Query
 
+  defp filter_config(opts) do
+    case Keyword.fetch!(opts, :saved_views) do
+      {scope, base_path} when is_atom(scope) and is_binary(base_path) ->
+        quote do
+          spec = ListFilterSpec.spec(unquote(scope))
+          @filter_spec spec.fields
+          @_lp_id_filters spec.ids
+          @_lp_saved_views_config SavedViews.config(spec, unquote(base_path))
+        end
+
+      config ->
+        quote do
+          @_lp_id_filters unquote(Keyword.get(opts, :id_filters, []))
+          @_lp_saved_views_config unquote(config)
+        end
+    end
+  end
+
   defmacro __using__(opts) do
     config_module = Keyword.fetch!(opts, :config_module)
     resource_name = Keyword.fetch!(opts, :resource_name)
@@ -62,10 +75,8 @@ defmodule BackfillWeb.ListPage do
     push_url_fn = Keyword.fetch!(opts, :push_url_fn)
     select_fn = Keyword.fetch!(opts, :select_fn)
     clear_fn = Keyword.fetch!(opts, :clear_fn)
-    saved_views = Keyword.fetch!(opts, :saved_views)
     load_detail_fn = Keyword.get(opts, :load_detail_fn)
     push_url_replace = Keyword.get(opts, :push_url_replace, false)
-    id_filters = Keyword.get(opts, :id_filters, [])
     contract = Keyword.get(opts, :contract)
 
     selected_record_key =
@@ -79,13 +90,12 @@ defmodule BackfillWeb.ListPage do
     quote do
       # Store config in module attributes for @before_compile
       @_lp_config_module unquote(config_module)
-      @_lp_id_filters unquote(id_filters)
+      unquote(filter_config(opts))
       @_lp_resource_name unquote(resource_name)
       @_lp_load_fn unquote(load_fn)
       @_lp_push_url_fn unquote(push_url_fn)
       @_lp_select_fn unquote(select_fn)
       @_lp_clear_fn unquote(clear_fn)
-      @_lp_saved_views_config unquote(saved_views)
       @_lp_selected_record_key unquote(selected_record_key)
       @_lp_load_detail_fn unquote(Macro.escape(load_detail_fn))
       @_lp_push_url_replace unquote(push_url_replace)
@@ -102,7 +112,7 @@ defmodule BackfillWeb.ListPage do
         do:
           UrlState.parse_list_params(
             socket,
-            params,
+            Map.merge(params, SavedViews.url_params(@_lp_saved_views_config, params)),
             @_lp_config_module,
             @filter_spec,
             @_lp_id_filters
@@ -552,36 +562,9 @@ defmodule BackfillWeb.ListPage do
     quote do
       @impl true
       def handle_info({"filter_change", params}, socket) do
-        __lp_handle_filter_info__(params, socket)
-      end
-
-      defp __lp_handle_filter_info__(params, socket) do
-        filters =
-          Enum.into(@filter_spec, %{}, fn
-            {key, {_url_param, :date}} ->
-              case params[to_string(key)] do
-                nil -> {key, socket.assigns.filters[key]}
-                "" -> {key, nil}
-                val -> {key, Parsing.parse_date(val)}
-              end
-
-            {key, _url_param} ->
-              case params[to_string(key)] do
-                nil -> {key, socket.assigns.filters[key]}
-                "" -> {key, nil}
-                val -> {key, val}
-              end
-          end)
-
-        socket =
-          socket
-          |> Component.assign(:filters, filters)
-          |> Component.assign(:page, 1)
-          |> Component.assign(:selected_id, nil)
-          |> Component.assign(unquote(selected_record_key), nil)
-          |> unquote(push_url_fn)()
-
-        {:noreply, socket}
+        Events.apply_filters(socket, params, @filter_spec, &unquote(push_url_fn)(&1),
+          reset: [{:selected_id, nil}, {unquote(selected_record_key), nil}]
+        )
       end
     end
   end

@@ -34,14 +34,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
-  @filter_spec [
-    status: "status",
-    date_from: {"from", :date},
-    date_to: {"to", :date}
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter],
     config_module: RefundReceiptListConfig,
     resource_name: :refund_receipts,
     load_fn: :load_refund_receipts,
@@ -50,17 +43,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
     clear_fn: :clear_selection,
     selected_record_key: :selected_refund_receipt,
     load_detail_fn: :load_refund_receipt_detail,
-    saved_views: %{
-      scope: :refund_receipts,
-      base_path: "/refund-receipts",
-      url_keys: %{"customer_filter" => "customer_id"},
-      filter_keys: %{
-        "customer_id" => {:assign, :customer_filter},
-        "status" => :status,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:refund_receipts, "/refund-receipts"}
 
   @impl true
   def mount(params, _session, socket) do
@@ -247,7 +230,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive do
       Events.apply_filters(
         socket,
         params,
-        ~w(status date_from date_to)a,
+        @filter_spec,
         &push_url_params/1
       )
 

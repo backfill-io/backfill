@@ -24,6 +24,44 @@ defmodule Backfill.SavedViews.DatasetExecutorTest do
                )
     end
 
+    test "canonical documents combine subtype searches with inclusive accounting dates" do
+      tenant = tenant_fixture()
+      document_id = Ecto.UUID.generate()
+      type = "finance.invoice"
+
+      {:ok, _} =
+        create_version_from_payload(tenant.id, document_id, type, %{
+          "currency" => "USD",
+          "total_amount" => Decimal.new("100"),
+          "status" => "approved"
+        })
+
+      filters = %{
+        "doc_type" => type,
+        "search" => "APPROVED",
+        "date_from" => "2026-04-20",
+        "date_to" => "2026-04-20"
+      }
+
+      view = %{scope: :documents, filters: filters}
+
+      for search <- ["APPROVED", "invoice", ""] do
+        selected = %{view | filters: Map.put(filters, "search", search)}
+
+        assert {:ok, %{rows: [%{document_id: ^document_id}]}} =
+                 DatasetExecutor.execute(selected, tenant.id)
+      end
+
+      for override <- [
+            %{"search" => "rejected"},
+            %{"date_to" => "2026-04-19"},
+            %{"subtype_filter" => "draft"}
+          ] do
+        excluded = %{view | filters: Map.merge(filters, override)}
+        assert {:ok, %{rows: []}} = DatasetExecutor.execute(excluded, tenant.id)
+      end
+    end
+
     test "ledger entry datasets expose currency-safe totals and filter dimensions" do
       tenant = tenant_fixture(%{with_default_chart: true, functional_currency: "USD"})
       Repo.put_tenant(tenant.id)
@@ -85,7 +123,7 @@ defmodule Backfill.SavedViews.DatasetExecutorTest do
 
       assert {:ok, %{rows: [], total_count: 0}} =
                DatasetExecutor.execute(
-                 %{view | filters: %{"transaction_currency" => "JPY"}},
+                 %{view | filters: %{"transaction_currency" => "", "currency_filter" => "JPY"}},
                  tenant.id,
                  limit: 10,
                  offset: 0

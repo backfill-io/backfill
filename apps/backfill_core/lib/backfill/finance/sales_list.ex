@@ -28,7 +28,7 @@ defmodule Backfill.Finance.SalesList do
   def invoices(tenant_id, actor, filters, {field, direction}) do
     Invoice
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.document_search(filters[:search])
+    |> ListFilters.search(:invoices, filters[:search])
     |> ListFilters.payment_or_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_date_range(:document_date, filters[:date_from], filters[:date_to])
@@ -100,7 +100,7 @@ defmodule Backfill.Finance.SalesList do
   def quotes(tenant_id, actor, filters, sort) do
     Quote
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.document_search(filters[:search], :customer_name)
+    |> ListFilters.search(:quotes, filters[:search])
     |> ListFilters.filter_enum_status(:status, filters[:status])
     |> ListFilters.filter_approval_status(filters[:approval_status])
     |> ListFilters.filter_source(filters[:source])
@@ -113,7 +113,8 @@ defmodule Backfill.Finance.SalesList do
   def sales_receipts(tenant_id, actor, filters, {field, direction}) do
     SalesReceipt
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.equal(:approval_status, filters[:status])
+    |> ListFilters.search(:sales_receipts, filters[:search])
+    |> ListFilters.filter_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.equal(:category, filters[:category])
     |> ListFilters.filter_date_range(:receipt_date, filters[:date_from], filters[:date_to])
@@ -124,7 +125,9 @@ defmodule Backfill.Finance.SalesList do
   def refund_receipts(tenant_id, actor, filters, {field, direction}) do
     RefundReceipt
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.filter_status(filters[:status])
+    |> ListFilters.search(:refund_receipts, filters[:search])
+    |> ListFilters.filter_source(filters[:source])
+    |> ListFilters.filter_enum_status(:status, filters[:status])
     |> ListFilters.filter_datetime_range(:refund_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> sort_refund_receipt(field, direction)

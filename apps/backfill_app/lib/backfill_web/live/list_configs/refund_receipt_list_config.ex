@@ -64,6 +64,18 @@ defmodule BackfillWeb.ListConfigs.RefundReceiptListConfig do
         key: :status,
         label: "Status",
         options: [{"All Status", ""} | M.status_filter_options()]
+      },
+      %{
+        type: :select,
+        key: :source,
+        label: "Source",
+        options: [
+          {"All Sources", ""},
+          {"Manual", "manual"},
+          {"Stripe", "stripe"},
+          {"API", "api"},
+          {"CSV", "csv"}
+        ]
       }
     ]
   end

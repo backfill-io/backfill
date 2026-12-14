@@ -13,7 +13,7 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
 
     alias Backfill.{AccountsFixtures, TenantsFixtures}
     alias Backfill.Actor
-    alias Backfill.Domains.Ledger
+    alias Backfill.Domains.{Ledger, Procurement}
 
     alias Backfill.Inbound.Finance.{
       VendorBillWorkflow,
@@ -22,7 +22,9 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
 
     alias Backfill.Repo
     alias Backfill.Resources.{CanonicalMutation, DocumentEdge, LedgerMutationGroup}
-    alias Backfill.Resources.Finance.{VendorBill, VendorCredit}
+    alias Backfill.Resources.Finance.{Account, JournalEntryLine, VendorBill, VendorCredit}
+    alias Backfill.Testing.Audit.Reports
+    alias Backfill.Testing.StepAdapter
 
     setup do
       tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
@@ -198,6 +200,151 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
       assert after_credit.amount_remaining == before_credit.amount_remaining
       assert after_bill.amount_paid == before_bill.amount_paid
       assert after_bill.amount_remaining == before_bill.amount_remaining
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "AP reconciles unused vendor credit at each application and withdrawal cutoff",
+         context do
+      bill = post_bill!(context)
+      credit = create_credit!(context, "audit", "30")
+      drain!(context)
+
+      partial = apply_credit!(context, credit, bill, "12.50", ~U[2026-08-01 12:00:00.000000Z])
+
+      assert {:ok, withdrawn} =
+               VendorCreditWorkflow.unapply_credit(
+                 context.tenant,
+                 partial,
+                 bill.id,
+                 dated_opts(context, credit, :unapply, ~U[2026-08-03 12:00:00.000000Z])
+               )
+
+      drain!(context)
+      apply_credit!(context, withdrawn, bill, "30", ~U[2026-08-05 12:00:00.000000Z])
+
+      # Read every cutoff after full allocation. Today's remaining credit is zero.
+      assert ap_check(context, ~D[2026-07-29])["status"] == "passed"
+
+      for {date, gross, control, unused} <- [
+            {~D[2026-07-30], "100", "70", "30"},
+            {~D[2026-08-01], "87.50", "70", "17.50"},
+            {~D[2026-08-03], "100", "70", "30"},
+            {~D[2026-08-05], "70", "70", "0"}
+          ] do
+        check = ap_check(context, date)
+        assert Decimal.equal?(check["actual"]["aging_total"], gross)
+        assert Decimal.equal?(check["expected"]["ap_control"], control)
+        assert check["status"] == "passed", inspect({date, check})
+        assert Decimal.equal?(check["actual"]["unapplied_vendor_credits"], unused)
+        assert Decimal.equal?(check["actual"]["net_payables"], control)
+      end
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a credit can exceed open bills and an unposted draft is excluded", context do
+      tenant_id = context.tenant.id
+
+      draft =
+        Procurement.create_vendor_credit!(
+          %{
+            tenant_id: tenant_id,
+            vendor_id: context.vendor.id,
+            credit_date: ~D[2026-07-30],
+            currency: "EUR",
+            total_amount: Decimal.new("50")
+          },
+          tenant: tenant_id,
+          authorize?: false
+        )
+
+      assert draft.approval_status == :draft
+      create_credit!(context, "standalone", "30")
+      drain!(context)
+
+      check = ap_check(context, ~D[2026-07-30])
+      assert Decimal.equal?(check["actual"]["aging_total"], "0")
+      assert Decimal.equal?(check["expected"]["ap_control"], "-30")
+      assert check["status"] == "passed"
+      assert Decimal.equal?(check["actual"]["net_payables"], "-30")
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "unused vendor credit cannot hide a one-cent AP control error", context do
+      bill = post_bill!(context)
+      credit = create_credit!(context, "mismatch", "30")
+      drain!(context)
+      apply_credit!(context, credit, bill, "12.50", ~U[2026-08-01 12:00:00.000000Z])
+
+      tenant_id = context.tenant.id
+
+      Repo.with_tenant(tenant_id, fn ->
+        line_id =
+          Repo.one!(
+            from(line in JournalEntryLine,
+              join: account in Account,
+              on: account.id == line.account_id and account.tenant_id == ^tenant_id,
+              join: entry in assoc(line, :journal_entry),
+              where: line.tenant_id == ^tenant_id and account.slot == "ap",
+              where: entry.status == :posted and line.functional_credit_amount == 100,
+              select: line.id
+            )
+          )
+
+        assert {1, nil} =
+                 Repo.update_all(
+                   from(line in JournalEntryLine, where: line.id == ^line_id),
+                   inc: [functional_credit_amount: Decimal.new("0.01")]
+                 )
+      end)
+
+      check = ap_check(context, ~D[2026-08-01])
+      assert check["status"] == "failed"
+      assert Decimal.equal?(check["expected"]["ap_control"], "70.01")
+      assert Decimal.equal?(check["actual"]["aging_total"], "87.50")
+    end
+
+    defp post_bill!(context) do
+      draft = create_bill!(context, "audit", "100")
+      drain!(context)
+      provenance = command_provenance(:vendor_bill, :post, draft.id, Ecto.UUID.generate())
+
+      assert {:ok, posted} =
+               VendorBillWorkflow.process(context.tenant, draft,
+                 actor: context.actor,
+                 actor_provenance:
+                   Keyword.put(provenance, :accepted_at, ~U[2026-07-30 12:00:00.000000Z])
+               )
+
+      drain!(context)
+      posted
+    end
+
+    defp ap_check(context, date) do
+      id = context.tenant.id
+      Repo.with_tenant(id, fn -> Reports.ap_reconciles(id, date) end)
+    end
+
+    defp drain!(context) do
+      assert {:ok, _} = StepAdapter.run("jobs.drain", %{}, context)
+    end
+
+    defp dated_opts(context, credit, action, accepted_at) do
+      context.actor
+      |> actor_opts(credit.id, action, Ecto.UUID.generate())
+      |> put_in([:actor_provenance, :accepted_at], accepted_at)
+    end
+
+    defp apply_credit!(context, credit, bill, amount, accepted_at) do
+      assert {:ok, applied} =
+               VendorCreditWorkflow.apply_credit(
+                 context.tenant,
+                 credit,
+                 %{bill.id => Decimal.new(amount)},
+                 dated_opts(context, credit, :apply, accepted_at)
+               )
+
+      drain!(context)
+      applied
     end
 
     defp create_bill!(context, suffix, amount) do

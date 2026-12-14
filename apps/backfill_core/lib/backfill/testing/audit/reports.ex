@@ -5,7 +5,7 @@ defmodule Backfill.Testing.Audit.Reports do
 
   import Ecto.Query
 
-  alias Backfill.Ledger.Reports.{ApAging, ArAging, BalanceSheet, CashFlowStatement}
+  alias Backfill.Ledger.Reports.{AgingHistory, ApAging, ArAging, BalanceSheet, CashFlowStatement}
   alias Backfill.Ledger.Reports.{IncomeStatement, TrialBalance}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
@@ -39,20 +39,36 @@ defmodule Backfill.Testing.Audit.Reports do
     report = ApAging.generate(tenant_id, as_of)
     control = control_balance(tenant_id, "ap", as_of, :credit)
     report_total = report.functional_total_outstanding
-    passed? = report.functional_totals_complete? and Decimal.equal?(control, report_total)
+    unused = unapplied_vendor_credits(tenant_id, as_of, report.functional_currency)
+    complete? = report.functional_totals_complete? and not is_nil(unused)
+    net = if complete?, do: Decimal.sub(report_total, unused)
+    passed? = complete? and Decimal.equal?(control, net)
 
     Check.result("subledger.ap_reconciles", passed?,
       expected: %{ap_control: control},
       actual: %{
         aging_total: report_total,
-        functional_totals_complete: report.functional_totals_complete?
+        unapplied_vendor_credits: unused,
+        net_payables: net,
+        functional_totals_complete: complete?
       },
       message:
         if(passed?,
-          do: "AP aging reconciles to the account_id-backed AP control account",
-          else: "AP aging does not reconcile to the AP control account"
+          do: "Open bills less unapplied vendor credits reconcile to the AP control account",
+          else:
+            "Open bills less unapplied vendor credits do not reconcile to the AP control account"
         )
     )
+  end
+
+  # Issuance debits AP immediately. Applied amounts already reduce the bills
+  # in aging, so only the unused portion at this cutoff offsets open bills.
+  defp unapplied_vendor_credits(tenant_id, as_of, currency) do
+    {credits, history} = AgingHistory.open_documents(tenant_id, :vendor_credit, as_of)
+
+    if history.historical_complete? and Enum.all?(credits, &(&1.currency == currency)) do
+      Enum.reduce(credits, Decimal.new(0), &Decimal.add(&1.balance_due, &2))
+    end
   end
 
   @spec financial_statements_reconcile(String.t(), Date.t()) :: map()

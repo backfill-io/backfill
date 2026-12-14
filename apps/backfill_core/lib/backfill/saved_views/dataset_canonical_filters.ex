@@ -65,6 +65,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_refund_receipt_status(filters)
     |> maybe_filter_refund_receipt_date_from(filters)
     |> maybe_filter_refund_receipt_date_to(filters)
+    |> maybe_filter_customer(filters)
   end
 
   def apply_bill_payment_filters(query, filters) do

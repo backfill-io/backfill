@@ -13,6 +13,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
   alias Ash.Query
   alias Backfill.Contracts.ProjectionSupport
+  alias Backfill.Documents.ListFilters
   alias Backfill.Resources.Finance.SalesOrder
   alias BackfillWeb.Canonical.SalesOrderLive.Form, as: SalesOrderForm
   alias BackfillWeb.Components.DocumentTable
@@ -29,25 +30,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   alias BackfillWeb.Components.TransactionTotalsPanel
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.Formatting
-  alias BackfillWeb.Helpers.ListPage.Filtering
+  alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
   alias BackfillWeb.ListConfigs.SalesOrderListConfig
   alias BackfillWeb.Live.Canonical.{DocumentFormTotals, DocumentLineItems}
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
-
-  @filter_spec [search: "q", status: "status", source: "source", date_from: "from", date_to: "to"]
-  @status_values %{
-    "draft" => :draft,
-    "open" => :open,
-    "partially_fulfilled" => :partially_fulfilled,
-    "fulfilled" => :fulfilled,
-    "partially_invoiced" => :partially_invoiced,
-    "invoiced" => :invoiced,
-    "closed" => :closed,
-    "canceled" => :canceled,
-    "void" => :void
-  }
 
   use BackfillWeb.ListPage,
     config_module: SalesOrderListConfig,
@@ -58,17 +46,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_sales_order_detail,
     selected_record_key: :sales_order,
-    saved_views: %{
-      scope: :sales_orders,
-      base_path: "/sales-orders",
-      filter_keys: %{
-        "q" => :search,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:sales_orders, "/sales-orders"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -559,6 +537,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   end
 
   @impl true
+  def handle_event("filter_change", params, socket),
+    do: Events.apply_filters(socket, params, @filter_spec, &push_url_params/1)
+
+  def handle_event("clear_filters", _params, socket),
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1)
+
   def handle_event("close_detail", _params, socket) do
     {:noreply, push_navigate(socket, to: ~p"/sales-orders")}
   end
@@ -679,9 +663,9 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   defp apply_filters(query, filters) do
     query
     |> maybe_filter_search(filters[:search])
-    |> maybe_filter_status(filters[:status])
-    |> Filtering.filter_source(filters[:source])
-    |> Filtering.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
+    |> ListFilters.filter_enum_status(:status, filters[:status])
+    |> ListFilters.filter_source(filters[:source])
+    |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
   end
 
   defp maybe_filter_search(query, nil), do: query
@@ -695,16 +679,6 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
       ilike(document_number, ^like) or ilike(source_id, ^like) or
         exists(customer, tenant_id == ^query.tenant and ilike(name, ^like))
     )
-  end
-
-  defp maybe_filter_status(query, nil), do: query
-  defp maybe_filter_status(query, ""), do: query
-
-  defp maybe_filter_status(query, status) do
-    case Map.get(@status_values, status) do
-      nil -> query
-      status_atom -> Query.filter(query, status == ^status_atom)
-    end
   end
 
   defp apply_sort(query, sort_field, sort_dir) do

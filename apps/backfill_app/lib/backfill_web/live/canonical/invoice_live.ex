@@ -45,10 +45,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
   import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
-  @filter_spec [search: "q", status: "status", source: "source", date_from: "from", date_to: "to"]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter, import_job_id: :import_job_id],
     config_module: InvoiceListConfig,
     resource_name: :invoices,
     load_fn: :load_invoices,
@@ -57,27 +54,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_invoice_detail,
     contract: Backfill.Contracts.Surface.InvoiceProjectionMetadata,
-    saved_views: %{
-      scope: :invoices,
-      base_path: "/invoices",
-      url_keys: %{
-        "search" => "q",
-        "status_filter" => "status",
-        "source_filter" => "source",
-        "date_from" => "from",
-        "date_to" => "to",
-        "customer_filter" => "customer_id"
-      },
-      filter_keys: %{
-        "q" => :search,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to,
-        "customer_id" => {:assign, :customer_filter},
-        "import_job_id" => {:assign, :import_job_id}
-      }
-    }
+    saved_views: {:invoices, "/invoices"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -495,10 +472,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   # ============================================================================
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &SalesList.invoices/4,
-      customer_id: socket.assigns[:customer_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :invoices, &SalesList.invoices/4)
   end
 
   @doc """

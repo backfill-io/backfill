@@ -50,7 +50,11 @@ defmodule BackfillWeb.ListConfigs.DepositListConfig do
   end
 
   @impl true
-  def filter_config do
+  def filter_config, do: filter_config([])
+
+  def filter_config(accounts) do
+    options = [{"All Accounts", ""} | Enum.map(accounts, &{&1.name, &1.id})]
+
     [
       %{
         type: :date_range_picker,
@@ -75,7 +79,8 @@ defmodule BackfillWeb.ListConfigs.DepositListConfig do
           {"CSV", "csv"},
           {"API", "api"}
         ]
-      }
+      },
+      %{type: :select, key: :account, label: "Account", options: options}
     ]
   end
 

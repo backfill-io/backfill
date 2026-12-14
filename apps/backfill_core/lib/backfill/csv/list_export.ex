@@ -10,11 +10,22 @@ defmodule Backfill.Csv.ListExport do
   alias Backfill.Actor
   alias Backfill.Contracts.Surface
   alias Backfill.Csv.ResourceExporter
-  alias Backfill.Finance.{CashList, CreditList, DirectoryList, PurchasingList, SalesList}
 
-  @filter_keys ~w(search source status approval_status date_from date_to customer_id vendor_id import_job_id
-    from_acct to_acct category account type active)a
-  @filters Map.new(@filter_keys, &{Atom.to_string(&1), &1})
+  alias Backfill.Finance.{
+    CashList,
+    CreditList,
+    DirectoryList,
+    ListFilterSpec,
+    PurchasingList,
+    SalesList
+  }
+
+  # Jobs store query keys, including IDs, as JSON strings.
+  @filters for scope <- ListFilterSpec.scopes(),
+               scope != :accounts,
+               {key, _} <- ListFilterSpec.keys(scope),
+               into: %{},
+               do: {Atom.to_string(key), key}
 
   @sources %{
     "bank_transfers" => {Surface.BankTransfer, &CashList.bank_transfers/4},

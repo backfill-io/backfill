@@ -6,6 +6,7 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Domains.Ledger
+  alias Backfill.SavedViews.DatasetExecutor
 
   setup [:register_and_log_in_user]
 
@@ -97,6 +98,55 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
 
   describe "filtering" do
     setup :create_test_accounts
+
+    test "chart and account datasets agree on parent, source ID, subtype and slot filters", ctx do
+      child =
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: ctx.tenant.id,
+            source_system: "manual",
+            source_id: "petty-1",
+            name: "Petty Expenses",
+            code: "1010",
+            type: "asset",
+            sub_type: "bank",
+            slot: "bank",
+            parent_account_id: ctx.cash.id
+          },
+          tenant: ctx.tenant.id
+        )
+
+      for {params, expected} <- [
+            {%{"search" => "petty-1"}, [child.id]},
+            {%{"search" => "Test Cash Account"}, [ctx.cash.id, child.id]},
+            {%{"slot" => "unassigned", "sub_type" => "bank"}, [ctx.cash.id]},
+            {%{"slot" => "assigned", "type" => "asset"}, [child.id]},
+            {%{"slot" => "bank"}, [child.id]}
+          ] do
+        {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts?#{params}")
+
+        for account <- [ctx.cash, ctx.revenue, child] do
+          assert has_element?(view, "[phx-value-id='#{account.id}']") == account.id in expected
+        end
+
+        saved = %{scope: :accounts, filters: params}
+        assert {:ok, %{rows: rows}} = DatasetExecutor.execute(saved, ctx.tenant.id)
+        assert Enum.sort(Enum.map(rows, & &1["id"])) == Enum.sort(expected)
+      end
+    end
+
+    test "editing search keeps the active filter and exact slot from a saved URL", ctx do
+      {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts?active_filter=false&slot=bank")
+
+      view |> form("form[phx-change=filter_change]", search: "cash") |> render_change()
+      query = view |> assert_patch() |> URI.parse() |> Map.fetch!(:query)
+
+      assert URI.decode_query(query) == %{
+               "search" => "cash",
+               "active" => "false",
+               "slot" => "bank"
+             }
+    end
 
     test "filters by type via URL params", ctx do
       {:ok, _view, html} = live(ctx.conn, ~p"/ledger/accounts?type=asset")

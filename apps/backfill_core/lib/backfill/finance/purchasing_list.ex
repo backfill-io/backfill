@@ -8,8 +8,6 @@ defmodule Backfill.Finance.PurchasingList do
   alias Backfill.Documents.ListPage
   alias Backfill.Resources.Finance.{BillPayment, Expense, PurchaseOrder, VendorBill}
 
-  require Query
-
   @vendor_bill_sort_fields %{
     "document_date" => :document_date,
     "document_number" => :document_number,
@@ -47,7 +45,7 @@ defmodule Backfill.Finance.PurchasingList do
   def vendor_bills(tenant_id, actor, filters, sort) do
     VendorBill
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> bill_search(filters[:search])
+    |> ListFilters.search(:vendor_bills, filters[:search])
     |> ListFilters.payment_or_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_date_range(:document_date, filters[:date_from], filters[:date_to])
@@ -58,7 +56,8 @@ defmodule Backfill.Finance.PurchasingList do
   def bill_payments(tenant_id, actor, filters, sort) do
     BillPayment
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.filter_status(filters[:status])
+    |> ListFilters.search(:bill_payments, filters[:search])
+    |> ListFilters.filter_enum_status(:status, filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_date_range(:payment_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:vendor_id, filters[:vendor_id])
@@ -68,8 +67,9 @@ defmodule Backfill.Finance.PurchasingList do
   def expenses(tenant_id, actor, filters, sort) do
     Expense
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> expense_search(filters[:search])
-    |> ListFilters.equal(:approval_status, filters[:status])
+    |> ListFilters.search(:expenses, filters[:search])
+    |> ListFilters.equal(:category, filters[:category])
+    |> ListFilters.filter_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_date_range(:document_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:vendor_id, filters[:vendor_id])
@@ -80,26 +80,12 @@ defmodule Backfill.Finance.PurchasingList do
   def purchase_orders(tenant_id, actor, filters, sort) do
     PurchaseOrder
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> ListFilters.document_search(filters[:search])
+    |> ListFilters.search(:purchase_orders, filters[:search])
     |> ListFilters.filter_approval_status(filters[:status])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:vendor_id, filters[:vendor_id])
     |> ListFilters.import_job(filters[:import_job_id])
     |> ListPage.sort(sort, @purchase_order_sort_fields, :issued_at)
-  end
-
-  defp bill_search(query, value) when value in [nil, ""], do: query
-
-  defp bill_search(query, search) do
-    like = "%#{search}%"
-    Query.filter(query, ilike(document_number, ^like))
-  end
-
-  defp expense_search(query, value) when value in [nil, ""], do: query
-
-  defp expense_search(query, search) do
-    like = "%#{search}%"
-    Query.filter(query, ilike(vendor_name, ^like) or ilike(description, ^like))
   end
 end

@@ -9,6 +9,24 @@ defmodule BackfillWeb.Components.TableFiltersTest do
   alias BackfillWeb.CoreComponents
 
   describe "table_filters/1" do
+    test "a restored search is visible once and can be cleared" do
+      for config <- [[], [%{type: :search, key: :search}]] do
+        html =
+          render_component(&TableFilters.table_filters/1,
+            filters: %{search: "north"},
+            filter_config: config
+          )
+
+        assert html =~ ~s(phx-click="clear_filters")
+
+        assert ["north"] ==
+                 html
+                 |> LazyHTML.from_fragment()
+                 |> LazyHTML.query("input[name=search]")
+                 |> LazyHTML.attribute("value")
+      end
+    end
+
     test "collapses filters below tablet widths" do
       html =
         render_component(&TableFilters.table_filters/1,

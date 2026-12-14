@@ -25,9 +25,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &PurchasingList.vendor_bills/4,
-      vendor_id: socket.assigns[:vendor_filter]
-    )
+    Pagination.query(socket, :vendor_bills, &PurchasingList.vendor_bills/4)
   end
 
   def load_bills(socket) do

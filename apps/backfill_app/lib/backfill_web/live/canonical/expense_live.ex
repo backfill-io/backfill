@@ -30,17 +30,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [is_dimension_selection: 1, load_dimensions: 1]
 
-  @filter_spec [
-    search: "search",
-    status: "status",
-    category: "category",
-    source: "source",
-    date_from: {"from", :date},
-    date_to: {"to", :date}
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [vendor_id: :vendor_filter, import_job_id: :import_job_id],
     config_module: ExpenseListConfig,
     resource_name: :expenses,
     load_fn: :load_expenses,
@@ -49,20 +39,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
     clear_fn: :clear_selection,
     load_detail_fn: {BackfillWeb.Canonical.ExpenseLive.Data, :load_expense_detail},
     contract: Backfill.Contracts.Surface.Expense,
-    saved_views: %{
-      scope: :expenses,
-      base_path: "/expenses",
-      url_keys: %{"vendor_filter" => "vendor_id"},
-      filter_keys: %{
-        "vendor_id" => {:assign, :vendor_filter},
-        "search" => :search,
-        "status" => :status,
-        "category" => :category,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:expenses, "/expenses"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -185,14 +162,13 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
   def handle_event("filter_change", params, socket),
     do:
       Events.apply_filters(socket, params, @filter_spec, &push_url_params/1,
-        replace: true,
         reset: [selected_id: nil, selected_expense: nil],
         oldest_first: "pending"
       )
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.reset_filters(socket, [], &push_url_params/1, vendor_filter: nil)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1, vendor_filter: nil)
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) when tab in ["activity", "versions"],

@@ -4,491 +4,149 @@ defmodule Backfill.SavedViews.DatasetProjectionFilters do
   @moduledoc false
 
   alias Backfill.Contracts.ItemTypeNormalizer
-  alias Backfill.Contracts.Surface.VendorCreditStatus
+  alias Backfill.Documents.ListFilters
+  alias Backfill.Finance.ListFilterSpec
+  alias Backfill.Resources.Finance.{PurchaseOrder, Quote, SalesOrder, VendorCredit}
 
-  import Backfill.SavedViews.DatasetFilters,
-    only: [
-      filter_value: 2,
-      maybe_filter_customer: 2,
-      maybe_filter_source: 3,
-      maybe_filter_vendor: 3
-    ]
-
+  import Backfill.SavedViews.DatasetFilters
   import Ecto.Query
 
-  def apply_quote_filters(query, filters) do
+  def apply_quote_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:quotes, params)
+
     query
-    |> maybe_filter_quote_search(filters)
-    |> maybe_filter_customer(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_quote_status(filters)
-    |> maybe_filter_quote_approval_status(filters)
-    |> maybe_filter_quote_date_from(filters)
-    |> maybe_filter_quote_date_to(filters)
+    |> search(:quotes, filters.search)
+    |> filter_uuid(:customer_id, filters.customer_id)
+    |> filter_import_job(filters.import_job_id)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(Quote, :status, filters.status))
+    |> equal(
+      :approval_status,
+      ListFilters.status_value(Quote, :approval_status, filters.approval_status)
+    )
+    |> filter_datetime_range(:issued_at, filters.date_from, filters.date_to)
   end
 
-  def apply_purchase_order_filters(query, filters) do
+  def apply_purchase_order_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:purchase_orders, params)
+
     query
-    |> maybe_filter_purchase_order_search(filters)
-    |> maybe_filter_vendor(filters, :uuid)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_purchase_order_status(filters)
-    |> maybe_filter_purchase_order_date_from(filters)
-    |> maybe_filter_purchase_order_date_to(filters)
+    |> search(:purchase_orders, filters.search)
+    |> filter_uuid(:vendor_id, filters.vendor_id)
+    |> filter_import_job(filters.import_job_id)
+    |> equal(:source_system, filters.source)
+    |> equal(
+      :approval_status,
+      ListFilters.status_value(PurchaseOrder, :approval_status, filters.status)
+    )
+    |> filter_datetime_range(:issued_at, filters.date_from, filters.date_to)
   end
 
-  def apply_vendor_credit_filters(query, filters) do
+  def apply_sales_order_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:sales_orders, params)
+
     query
-    |> maybe_filter_vendor_credit_search(filters)
-    |> maybe_filter_vendor(filters, :uuid)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_vendor_credit_status(filters)
-    |> maybe_filter_vendor_credit_date_from(filters)
-    |> maybe_filter_vendor_credit_date_to(filters)
+    |> maybe_filter_sales_order_search(filters.search)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(SalesOrder, :status, filters.status))
+    |> filter_datetime_range(:issued_at, filters.date_from, filters.date_to)
   end
 
-  def apply_customer_filters(query, filters) do
+  def apply_vendor_credit_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:vendor_credits, params)
+    {approval, application} = ListFilters.credit_status(VendorCredit, filters.status)
+
     query
-    |> maybe_filter_entity_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
+    |> search(:vendor_credits, filters.search)
+    |> filter_uuid(:vendor_id, filters.vendor_id)
+    |> filter_import_job(filters.import_job_id)
+    |> equal(:source_system, filters.source)
+    |> equal(:approval_status, approval)
+    |> equal(:application_status, application)
+    |> filter_date_range(:document_date, filters.date_from, filters.date_to)
   end
 
-  def apply_vendor_filters(query, filters) do
+  def apply_customer_filters(query, params), do: party_filters(query, :customers, params)
+  def apply_vendor_filters(query, params), do: party_filters(query, :vendors, params)
+
+  defp party_filters(query, scope, params) do
+    filters = ListFilterSpec.from_saved(scope, params)
+
     query
-    |> maybe_filter_entity_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
+    |> search(scope, filters.search)
+    |> equal(:source_system, filters.source)
+    |> filter_import_job(filters.import_job_id)
   end
 
-  def apply_account_filters(query, filters) do
+  def apply_account_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:accounts, params)
+
     query
-    |> maybe_filter_account_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_account_type(filters)
-    |> maybe_filter_active_any_key(filters, ["active", "active_filter"])
-    |> maybe_filter_account_slot(filters)
+    |> account_search(filters.search)
+    |> equal(:source_system, filters.source)
+    |> equal(:type, filters.type)
+    |> equal(:sub_type, filters.sub_type)
+    |> active(filters.active)
+    |> slot(filters.slot)
   end
 
-  def apply_sales_order_filters(query, filters) do
+  def apply_item_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:items, params)
+
     query
-    |> maybe_filter_sales_order_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_sales_order_status(filters)
-    |> maybe_filter_sales_order_date_from(filters)
-    |> maybe_filter_sales_order_date_to(filters)
+    |> search(:items, filters.search)
+    |> item_type(filters.type)
+    |> active(filters.active)
   end
 
-  def apply_item_filters(query, filters) do
-    query
-    |> maybe_filter_item_search(filters)
-    |> maybe_filter_item_type(filters)
-    |> maybe_filter_active_any_key(filters, ["active", "active_filter"])
+  defp slot(query, "assigned"), do: where(query, [r], not is_nil(r.slot))
+  defp slot(query, "unassigned"), do: where(query, [r], is_nil(r.slot))
+  defp slot(query, value), do: equal(query, :slot, value)
+
+  defp account_search(query, nil), do: query
+
+  defp account_search(query, search) do
+    pattern = "%#{search}%"
+
+    where(
+      query,
+      [r, parent],
+      ilike(r.name, ^pattern) or ilike(r.code, ^pattern) or
+        ilike(r.source_id, ^pattern) or ilike(parent.name, ^pattern)
+    )
   end
 
-  defp maybe_filter_quote_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
+  defp maybe_filter_sales_order_search(query, nil), do: query
+
+  defp maybe_filter_sales_order_search(query, search) do
+    pattern = "%#{search}%"
+
+    where(
+      query,
+      [r, customer],
+      ilike(r.document_number, ^pattern) or ilike(r.source_id, ^pattern) or
+        ilike(customer.name, ^pattern)
+    )
+  end
+
+  defp item_type(query, value) do
+    case ItemTypeNormalizer.resource_atom(value) do
       nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.customer_name), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_quote_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_existing_atom(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_quote_approval_status(query, filters) do
-    case filter_value(filters, ["approval_status", "approval"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_existing_atom(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.approval_status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_quote_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_quote_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
-  end
-
-  defp maybe_filter_purchase_order_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.vendor_name), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_purchase_order_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_existing_atom(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.approval_status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_purchase_order_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_purchase_order_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
-  end
-
-  defp maybe_filter_vendor_credit_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.vendor_name), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_vendor_credit_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        apply_vendor_credit_status_filter(query, status)
-    end
-  end
-
-  defp apply_vendor_credit_status_filter(query, status) do
-    cond do
-      VendorCreditStatus.approval_filter?(status) ->
-        apply_vendor_credit_approval_status_filter(query, status)
-
-      VendorCreditStatus.application_filter?(status) ->
-        apply_vendor_credit_application_status_filter(query, status)
-
-      true ->
-        query
-    end
-  end
-
-  defp apply_vendor_credit_approval_status_filter(query, status) do
-    case VendorCreditStatus.parse_approval_status(status) do
-      nil -> query
-      status_atom -> where(query, [r], r.approval_status == ^status_atom)
-    end
-  end
-
-  defp apply_vendor_credit_application_status_filter(query, status) do
-    case VendorCreditStatus.parse_application_status(status) do
-      nil ->
-        query
-
-      status_atom ->
-        where(
-          query,
-          [r],
-          r.approval_status == ^:approved and r.application_status == ^status_atom
-        )
-    end
-  end
-
-  defp maybe_filter_vendor_credit_date_from(query, filters) do
-    maybe_filter_date_field_from(query, filters, ["date_from", "from"], :document_date)
-  end
-
-  defp maybe_filter_vendor_credit_date_to(query, filters) do
-    maybe_filter_date_field_to(query, filters, ["date_to", "to"], :document_date)
-  end
-
-  defp maybe_filter_entity_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        pattern = "%#{search}%"
-
-        where(
-          query,
-          [r],
-          ilike(r.name, ^pattern) or ilike(r.email, ^pattern) or ilike(r.source_id, ^pattern)
-        )
-    end
-  end
-
-  defp maybe_filter_account_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r, parent],
-          ilike(r.name, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.code), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", parent.name), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_account_type(query, filters) do
-    case filter_value(filters, ["type", "type_filter"]) do
-      nil ->
-        query
-
-      "" ->
         query
 
       type ->
-        where(query, [r], r.type == ^type)
-    end
-  end
-
-  defp maybe_filter_account_slot(query, filters) do
-    case filter_value(filters, ["slot", "slot_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      slot ->
-        where(query, [r], r.slot == ^slot)
-    end
-  end
-
-  defp maybe_filter_sales_order_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r, customer],
-          ilike(fragment("coalesce(?, '')", r.document_number), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", customer.name), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_sales_order_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_existing_atom(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_sales_order_date_from(query, filters) do
-    maybe_filter_datetime_field_from(query, filters, ["date_from", "from"], :issued_at)
-  end
-
-  defp maybe_filter_sales_order_date_to(query, filters) do
-    maybe_filter_datetime_field_to(query, filters, ["date_to", "to"], :issued_at)
-  end
-
-  defp maybe_filter_item_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        pattern = "%#{search}%"
+        aliases = ItemTypeNormalizer.aliases(type)
 
         where(
           query,
           [r],
-          ilike(r.name, ^pattern) or ilike(r.sku, ^pattern) or ilike(r.description, ^pattern)
+          r.item_type == ^type or
+            (is_nil(r.item_type) and fragment("lower(?)", r.type) in ^aliases)
         )
     end
   end
 
-  defp maybe_filter_item_type(query, filters) do
-    case filter_value(filters, ["type", "item_type", "type_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      type ->
-        case ItemTypeNormalizer.resource_atom(type) do
-          nil -> query
-          item_type -> where(query, [r], r.item_type == ^item_type)
-        end
-    end
-  end
-
-  defp maybe_filter_active_any_key(query, filters, keys) when is_list(keys) do
-    case filter_value(filters, keys) do
-      nil -> query
-      "true" -> where(query, [r], r.active == true)
-      "false" -> where(query, [r], r.active == false)
-      _ -> query
-    end
-  end
-
-  defp maybe_filter_date_field_from(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} -> where(query, [r], field(r, ^field) >= ^date)
-          _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_date_field_to(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} -> where(query, [r], field(r, ^field) <= ^date)
-          _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_datetime_field_from(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], field(r, ^field) >= ^day_start)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_datetime_field_to(query, filters, keys, field) do
-    case filter_value(filters, List.wrap(keys)) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
-            where(query, [r], field(r, ^field) <= ^day_end)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp parse_existing_atom(value) when is_binary(value) do
-    String.to_existing_atom(value)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp parse_existing_atom(_value), do: nil
+  defp active(query, value) when value in [true, "true"], do: equal(query, :active, true)
+  defp active(query, value) when value in [false, "false"], do: equal(query, :active, false)
+  defp active(query, _), do: query
 end

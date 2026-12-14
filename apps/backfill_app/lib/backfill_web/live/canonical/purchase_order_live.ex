@@ -40,16 +40,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_date: 1, presence: 1]
 
-  @filter_spec [
-    search: "q",
-    status: "status",
-    source: "source",
-    date_from: "from",
-    date_to: "to"
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [vendor_id: :vendor_filter, import_job_id: :import_job_id],
     config_module: PurchaseOrderListConfig,
     resource_name: :purchase_orders,
     load_fn: :load_purchase_orders,
@@ -58,19 +49,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_po_detail,
     contract: Backfill.Contracts.Surface.PurchaseOrder,
-    saved_views: %{
-      scope: :purchase_orders,
-      base_path: "/purchase-orders",
-      url_keys: %{"vendor_filter" => "vendor_id"},
-      filter_keys: %{
-        "vendor_id" => {:assign, :vendor_filter},
-        "q" => :search,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:purchase_orders, "/purchase-orders"}
 
   @impl true
   def mount(_params, _session, socket) do

@@ -33,16 +33,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
-  @filter_spec [
-    search: "search",
-    status: "status",
-    source: "source",
-    date_from: {"from", :date},
-    date_to: {"to", :date}
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [vendor_id: :vendor_filter],
     config_module: VendorBillListConfig,
     resource_name: :bills,
     load_fn: :load_bills,
@@ -52,19 +43,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
     selected_record_key: :selected_bill,
     load_detail_fn: :load_bill_detail,
     contract: Backfill.Contracts.Surface.VendorBill,
-    saved_views: %{
-      scope: :vendor_bills,
-      base_path: "/vendor-bills",
-      url_keys: %{"vendor_filter" => "vendor_id"},
-      filter_keys: %{
-        "vendor_id" => {:assign, :vendor_filter},
-        "search" => :search,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:vendor_bills, "/vendor-bills"}
 
   @impl true
   def mount(params, _session, socket) do
@@ -297,14 +276,13 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
   def handle_event("filter_change", params, socket),
     do:
       Events.apply_filters(socket, params, @filter_spec, &push_url_params/1,
-        replace: true,
         reset: [selected_id: nil, selected_bill: nil],
         oldest_first: "open"
       )
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.reset_filters(socket, [], &push_url_params/1, vendor_filter: nil)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1, vendor_filter: nil)
 
   @impl true
   def handle_event("select_record", %{"id" => id}, socket),

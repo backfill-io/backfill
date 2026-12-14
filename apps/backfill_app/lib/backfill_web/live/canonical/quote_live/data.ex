@@ -25,10 +25,7 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &SalesList.quotes/4,
-      customer_id: socket.assigns[:customer_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :quotes, &SalesList.quotes/4)
   end
 
   def load_quotes(socket) do

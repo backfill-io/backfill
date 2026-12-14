@@ -29,7 +29,7 @@ defmodule Backfill.Finance.CreditList do
   def credit_memos(tenant_id, actor, filters, sort) do
     CreditMemo
     |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
-    |> filter_common(filters)
+    |> filter_common(:credit_memos, filters)
     |> ListFilters.equal(:customer_id, filters[:customer_id])
     |> ListFilters.filter_datetime_range(:issued_at, filters[:date_from], filters[:date_to])
     |> ListPage.sort(sort, @credit_sort_fields, :issued_at)
@@ -38,7 +38,7 @@ defmodule Backfill.Finance.CreditList do
   def vendor_credits(tenant_id, actor, filters, sort) do
     VendorCredit
     |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
-    |> filter_common(filters)
+    |> filter_common(:vendor_credits, filters)
     |> ListFilters.equal(:vendor_id, filters[:vendor_id])
     |> ListFilters.filter_date_range(:document_date, filters[:date_from], filters[:date_to])
     |> ListPage.sort(sort, @credit_sort_fields, :credit_date)
@@ -113,20 +113,14 @@ defmodule Backfill.Finance.CreditList do
 
   def group(credits, _other, _party_key, _party_name), do: %{"All" => credits}
 
-  defp filter_common(query, filters) do
+  defp filter_common(query, scope, filters) do
+    {approval, application} = ListFilters.credit_status(query.resource, filters[:status])
+
     query
-    |> ListFilters.document_search(filters[:search])
-    |> filter_status(filters[:status])
+    |> ListFilters.search(scope, filters[:search])
+    |> ListFilters.equal(:approval_status, approval)
+    |> ListFilters.equal(:application_status, application)
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.import_job(filters[:import_job_id])
   end
-
-  defp filter_status(query, status) when status in [nil, ""], do: query
-  defp filter_status(query, "void"), do: Query.filter(query, approval_status == :void)
-
-  defp filter_status(%Query{resource: VendorCredit} = query, status)
-       when status not in ~w(open partially_applied applied),
-       do: ListFilters.equal(query, :approval_status, status)
-
-  defp filter_status(query, status), do: ListFilters.equal(query, :application_status, status)
 end

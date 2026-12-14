@@ -3,784 +3,193 @@
 defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   @moduledoc false
 
-  alias Backfill.Contracts.Canonical.CreditMemoStatus
+  alias Backfill.Documents.{DateRange, ListFilters}
+  alias Backfill.Finance.ListFilterSpec
   alias Backfill.Ledger.Explorer
+
+  alias Backfill.Resources.Finance.{
+    BankTransfer,
+    BillPayment,
+    CreditMemo,
+    Deposit,
+    Expense,
+    Invoice,
+    Payment,
+    RefundReceipt,
+    SalesReceipt,
+    VendorBill
+  }
+
   alias Backfill.SavedViews.DatasetFilters
 
-  import Backfill.SavedViews.DatasetFilters,
-    only: [
-      filter_value: 2,
-      maybe_filter_customer: 2,
-      maybe_filter_source: 3,
-      maybe_filter_vendor: 3
-    ]
-
+  import Backfill.SavedViews.DatasetFilters
   import Ecto.Query
-
-  @payment_statuses ~w(paid unpaid partially_paid uncollectible)a
-  @approval_statuses ~w(draft pending_approval approved rejected void)a
-  @expense_approval_statuses ~w(draft pending_approval approved rejected void)
 
   def apply_document_filters(query, filters) do
     query
-    |> maybe_filter_document_search(filters, "search")
-    |> maybe_filter_document_type(filters, "subtype_filter")
-    |> maybe_filter_status(filters, "status_filter")
-    |> maybe_filter_document_date_from(filters, "date_from")
-    |> maybe_filter_document_date_to(filters, "date_to")
+    |> document_search(filters["search"])
+    |> equal(:subtype, filters["subtype_filter"])
+    |> equal(:status, filters["status_filter"])
+    |> filter_date_range(:document_date, filters["date_from"], filters["date_to"])
   end
 
   def apply_ledger_entry_filters(query, filters) do
     Explorer.apply_filters(query, DatasetFilters.ledger_entries(filters))
   end
 
-  def apply_invoice_filters(query, filters) do
+  def apply_invoice_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:invoices, params)
+    {field, status} = ListFilters.invoice_status(Invoice, filters.status)
+
     query
-    |> maybe_filter_number_or_source_id(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_payment_or_approval_status(filters)
-    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
-    |> maybe_filter_customer(filters)
-    |> maybe_filter_import_job(filters)
+    |> search(:invoices, filters.search)
+    |> equal(:source_system, filters.source)
+    |> equal(field, status)
+    |> filter_date_range(:document_date, filters.date_from, filters.date_to)
+    |> filter_uuid(:customer_id, filters.customer_id)
+    |> filter_import_job(filters.import_job_id)
   end
 
-  def apply_credit_memo_filters(query, filters) do
+  def apply_credit_memo_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:credit_memos, params)
+    {approval, application} = ListFilters.credit_status(CreditMemo, filters.status)
+
     query
-    |> maybe_filter_number_or_source_id(filters)
-    |> maybe_filter_customer(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_credit_memo_status(filters)
-    |> maybe_filter_credit_memo_date_from(filters)
-    |> maybe_filter_credit_memo_date_to(filters)
+    |> search(:credit_memos, filters.search)
+    |> filter_uuid(:customer_id, filters.customer_id)
+    |> filter_import_job(filters.import_job_id)
+    |> equal(:source_system, filters.source)
+    |> equal(:approval_status, approval)
+    |> equal(:application_status, application)
+    |> filter_datetime_range(:issued_at, filters.date_from, filters.date_to)
   end
 
-  def apply_payment_filters(query, filters) do
+  def apply_payment_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:payments, params)
+
     query
-    |> maybe_filter_payment_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_payment_status(filters)
-    |> maybe_filter_payment_date_from(filters)
-    |> maybe_filter_payment_date_to(filters)
-    |> maybe_filter_customer(filters)
-    |> maybe_filter_import_job(filters)
+    |> payment_search(filters.search)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(Payment, :status, filters.status))
+    |> payment_date_range(filters.date_from, filters.date_to)
+    |> filter_uuid(:customer_id, filters.customer_id)
+    |> filter_import_job(filters.import_job_id)
   end
 
-  def apply_refund_receipt_filters(query, filters) do
+  def apply_refund_receipt_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:refund_receipts, params)
+
     query
-    |> maybe_filter_refund_receipt_search(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_refund_receipt_status(filters)
-    |> maybe_filter_refund_receipt_date_from(filters)
-    |> maybe_filter_refund_receipt_date_to(filters)
-    |> maybe_filter_customer(filters)
+    |> search(:refund_receipts, filters.search)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(RefundReceipt, :status, filters.status))
+    |> filter_datetime_range(:refund_date, filters.date_from, filters.date_to)
+    |> filter_uuid(:customer_id, filters.customer_id)
   end
 
-  def apply_bill_payment_filters(query, filters) do
+  def apply_bill_payment_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:bill_payments, params)
+
     query
-    |> maybe_filter_bill_payment_search(filters)
-    |> maybe_filter_vendor(filters, :string)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_bill_payment_status(filters)
-    |> filter_date_from(:payment_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:payment_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:bill_payments, filters.search)
+    |> filter_vendor(filters.vendor_id)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(BillPayment, :status, filters.status))
+    |> filter_date_range(:payment_date, filters.date_from, filters.date_to)
   end
 
-  def apply_transfer_filters(query, filters) do
+  def apply_transfer_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:transfers, params)
+
     query
-    |> maybe_filter_transfer_search(filters)
-    |> maybe_filter_transfer_from_account(filters)
-    |> maybe_filter_transfer_to_account(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_transfer_status(filters)
-    |> filter_date_from(:transfer_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:transfer_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:transfers, filters.search)
+    |> filter_uuid(:from_account_id, filters.from_acct)
+    |> filter_uuid(:to_account_id, filters.to_acct)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(BankTransfer, :status, filters.status))
+    |> filter_date_range(:transfer_date, filters.date_from, filters.date_to)
   end
 
-  def apply_deposit_filters(query, filters) do
+  def apply_deposit_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:deposits, params)
+
     query
-    |> maybe_filter_deposit_search(filters)
-    |> maybe_filter_deposit_account(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_deposit_status(filters)
-    |> filter_date_from(:deposit_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:deposit_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:deposits, filters.search)
+    |> filter_uuid(:deposit_to_account_id, filters.account)
+    |> equal(:source_system, filters.source)
+    |> equal(:status, ListFilters.status_value(Deposit, :status, filters.status))
+    |> filter_date_range(:deposit_date, filters.date_from, filters.date_to)
   end
 
-  def apply_sales_receipt_filters(query, filters) do
+  def apply_sales_receipt_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:sales_receipts, params)
+
     query
-    |> maybe_filter_sales_receipt_search(filters)
-    |> maybe_filter_customer(filters)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_sales_receipt_status(filters)
-    |> maybe_filter_sales_receipt_category(filters)
-    |> filter_date_from(:receipt_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:receipt_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:sales_receipts, filters.search)
+    |> filter_uuid(:customer_id, filters.customer_id)
+    |> equal(:source_system, filters.source)
+    |> equal(
+      :approval_status,
+      ListFilters.status_value(SalesReceipt, :approval_status, filters.status)
+    )
+    |> equal(:category, filters.category)
+    |> filter_date_range(:receipt_date, filters.date_from, filters.date_to)
   end
 
-  def apply_vendor_bill_filters(query, filters) do
+  def apply_vendor_bill_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:vendor_bills, params)
+    {field, status} = ListFilters.invoice_status(VendorBill, filters.status)
+
     query
-    |> maybe_filter_vendor_bill_search(filters)
-    |> maybe_filter_vendor(filters, :string)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_payment_or_approval_status(filters)
-    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:vendor_bills, filters.search)
+    |> filter_vendor(filters.vendor_id)
+    |> equal(:source_system, filters.source)
+    |> equal(field, status)
+    |> filter_date_range(:document_date, filters.date_from, filters.date_to)
   end
 
-  def apply_expense_filters(query, filters) do
+  def apply_expense_filters(query, params) do
+    filters = ListFilterSpec.from_saved(:expenses, params)
+
     query
-    |> maybe_filter_expense_search(filters)
-    |> maybe_filter_vendor(filters, :string)
-    |> maybe_filter_source(filters, ["source", "source_filter"])
-    |> maybe_filter_expense_status(filters)
-    |> maybe_filter_expense_category(filters)
-    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
+    |> search(:expenses, filters.search)
+    |> filter_vendor(filters.vendor_id)
+    |> filter_import_job(filters.import_job_id)
+    |> equal(:source_system, filters.source)
+    |> equal(
+      :approval_status,
+      ListFilters.status_value(Expense, :approval_status, filters.status)
+    )
+    |> equal(:category, filters.category)
+    |> filter_date_range(:document_date, filters.date_from, filters.date_to)
   end
 
-  defp maybe_filter_document_search(query, filters, key) do
-    case Map.get(filters, key) do
-      nil ->
-        query
+  defp payment_search(query, nil), do: query
 
-      "" ->
-        query
+  defp payment_search(query, search) do
+    pattern = "%#{search}%"
 
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_type, ^"%#{search}%") or ilike(r.subtype, ^"%#{search}%")
-        )
-    end
+    where(
+      query,
+      [r],
+      ilike(r.source_id, ^pattern) or ilike(r.invoice_id, ^pattern) or
+        ilike(fragment("?::text", r.customer_id), ^pattern)
+    )
   end
 
-  defp maybe_filter_import_job(query, filters) do
-    case filters["import_job_id"] do
-      value when value in [nil, ""] -> query
-      id -> where(query, [r], fragment("?->>'import_job_id' = ?", r.metadata, ^id))
-    end
+  defp payment_date_range(query, date_from, date_to) do
+    {from, until} = DateRange.utc_bounds(date_from, date_to)
+
+    query =
+      if from, do: where(query, [r], coalesce(r.occurred_at, r.inserted_at) >= ^from), else: query
+
+    if until, do: where(query, [r], coalesce(r.occurred_at, r.inserted_at) < ^until), else: query
   end
 
-  defp maybe_filter_payment_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
+  defp document_search(query, value) when value in [nil, ""], do: query
 
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or ilike(r.invoice_id, ^"%#{search}%") or
-            ilike(fragment("?::text", r.customer_id), ^"%#{search}%")
-        )
-    end
+  defp document_search(query, value) do
+    pattern = "%#{value}%"
+    where(query, [r], ilike(r.document_type, ^pattern) or ilike(r.subtype, ^pattern))
   end
-
-  defp maybe_filter_payment_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_payment_status(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_bill_payment_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.payment_number), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.bill_id), ^"%#{search}%") or
-            ilike(r.vendor_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_refund_receipt_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.reason), ^"%#{search}%") or
-            ilike(r.source_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_refund_receipt_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_existing_atom(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_refund_receipt_date_from(query, filters) do
-    case filter_value(filters, ["date_from", "from"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], r.refund_date >= ^day_start)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_refund_receipt_date_to(query, filters) do
-    case filter_value(filters, ["date_to", "to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      value ->
-        case Date.from_iso8601(value) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
-            where(query, [r], r.refund_date <= ^day_end)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_bill_payment_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_bill_payment_status(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_deposit_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.document_number), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_deposit_account(query, filters) do
-    case filters["account"] do
-      id when id in [nil, ""] ->
-        query
-
-      id ->
-        case Ecto.UUID.cast(id) do
-          {:ok, uuid} -> where(query, [r], r.deposit_to_account_id == ^uuid)
-          :error -> where(query, false)
-        end
-    end
-  end
-
-  defp maybe_filter_deposit_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_deposit_status(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_transfer_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.transfer_number), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.memo), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_transfer_from_account(query, filters) do
-    case filter_value(filters, ["from_acct", "from_account_id"]) do
-      nil -> query
-      "" -> query
-      account_id -> where(query, [r], r.from_account_id == ^account_id)
-    end
-  end
-
-  defp maybe_filter_transfer_to_account(query, filters) do
-    case filter_value(filters, ["to_acct", "to_account_id"]) do
-      nil -> query
-      "" -> query
-      account_id -> where(query, [r], r.to_account_id == ^account_id)
-    end
-  end
-
-  defp maybe_filter_transfer_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_transfer_status(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_sales_receipt_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.document_number), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.customer_name), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.description), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_sales_receipt_status(query, filters) do
-    case filter_value(filters, ["status", "approval_status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        case parse_sales_receipt_status(status) do
-          nil -> query
-          status_atom -> where(query, [r], r.approval_status == ^status_atom)
-        end
-    end
-  end
-
-  defp maybe_filter_sales_receipt_category(query, filters) do
-    case filter_value(filters, ["category", "category_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      category ->
-        where(query, [r], r.category == ^category)
-    end
-  end
-
-  defp maybe_filter_number_or_source_id(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or ilike(r.source_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_credit_memo_status(query, filters) do
-    case filter_value(filters, ["status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        apply_credit_memo_status_filter(query, status)
-    end
-  end
-
-  defp apply_credit_memo_status_filter(query, status) do
-    cond do
-      CreditMemoStatus.approval_filter?(status) ->
-        apply_credit_memo_approval_status_filter(query, status)
-
-      CreditMemoStatus.application_filter?(status) ->
-        apply_credit_memo_application_status_filter(query, status)
-
-      true ->
-        query
-    end
-  end
-
-  defp apply_credit_memo_approval_status_filter(query, status) do
-    case CreditMemoStatus.parse_approval_status(status) do
-      nil -> query
-      status_atom -> where(query, [r], r.approval_status == ^status_atom)
-    end
-  end
-
-  defp apply_credit_memo_application_status_filter(query, status) do
-    case CreditMemoStatus.parse_application_status(status) do
-      nil ->
-        query
-
-      status_atom ->
-        where(
-          query,
-          [r],
-          r.approval_status == ^:approved and r.application_status == ^status_atom
-        )
-    end
-  end
-
-  defp maybe_filter_vendor_bill_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.document_number, ^"%#{search}%") or ilike(r.source_id, ^"%#{search}%") or
-            ilike(r.vendor_id, ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_payment_or_approval_status(query, filters) do
-    case parse_existing_atom(filter_value(filters, ["status", "status_filter"])) do
-      status when status in @payment_statuses -> where(query, [r], r.payment_status == ^status)
-      status when status in @approval_statuses -> where(query, [r], r.approval_status == ^status)
-      _ -> query
-    end
-  end
-
-  defp maybe_filter_expense_search(query, filters) do
-    case filter_value(filters, ["q", "search"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      search ->
-        where(
-          query,
-          [r],
-          ilike(r.source_id, ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.vendor_name), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.description), ^"%#{search}%") or
-            ilike(fragment("coalesce(?, '')", r.category), ^"%#{search}%")
-        )
-    end
-  end
-
-  defp maybe_filter_expense_status(query, filters) do
-    case filter_value(filters, ["status", "approval_status", "status_filter"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      status ->
-        if status in @expense_approval_statuses do
-          status_atom = String.to_existing_atom(status)
-          where(query, [r], r.approval_status == ^status_atom)
-        else
-          query
-        end
-    end
-  end
-
-  defp maybe_filter_expense_category(query, filters) do
-    case filter_value(filters, ["category", "category_filter"]) do
-      nil -> query
-      "" -> query
-      category -> where(query, [r], r.category == ^category)
-    end
-  end
-
-  defp maybe_filter_document_type(query, filters, key) do
-    case Map.get(filters, key) do
-      nil -> query
-      "" -> query
-      subtype -> where(query, [r], r.subtype == ^subtype)
-    end
-  end
-
-  defp maybe_filter_document_date_from(query, filters, key) do
-    case Map.get(filters, key) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} -> where(query, [r], r.document_date >= ^date)
-          _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_document_date_to(query, filters, key) do
-    case Map.get(filters, key) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} -> where(query, [r], r.document_date <= ^date)
-          _ -> query
-        end
-    end
-  end
-
-  defp maybe_filter_status(query, filters, key) when is_binary(key) do
-    case Map.get(filters, key) do
-      nil -> query
-      "" -> query
-      status -> where(query, [r], r.status == ^status)
-    end
-  end
-
-  defp maybe_filter_status(query, filters, keys) when is_list(keys) do
-    case filter_value(filters, keys) do
-      nil -> query
-      "" -> query
-      status -> where(query, [r], r.status == ^status)
-    end
-  end
-
-  defp maybe_filter_payment_date_from(query, filters) do
-    case filter_value(filters, ["from", "date_from"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], coalesce(r.occurred_at, r.inserted_at) >= ^datetime)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_payment_date_to(query, filters) do
-    case filter_value(filters, ["to", "date_to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            next_day = DateTime.new!(Date.add(date, 1), ~T[00:00:00], "Etc/UTC")
-            where(query, [r], coalesce(r.occurred_at, r.inserted_at) < ^next_day)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_credit_memo_date_from(query, filters) do
-    case filter_value(filters, ["date_from", "from"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], r.issued_at >= ^datetime)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp maybe_filter_credit_memo_date_to(query, filters) do
-    case filter_value(filters, ["date_to", "to"]) do
-      nil ->
-        query
-
-      "" ->
-        query
-
-      date_str ->
-        case Date.from_iso8601(date_str) do
-          {:ok, date} ->
-            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
-            where(query, [r], r.issued_at <= ^day_end)
-
-          _ ->
-            query
-        end
-    end
-  end
-
-  defp parse_payment_status("pending"), do: :pending
-  defp parse_payment_status("completed"), do: :completed
-  defp parse_payment_status("failed"), do: :failed
-  defp parse_payment_status("refunded"), do: :refunded
-  defp parse_payment_status("void"), do: :void
-  defp parse_payment_status(_), do: nil
-
-  defp parse_bill_payment_status("pending"), do: :pending
-  defp parse_bill_payment_status("completed"), do: :completed
-  defp parse_bill_payment_status("void"), do: :void
-  defp parse_bill_payment_status(_), do: nil
-
-  defp parse_transfer_status("draft"), do: :draft
-  defp parse_transfer_status("approved"), do: :approved
-  defp parse_transfer_status("void"), do: :void
-  defp parse_transfer_status(_), do: nil
-
-  defp parse_deposit_status("pending"), do: :pending
-  defp parse_deposit_status("deposited"), do: :deposited
-  defp parse_deposit_status("void"), do: :void
-  defp parse_deposit_status(_), do: nil
-
-  defp parse_sales_receipt_status("closed"), do: :approved
-  defp parse_sales_receipt_status("approved"), do: :approved
-  defp parse_sales_receipt_status("pending"), do: :pending_approval
-  defp parse_sales_receipt_status("pending_approval"), do: :pending_approval
-  defp parse_sales_receipt_status("draft"), do: :draft
-  defp parse_sales_receipt_status("rejected"), do: :rejected
-  defp parse_sales_receipt_status("void"), do: :void
-  defp parse_sales_receipt_status(_), do: nil
-
-  defp parse_existing_atom(value) when is_binary(value) do
-    String.to_existing_atom(value)
-  rescue
-    ArgumentError -> nil
-  end
-
-  defp parse_existing_atom(_value), do: nil
-
-  defp filter_date_from(query, field, value) when is_binary(value) do
-    case Date.from_iso8601(value) do
-      {:ok, date} -> where(query, [r], field(r, ^field) >= ^date)
-      _ -> query
-    end
-  end
-
-  defp filter_date_from(query, _field, _value), do: query
-
-  defp filter_date_to(query, field, value) when is_binary(value) do
-    case Date.from_iso8601(value) do
-      {:ok, date} -> where(query, [r], field(r, ^field) <= ^date)
-      _ -> query
-    end
-  end
-
-  defp filter_date_to(query, _field, _value), do: query
 end

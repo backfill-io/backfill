@@ -30,8 +30,6 @@ defmodule BackfillWeb.Canonical.ItemLive do
   import Backfill.MapUtils, only: [maybe_put: 3]
   import BackfillWeb.Helpers.ListPage.Parsing, only: [presence: 1, parse_decimal: 1]
 
-  @filter_spec [search: "q", type: "type", active: "active"]
-
   use BackfillWeb.ListPage,
     config_module: ItemListConfig,
     resource_name: :items,
@@ -41,11 +39,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
     clear_fn: :clear_selection,
     selected_record_key: :item,
     contract: Backfill.Contracts.Surface.Item,
-    saved_views: %{
-      scope: :items,
-      base_path: "/items",
-      filter_keys: %{"q" => :search, "type" => :type, "active" => :active}
-    }
+    saved_views: {:items, "/items"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -182,13 +176,12 @@ defmodule BackfillWeb.Canonical.ItemLive do
   def handle_event("filter_change", params, socket),
     do:
       Events.apply_filters(socket, params, @filter_spec, &push_url_params/1,
-        replace: true,
         reset: [selected_id: nil, item: nil, panel_mode: nil]
       )
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.reset_filters(socket, [], &push_url_params/1)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1)
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) when tab in ["activity", "versions"] do
@@ -311,7 +304,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
   # ============================================================================
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &DirectoryList.items/4)
+    Pagination.query(socket, :items, &DirectoryList.items/4)
   end
 
   defp load_items(socket) do

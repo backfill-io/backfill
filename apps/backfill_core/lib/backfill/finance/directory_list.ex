@@ -4,6 +4,7 @@ defmodule Backfill.Finance.DirectoryList do
   @moduledoc "Actor-scoped list and export queries for customers, vendors, items and the chart of accounts."
 
   alias Ash.Query
+  alias Backfill.Contracts.ItemTypeNormalizer
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
   alias Backfill.Permissions
@@ -34,10 +35,11 @@ defmodule Backfill.Finance.DirectoryList do
 
     query =
       base
-      |> ListFilters.equal(:type, filters.type_filter)
-      |> ListFilters.filter_source(filters.source_filter)
-      |> ListFilters.equal(:sub_type, filters.sub_type_filter)
-      |> filter_slot(filters.slot_filter)
+      |> ListFilters.equal(:type, filters.type)
+      |> ListFilters.filter_source(filters.source)
+      |> ListFilters.equal(:sub_type, filters.sub_type)
+      |> filter_slot(filters.slot)
+      |> maybe_filter_active(filters.active)
       |> account_search(filters.search)
 
     accounts = query |> Query.sort([sort]) |> Ash.read!()
@@ -117,13 +119,18 @@ defmodule Backfill.Finance.DirectoryList do
 
   defp filter_slot(query, "assigned"), do: Query.filter(query, not is_nil(slot))
   defp filter_slot(query, "unassigned"), do: Query.filter(query, is_nil(slot))
-  defp filter_slot(query, _), do: query
+  defp filter_slot(query, value), do: ListFilters.equal(query, :slot, value)
 
   defp account_search(query, value) when value in [nil, ""], do: query
 
   defp account_search(query, search) do
     pattern = "%#{search}%"
-    Query.filter(query, ilike(name, ^pattern) or ilike(code, ^pattern))
+
+    Query.filter(
+      query,
+      ilike(name, ^pattern) or ilike(code, ^pattern) or ilike(source_id, ^pattern) or
+        ilike(parent_account.name, ^pattern)
+    )
   end
 
   @recent_documents %{
@@ -283,7 +290,7 @@ defmodule Backfill.Finance.DirectoryList do
   def customers(tenant_id, actor, filters, {field, direction}) do
     Customer
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> party_search(filters[:search])
+    |> ListFilters.search(:customers, filters[:search])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.import_job(filters[:import_job_id])
     |> sort_customer(field, direction)
@@ -292,7 +299,7 @@ defmodule Backfill.Finance.DirectoryList do
   def vendors(tenant_id, actor, filters, sort) do
     Vendor
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
-    |> party_search(filters[:search])
+    |> ListFilters.search(:vendors, filters[:search])
     |> ListFilters.filter_source(filters[:source])
     |> ListFilters.import_job(filters[:import_job_id])
     |> ListPage.sort(sort, @vendor_sort_fields, :name)
@@ -303,15 +310,8 @@ defmodule Backfill.Finance.DirectoryList do
     |> Query.for_read(:read, %{}, actor: actor, tenant: tenant_id)
     |> maybe_filter_type(filters[:type])
     |> maybe_filter_active(filters[:active])
-    |> item_search(filters[:search])
+    |> ListFilters.search(:items, filters[:search])
     |> ListPage.sort(sort, @item_sort_fields, :name)
-  end
-
-  defp party_search(query, value) when value in [nil, ""], do: query
-
-  defp party_search(query, search) do
-    like = "%#{search}%"
-    Query.filter(query, ilike(name, ^like) or ilike(email, ^like))
   end
 
   defp sort_customer(query, sort_field, sort_dir) do
@@ -321,26 +321,26 @@ defmodule Backfill.Finance.DirectoryList do
     ArgumentError -> Query.sort(query, [{:name, :asc}])
   end
 
-  defp item_search(query, value) when value in [nil, ""], do: query
+  defp maybe_filter_type(query, value) do
+    case ItemTypeNormalizer.resource_atom(value) do
+      nil ->
+        query
 
-  defp item_search(query, search) do
-    like = "%#{search}%"
-    Query.filter(query, ilike(name, ^like) or ilike(sku, ^like) or ilike(description, ^like))
+      type ->
+        aliases = ItemTypeNormalizer.aliases(type)
+
+        Query.filter(
+          query,
+          item_type == ^type or (is_nil(item_type) and fragment("lower(?)", type) in ^aliases)
+        )
+    end
   end
 
-  defp maybe_filter_type(query, ""), do: query
+  defp maybe_filter_active(query, value) when value in [true, "true"],
+    do: Query.filter(query, active == true)
 
-  defp maybe_filter_type(query, "service"), do: Query.filter(query, item_type == :service)
-
-  defp maybe_filter_type(query, "good"), do: Query.filter(query, item_type == :good)
-
-  defp maybe_filter_type(query, _type), do: query
-
-  defp maybe_filter_active(query, ""), do: query
-
-  defp maybe_filter_active(query, "true"), do: Query.filter(query, active == true)
-
-  defp maybe_filter_active(query, "false"), do: Query.filter(query, active == false)
+  defp maybe_filter_active(query, value) when value in [false, "false"],
+    do: Query.filter(query, active == false)
 
   defp maybe_filter_active(query, _), do: query
 end

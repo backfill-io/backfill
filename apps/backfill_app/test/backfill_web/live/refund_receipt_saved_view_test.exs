@@ -21,7 +21,14 @@ defmodule BackfillWeb.RefundReceiptSavedViewTest do
     match = receipt(tenant, customer, "RR-1", :succeeded)
     other_customer = receipt(tenant, other, "RR-2", :succeeded)
     other_status = receipt(tenant, customer, "RR-3", :pending)
-    params = %{"customer_id" => customer.id, "status" => "succeeded"}
+    other_reason = receipt(tenant, customer, "RR-4", :succeeded, "duplicate")
+
+    params = %{
+      "customer_id" => customer.id,
+      "status" => "succeeded",
+      "q" => "requested",
+      "source" => "api"
+    }
 
     {:ok, view, _} = live(conn, ~p"/refund-receipts?#{params}")
     view |> element("button[phx-click=open_save_view_modal]") |> render_click()
@@ -47,10 +54,13 @@ defmodule BackfillWeb.RefundReceiptSavedViewTest do
 
     query = reloaded |> assert_patch() |> URI.parse() |> Map.fetch!(:query)
     assert URI.decode_query(query) == params
+    assert has_element?(reloaded, "input[name=search][value=requested]")
+    assert has_element?(reloaded, "select[name=source] option[value=api][selected]")
 
     assert has_element?(reloaded, "tr[phx-value-id='#{match.id}']")
     refute has_element?(reloaded, "tr[phx-value-id='#{other_customer.id}']")
     refute has_element?(reloaded, "tr[phx-value-id='#{other_status.id}']")
+    refute has_element?(reloaded, "tr[phx-value-id='#{other_reason.id}']")
 
     assert {:ok, %{rows: [row], total_count: 1}} = DatasetExecutor.execute(saved, tenant.id)
     assert row["document_number"] == "RR-1"
@@ -69,7 +79,7 @@ defmodule BackfillWeb.RefundReceiptSavedViewTest do
     )
   end
 
-  defp receipt(tenant, customer, number, status) do
+  defp receipt(tenant, customer, number, status, reason \\ "requested_by_customer") do
     create_refund_receipt!(
       %{
         tenant_id: tenant.id,
@@ -78,7 +88,7 @@ defmodule BackfillWeb.RefundReceiptSavedViewTest do
         document_number: number,
         customer_id: customer.id,
         status: status,
-        reason: "requested_by_customer",
+        reason: reason,
         currency: "USD",
         total_amount: Decimal.new("25.00"),
         refund_date: ~U[2026-04-12 09:30:00Z]

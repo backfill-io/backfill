@@ -22,9 +22,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
   # ============================================================================
 
   defp list_query(socket) do
-    Pagination.query(socket, &SalesList.refund_receipts/4,
-      customer_id: socket.assigns[:customer_filter]
-    )
+    Pagination.query(socket, :refund_receipts, &SalesList.refund_receipts/4)
   end
 
   def load_refund_receipts(socket) do

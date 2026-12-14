@@ -23,10 +23,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &PurchasingList.purchase_orders/4,
-      vendor_id: socket.assigns[:vendor_filter],
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :purchase_orders, &PurchasingList.purchase_orders/4)
   end
 
   def load_purchase_orders(socket) do

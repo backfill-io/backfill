@@ -56,9 +56,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   end
 
   def build_export_query(socket) do
-    Pagination.query(socket, &SalesList.sales_receipts/4,
-      customer_id: socket.assigns[:customer_filter]
-    )
+    Pagination.query(socket, :sales_receipts, &SalesList.sales_receipts/4)
   end
 
   def load_sales_receipts(socket) do

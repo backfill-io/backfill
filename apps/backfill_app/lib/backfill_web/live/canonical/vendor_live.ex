@@ -30,10 +30,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
   alias BackfillWeb.Live.Canonical.DirectoryForm
   import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
-  @filter_spec [search: "search", source: "source"]
-
   use BackfillWeb.ListPage,
-    id_filters: [import_job_id: :import_job_id],
     config_module: VendorListConfig,
     resource_name: :vendors,
     load_fn: :load_vendors,
@@ -43,11 +40,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
     load_detail_fn: :load_vendor_detail,
     push_url_replace: true,
     contract: Backfill.Contracts.Surface.Vendor,
-    saved_views: %{
-      scope: :vendors,
-      base_path: "/vendors",
-      filter_keys: %{"search" => :search, "source" => :source}
-    }
+    saved_views: {:vendors, "/vendors"}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -122,13 +115,12 @@ defmodule BackfillWeb.Canonical.VendorLive do
   def handle_event("filter_change", params, socket),
     do:
       Events.apply_filters(socket, params, @filter_spec, &push_url_params/1,
-        replace: true,
         reset: [selected_id: nil, selected_vendor: nil]
       )
 
   @impl true
   def handle_event("clear_filters", _params, socket),
-    do: Events.clear_filters(socket, &push_url_params/1)
+    do: Events.reset_filters(socket, @filter_spec, &push_url_params/1)
 
   @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) when tab in ["activity", "versions"] do
@@ -176,9 +168,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
   # ============================================================================
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &DirectoryList.vendors/4,
-      import_job_id: socket.assigns[:import_job_id]
-    )
+    Pagination.query(socket, :vendors, &DirectoryList.vendors/4)
   end
 
   defp load_vendors(socket) do

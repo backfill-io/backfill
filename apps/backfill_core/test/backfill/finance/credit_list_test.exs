@@ -7,9 +7,18 @@ defmodule Backfill.Finance.CreditListTest do
 
   alias Backfill.Actor
   alias Backfill.DocumentGraph
+  alias Backfill.Documents.ListFilters
   alias Backfill.Domains.Document
   alias Backfill.Finance.CreditList
   alias Backfill.Resources.Finance.{CreditMemo, VendorCredit}
+
+  test "credit lists and saved views resolve atom and string statuses alike" do
+    for resource <- [CreditMemo, VendorCredit] do
+      assert ListFilters.credit_status(resource, :draft) == {:draft, nil}
+      assert ListFilters.credit_status(resource, :open) == {:approved, :open}
+      assert ListFilters.credit_status(resource, "open") == {:approved, :open}
+    end
+  end
 
   test "credit details and allocation forms agree on active outgoing applications" do
     tenant = tenant_fixture()

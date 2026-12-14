@@ -42,17 +42,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [presence: 1]
 
-  @filter_spec [
-    search: "q",
-    status: "status",
-    approval_status: "approval",
-    source: "source",
-    date_from: "from",
-    date_to: "to"
-  ]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter, import_job_id: :import_job_id],
     config_module: QuoteListConfig,
     resource_name: :quotes,
     load_fn: :load_quotes,
@@ -61,20 +51,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_quote_detail,
     contract: Backfill.Contracts.Surface.Quote,
-    saved_views: %{
-      scope: :quotes,
-      base_path: "/quotes",
-      url_keys: %{"customer_filter" => "customer_id"},
-      filter_keys: %{
-        "customer_id" => {:assign, :customer_filter},
-        "q" => :search,
-        "status" => :status,
-        "approval" => :approval_status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:quotes, "/quotes"}
 
   @impl true
   def mount(_params, _session, socket) do

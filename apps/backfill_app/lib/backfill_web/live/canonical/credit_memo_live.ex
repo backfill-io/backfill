@@ -38,10 +38,7 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
   alias BackfillWeb.Live.Canonical.DocumentLineItems
   import BackfillWeb.Helpers.ListPage.Parsing, only: [parse_date: 1, presence: 1]
 
-  @filter_spec [search: "q", status: "status", source: "source", date_from: "from", date_to: "to"]
-
   use BackfillWeb.ListPage,
-    id_filters: [customer_id: :customer_filter, import_job_id: :import_job_id],
     config_module: CreditMemoListConfig,
     resource_name: :credit_memos,
     load_fn: :load_credit_memos,
@@ -50,19 +47,7 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
     clear_fn: :clear_selection,
     load_detail_fn: :load_credit_memo_detail,
     contract: Backfill.Contracts.Surface.CreditMemo,
-    saved_views: %{
-      scope: :credit_memos,
-      base_path: "/credit-memos",
-      url_keys: %{"customer_filter" => "customer_id"},
-      filter_keys: %{
-        "customer_id" => {:assign, :customer_filter},
-        "q" => :search,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:credit_memos, "/credit-memos"}
 
   @impl true
   def mount(_params, _session, socket) do

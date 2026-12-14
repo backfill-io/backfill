@@ -37,15 +37,6 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_date: 1, parse_decimal: 1, presence: 1]
 
-  @filter_spec [
-    search: "q",
-    from_acct: "from_acct",
-    to_acct: "to_acct",
-    status: "status",
-    source: "source",
-    date_from: "from",
-    date_to: "to"
-  ]
   use BackfillWeb.ListPage,
     config_module: BankTransferListConfig,
     resource_name: :transfers,
@@ -56,19 +47,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
     selected_record_key: :selected_transfer,
     load_detail_fn: :load_transfer_detail,
     contract: Backfill.Contracts.Surface.BankTransfer,
-    saved_views: %{
-      scope: :transfers,
-      base_path: "/transfers",
-      filter_keys: %{
-        "q" => :search,
-        "from_acct" => :from_acct,
-        "to_acct" => :to_acct,
-        "status" => :status,
-        "source" => :source,
-        "from" => :date_from,
-        "to" => :date_to
-      }
-    }
+    saved_views: {:transfers, "/transfers"}
 
   @impl true
   def mount(params, _session, socket) do
@@ -385,7 +364,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
   end
 
   defp build_export_query(socket) do
-    Pagination.query(socket, &CashList.bank_transfers/4)
+    Pagination.query(socket, :transfers, &CashList.bank_transfers/4)
   end
 
   defp load_transfers(socket) do

@@ -23,7 +23,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
   # ============================================================================
 
   def build_export_query(socket) do
-    Pagination.query(socket, &CashList.deposits/4)
+    Pagination.query(socket, :deposits, &CashList.deposits/4)
   end
 
   def load_deposits(socket) do

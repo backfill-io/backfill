@@ -202,7 +202,7 @@ defmodule BackfillWeb.Components.CreditDetail do
       party_label: "Vendor",
       party_path: vendor && ~p"/vendors/#{vendor.id}",
       date_label: "Credit Date",
-      date: CreditList.date(credit),
+      date: credit.credit_date || credit.document_date,
       description: credit.description,
       target_label: "Bill",
       target_path: fn id -> ~p"/vendor-bills/#{id}" end,

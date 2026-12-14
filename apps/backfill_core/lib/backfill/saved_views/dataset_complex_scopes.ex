@@ -148,35 +148,16 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def payments(filters, tenant_id) do
+    attributes = PaymentProjectionData.list_attributes()
+
     query =
       from(payment in Payment,
         left_join: customer in Customer,
         on: customer.id == payment.customer_id and customer.tenant_id == payment.tenant_id,
         where: payment.tenant_id == ^tenant_id,
         order_by: [desc: payment.occurred_at, desc: payment.inserted_at],
-        select: %{
-          id: payment.id,
-          source_id: payment.source_id,
-          source_system: payment.source_system,
-          connection_id: payment.connection_id,
-          amount: payment.amount,
-          currency: payment.currency,
-          status: payment.status,
-          customer_id: payment.customer_id,
-          invoice_id: payment.invoice_id,
-          payment_method: payment.payment_method,
-          payment_method_type: payment.payment_method_type,
-          payment_method_details: payment.payment_method_details,
-          occurred_at: payment.occurred_at,
-          deposit_account_id: payment.deposit_account_id,
-          fee_amount: payment.fee_amount,
-          net_amount: payment.net_amount,
-          exchange_rate: payment.exchange_rate,
-          metadata: payment.metadata,
-          customer: %{
-            source_id: customer.source_id
-          }
-        }
+        select: map(payment, ^attributes),
+        select_merge: %{customer: map(customer, [:source_id])}
       )
 
     query = DatasetCanonicalFilters.apply_payment_filters(query, filters)
@@ -254,6 +235,8 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   def transfers(filters, tenant_id) do
     alias Backfill.Resources.Finance.BankTransfer
 
+    attributes = BankTransferProjectionData.list_attributes()
+
     query =
       from(bt in BankTransfer,
         left_join: from_account in Account,
@@ -262,29 +245,10 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
         on: to_account.id == bt.to_account_id and to_account.tenant_id == bt.tenant_id,
         where: bt.tenant_id == ^tenant_id,
         order_by: [desc: bt.transfer_date, desc: bt.inserted_at],
-        select: %{
-          id: bt.id,
-          source_id: bt.source_id,
-          source_system: bt.source_system,
-          transfer_number: bt.transfer_number,
-          amount: bt.amount,
-          currency: bt.currency,
-          transfer_date: bt.transfer_date,
-          memo: bt.memo,
-          from_account_id: bt.from_account_id,
-          to_account_id: bt.to_account_id,
-          status: bt.status,
-          approved_at: bt.approved_at,
-          approved_by: bt.approved_by,
-          metadata: bt.metadata,
-          from_account: %{
-            code: from_account.code,
-            name: from_account.name
-          },
-          to_account: %{
-            code: to_account.code,
-            name: to_account.name
-          }
+        select: map(bt, ^attributes),
+        select_merge: %{
+          from_account: map(from_account, [:code, :name]),
+          to_account: map(to_account, [:code, :name])
         }
       )
 
@@ -344,30 +308,16 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def credit_memos(filters, tenant_id) do
+    attributes = CreditMemoProjectionData.list_attributes()
+
     query =
       from(cm in CreditMemo,
         left_join: customer in Customer,
         on: customer.id == cm.customer_id and customer.tenant_id == cm.tenant_id,
         where: cm.tenant_id == ^tenant_id,
         order_by: [desc: cm.issued_at, desc: cm.inserted_at],
-        select: %{
-          id: cm.id,
-          source_id: cm.source_id,
-          source_system: cm.source_system,
-          connection_id: cm.connection_id,
-          document_number: cm.document_number,
-          customer_id: cm.customer_id,
-          customer_source_id: customer.source_id,
-          customer_name: customer.name,
-          approval_status: cm.approval_status,
-          application_status: cm.application_status,
-          currency: cm.currency,
-          total_amount: cm.total_amount,
-          amount_applied: cm.amount_applied,
-          amount_remaining: cm.amount_remaining,
-          issued_at: cm.issued_at,
-          metadata: cm.metadata
-        }
+        select: map(cm, ^attributes),
+        select_merge: %{customer_source_id: customer.source_id, customer_name: customer.name}
       )
 
     query = DatasetCanonicalFilters.apply_credit_memo_filters(query, filters)
@@ -376,28 +326,13 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def sales_receipts(filters, tenant_id) do
+    attributes = SalesReceiptProjectionData.list_attributes()
+
     query =
       from(sr in SalesReceipt,
         where: sr.tenant_id == ^tenant_id,
         order_by: [desc: sr.receipt_date, desc: sr.inserted_at],
-        select: %{
-          id: sr.id,
-          source_id: sr.source_id,
-          source_system: sr.source_system,
-          connection_id: sr.connection_id,
-          document_number: sr.document_number,
-          customer_id: sr.customer_id,
-          customer_name: sr.customer_name,
-          approval_status: sr.approval_status,
-          currency: sr.currency,
-          total_amount: sr.total_amount,
-          amount: sr.amount,
-          receipt_date: sr.receipt_date,
-          description: sr.description,
-          category: sr.category,
-          deposit_account_id: sr.deposit_account_id,
-          metadata: sr.metadata
-        }
+        select: map(sr, ^attributes)
       )
 
     query = DatasetCanonicalFilters.apply_sales_receipt_filters(query, filters)

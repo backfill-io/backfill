@@ -34,6 +34,7 @@ defmodule Backfill.Contracts.Surface.AccountProjections do
         :type,
         :sub_type,
         :slot,
+        :subsidiary_id,
         :description,
         :active,
         :parent_name,

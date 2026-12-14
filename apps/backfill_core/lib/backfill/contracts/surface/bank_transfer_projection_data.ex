@@ -12,6 +12,14 @@ defmodule Backfill.Contracts.Surface.BankTransferProjectionData do
   alias Backfill.Contracts.Surface.BankTransferProjectionMetadata
   alias Backfill.Contracts.ProjectionSupport
 
+  @list_attributes ~w(
+    id source_id source_system transfer_number transfer_date
+    from_account_id to_account_id amount currency status memo
+  )a
+
+  @doc "Bank transfer attributes for list rows. The query loads both accounts separately."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     current = current_bank_transfer_fields(document)
@@ -39,6 +47,7 @@ defmodule Backfill.Contracts.Surface.BankTransferProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> BankTransferProjectionMetadata.serialize_row()
   end

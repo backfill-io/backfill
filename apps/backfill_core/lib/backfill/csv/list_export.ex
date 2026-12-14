@@ -78,8 +78,17 @@ defmodule Backfill.Csv.ListExport do
   defp projection_query(query, Surface.VendorBill),
     do: Query.select(query, Surface.VendorBillProjectionData.list_attributes())
 
-  defp projection_query(query, Surface.Payment), do: Query.load(query, :customer)
-  defp projection_query(query, _contract), do: query
+  defp projection_query(query, Surface.Payment) do
+    query
+    |> Query.select(Surface.PaymentProjectionData.list_attributes())
+    |> Query.load(:customer)
+  end
+
+  defp projection_query(query, Surface.SalesReceipt),
+    do: Query.select(query, Surface.SalesReceiptProjectionData.list_attributes())
+
+  defp projection_query(query, Surface.BankTransfer),
+    do: Query.select(query, Surface.BankTransferProjectionData.list_attributes())
 
   defp projection(Surface.InvoiceProjectionMetadata, tenant_id, actor) do
     {Surface.InvoiceProjectionMetadata, &SalesList.project_invoice_rows(&1, tenant_id, actor)}

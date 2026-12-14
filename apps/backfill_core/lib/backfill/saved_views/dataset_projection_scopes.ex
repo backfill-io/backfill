@@ -75,24 +75,14 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:vendor_credits, tenant_id) do
+    attributes = VendorCreditProjectionData.list_attributes()
+
     %{
       query:
         from(vc in VendorCredit,
           where: vc.tenant_id == ^tenant_id,
           order_by: [desc: vc.credit_date, desc: vc.inserted_at],
-          select: %{
-            source_id: vc.source_id,
-            document_number: vc.document_number,
-            vendor_id: vc.vendor_id,
-            vendor_name: vc.vendor_name,
-            approval_status: vc.approval_status,
-            application_status: vc.application_status,
-            currency: vc.currency,
-            total_amount: vc.total_amount,
-            amount_remaining: vc.amount_remaining,
-            credit_date: vc.credit_date,
-            source_system: vc.source_system
-          }
+          select: map(vc, ^attributes)
         ),
       row_mapper: &VendorCreditProjectionData.list_row/1
     }
@@ -148,6 +138,8 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:accounts, tenant_id) do
+    attributes = AccountProjectionData.list_attributes()
+
     %{
       query:
         from(a in Account,
@@ -155,20 +147,8 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
           on: parent.id == a.parent_account_id and parent.tenant_id == a.tenant_id,
           where: a.tenant_id == ^tenant_id,
           order_by: [asc: fragment("coalesce(?, '')", a.code), asc: a.name, desc: a.inserted_at],
-          select: %{
-            id: a.id,
-            source_id: a.source_id,
-            name: a.name,
-            code: a.code,
-            type: a.type,
-            sub_type: a.sub_type,
-            slot: a.slot,
-            subsidiary_id: a.subsidiary_id,
-            description: a.description,
-            active: a.active,
-            parent_name: parent.name,
-            source_system: a.source_system
-          }
+          select: map(a, ^attributes),
+          select_merge: %{parent_name: parent.name}
         ),
       row_mapper: &AccountProjectionData.list_row/1
     }

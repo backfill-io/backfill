@@ -23,10 +23,17 @@ defmodule Backfill.Contracts.Surface.InvoiceProjectionData do
   @doc "Invoice attributes for list rows. The query loads the customer and latest version separately."
   def list_attributes, do: @list_attributes
 
-  @doc "Resolve the invoice due date from a lightweight version read or a full projection."
+  @doc "Prefer the canonical due date, then the stored due date, with the accounting date as a last resort."
   def due_at(document, version_due_at) do
-    version_due_at || Map.get(document, :due_at) || Map.get(document, :due_date) ||
-      Map.get(document, :effective_date)
+    Enum.find(
+      [
+        version_due_at,
+        Map.get(document, :due_at),
+        Map.get(document, :due_date),
+        Map.get(document, :effective_date)
+      ],
+      &(&1 not in [nil, ""])
+    )
   end
 
   def from_document(document, opts \\ []) do

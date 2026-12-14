@@ -11,6 +11,9 @@ defmodule Backfill.Contracts.InvoiceProjectionDataTest do
 
     assert %{"due_date" => "2026-05-16"} = InvoiceProjectionData.list_row(invoice)
 
+    assert %{"due_date" => "2026-05-16"} =
+             InvoiceProjectionData.list_row(invoice, payload: %{"due_at" => ""})
+
     assert %{"due_date" => "2026-05-20"} =
              InvoiceProjectionData.list_row(invoice, payload: %{"due_at" => ~D[2026-05-20]})
   end

@@ -63,19 +63,9 @@ defmodule Backfill.Finance.SalesList do
     |> Query.filter(
       document_id in ^document_ids and latest == true and document_type == "finance.invoice"
     )
+    |> Query.select([:document_id, :payload])
     |> Ash.read!()
-    |> Map.new(fn version ->
-      payload = version.payload || %{}
-
-      payload =
-        if Map.get(payload, "due_at") in [nil, ""] do
-          Map.put(payload, "due_at", version.effective_date)
-        else
-          payload
-        end
-
-      {version.document_id, payload}
-    end)
+    |> Map.new(fn version -> {version.document_id, version.payload || %{}} end)
   end
 
   @doc """
@@ -147,13 +137,10 @@ defmodule Backfill.Finance.SalesList do
     CanonicalVersion
     |> Query.for_read(:read, %{}, tenant: tenant_id, actor: actor)
     |> Query.filter(document_id in ^ids and latest == true and document_type == "finance.invoice")
-    |> Query.select([:document_id, :effective_date])
+    |> Query.select([:document_id])
     |> Query.calculate(:due_at, :string, expr(fragment("?->>'due_at'", payload)))
     |> Ash.read!(authorize?: true)
-    |> Map.new(fn version ->
-      due_at = version.calculations.due_at
-      {version.document_id, if(due_at in [nil, ""], do: version.effective_date, else: due_at)}
-    end)
+    |> Map.new(fn version -> {version.document_id, version.calculations.due_at} end)
   end
 
   @invoice_sort_fields %{
@@ -170,10 +157,11 @@ defmodule Backfill.Finance.SalesList do
   }
 
   defp sort_invoice(query, "due_date", sort_dir) do
+    # Keep the SQL sort in the same order as InvoiceProjectionData.due_at/2.
     Query.sort(query, [
       {calc(
          fragment(
-           "COALESCE((SELECT COALESCE(NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date, cv.effective_date) FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?, ?)",
+           "COALESCE((SELECT NULLIF(LEFT(cv.payload->>'due_at', 10), '')::date FROM canonical_versions cv WHERE cv.document_id = ? AND cv.tenant_id = ? AND cv.document_type = 'finance.invoice' AND cv.latest = TRUE LIMIT 1), ?, ?)",
            id,
            tenant_id,
            due_date,

@@ -65,7 +65,7 @@ defmodule Backfill.Documents.ListFilters do
   @doc """
   Like `filter_date_range/4` but for DateTime fields.
 
-  Converts date boundaries to DateTime: `from` → 00:00:00 UTC, `to` → 23:59:59 UTC.
+  Includes the full UTC day through its last microsecond.
   """
   def filter_datetime_range(query, _field, from, to) when from in [nil, ""] and to in [nil, ""],
     do: query
@@ -91,7 +91,7 @@ defmodule Backfill.Documents.ListFilters do
   defp to_start_of_day(%Date{} = date), do: DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
 
   defp to_end_of_day(nil), do: nil
-  defp to_end_of_day(%Date{} = date), do: DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
+  defp to_end_of_day(%Date{} = date), do: DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
 
   defp apply_gte(query, _field, nil), do: query
   defp apply_gte(query, field, value), do: Ash.Query.do_filter(query, [{field, [gte: value]}])

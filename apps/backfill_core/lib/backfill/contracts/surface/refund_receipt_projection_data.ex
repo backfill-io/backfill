@@ -10,6 +10,14 @@ defmodule Backfill.Contracts.Surface.RefundReceiptProjectionData do
   alias Backfill.Contracts.Surface.RollupResolver
   alias Backfill.Provenance.InvoiceLineIdentity
 
+  @list_attributes ~w(
+    source_id source_system document_number refund_date
+    status reason currency total_amount net_amount
+  )a
+
+  @doc "Refund receipt attributes for list rows. The query joins the customer name separately."
+  def list_attributes, do: @list_attributes
+
   # Projection fallback selection is deliberately explicit for each surface field.
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def from_document(document, opts \\ []) do
@@ -75,6 +83,7 @@ defmodule Backfill.Contracts.Surface.RefundReceiptProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> RefundReceiptProjectionMetadata.serialize_row()
   end

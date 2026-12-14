@@ -9,6 +9,14 @@ defmodule Backfill.Contracts.Surface.PurchaseOrderProjectionData do
   alias Backfill.Contracts.Surface.RollupResolver
   alias Backfill.Contracts.ProjectionSupport
 
+  @list_attributes ~w(
+    source_id source_system document_number issued_at expected_date
+    vendor_id vendor_name approval_status currency total_amount
+  )a
+
+  @doc "Purchase order attributes for list rows."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -38,6 +46,7 @@ defmodule Backfill.Contracts.Surface.PurchaseOrderProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> PurchaseOrderProjectionMetadata.serialize_row()
   end

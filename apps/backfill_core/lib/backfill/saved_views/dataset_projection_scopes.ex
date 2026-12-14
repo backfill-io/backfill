@@ -28,47 +28,28 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:quotes, tenant_id) do
+    attributes = QuoteProjectionData.list_attributes()
+
     %{
       query:
         from(q in Quote,
           where: q.tenant_id == ^tenant_id,
           order_by: [desc: q.issued_at, desc: q.inserted_at],
-          select: %{
-            source_id: q.source_id,
-            document_number: q.document_number,
-            customer_id: q.customer_id,
-            customer_name: q.customer_name,
-            status: q.status,
-            approval_status: q.approval_status,
-            currency: q.currency,
-            total_amount: q.total_amount,
-            issued_at: q.issued_at,
-            expires_at: q.expires_at,
-            source_system: q.source_system
-          }
+          select: map(q, ^attributes)
         ),
       row_mapper: &QuoteProjectionData.list_row/1
     }
   end
 
   defp scope_definition(:purchase_orders, tenant_id) do
+    attributes = PurchaseOrderProjectionData.list_attributes()
+
     %{
       query:
         from(po in PurchaseOrder,
           where: po.tenant_id == ^tenant_id,
           order_by: [desc: po.issued_at, desc: po.inserted_at],
-          select: %{
-            source_id: po.source_id,
-            document_number: po.document_number,
-            vendor_id: po.vendor_id,
-            vendor_name: po.vendor_name,
-            approval_status: po.approval_status,
-            currency: po.currency,
-            total_amount: po.total_amount,
-            issued_at: po.issued_at,
-            expected_date: po.expected_date,
-            source_system: po.source_system
-          }
+          select: map(po, ^attributes)
         ),
       row_mapper: &PurchaseOrderProjectionData.list_row/1
     }
@@ -89,49 +70,28 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:customers, tenant_id) do
+    attributes = CustomerProjectionData.list_attributes()
+
     %{
       query:
         from(c in Customer,
           where: c.tenant_id == ^tenant_id,
           order_by: [asc: c.name, desc: c.inserted_at],
-          select: %{
-            id: c.id,
-            name: c.name,
-            email: c.email,
-            company_name: c.company_name,
-            phone: c.phone,
-            currency: c.currency,
-            credit_limit: c.credit_limit,
-            sales_rep_id: c.sales_rep_id,
-            price_level_id: c.price_level_id,
-            category_ids: c.category_ids,
-            source_system: c.source_system,
-            source_id: c.source_id
-          }
+          select: map(c, ^attributes)
         ),
       row_mapper: &CustomerProjectionData.list_row/1
     }
   end
 
   defp scope_definition(:vendors, tenant_id) do
+    attributes = VendorProjectionData.list_attributes()
+
     %{
       query:
         from(v in Vendor,
           where: v.tenant_id == ^tenant_id,
           order_by: [asc: v.name, desc: v.inserted_at],
-          select: %{
-            id: v.id,
-            name: v.name,
-            email: v.email,
-            company_name: v.company_name,
-            phone: v.phone,
-            currency: v.currency,
-            default_expense_account_id: v.default_expense_account_id,
-            accounts_payable_account_id: v.accounts_payable_account_id,
-            category_ids: v.category_ids,
-            source_system: v.source_system,
-            source_id: v.source_id
-          }
+          select: map(v, ^attributes)
         ),
       row_mapper: &VendorProjectionData.list_row/1
     }
@@ -172,26 +132,14 @@ defmodule Backfill.SavedViews.DatasetProjectionScopes do
   end
 
   defp scope_definition(:items, tenant_id) do
+    attributes = ItemProjectionData.list_attributes()
+
     %{
       query:
         from(i in Item,
           where: i.tenant_id == ^tenant_id,
           order_by: [asc: i.name, desc: i.inserted_at],
-          select: %{
-            source_id: i.source_id,
-            name: i.name,
-            description: i.description,
-            sku: i.sku,
-            item_type: i.item_type,
-            type: i.type,
-            unit_price: i.unit_price,
-            preferred_vendor_id: i.preferred_vendor_id,
-            class_id: i.class_id,
-            subsidiary_id: i.subsidiary_id,
-            locations: i.locations,
-            source_system: i.source_system,
-            active: i.active
-          }
+          select: map(i, ^attributes)
         ),
       row_mapper: &ItemProjectionData.list_row/1
     }

@@ -9,7 +9,7 @@ defmodule Backfill.SavedViews.ListProjectionParityTest do
   alias Backfill.Actor
   alias Backfill.Connectors.Csv.Parser
   alias Backfill.Csv.{ExportFile, ListExport}
-  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Domains.{Finance, Ledger, Procurement}
   alias Backfill.Resources.Finance.BankTransfer
   alias Backfill.SavedViews.DatasetExecutor
 
@@ -56,6 +56,87 @@ defmodule Backfill.SavedViews.ListProjectionParityTest do
 
     assert %{"due_date" => "2026-07-16", "amount_remaining" => "75.25"} =
              projected_row(tenant, :vendor_bills, "vendor_bills")
+  end
+
+  test "quotes and orders keep zero totals and blank parties in datasets and streamed CSV" do
+    tenant = tenant_fixture()
+    opts = [tenant: tenant.id, authorize?: false]
+
+    attrs = %{
+      tenant_id: tenant.id,
+      source_system: "api",
+      currency: "USD",
+      total_amount: Decimal.new("0.00"),
+      issued_at: ~U[2026-07-10 12:00:00Z]
+    }
+
+    ingest_quote!(
+      Map.merge(attrs, %{source_id: "q", document_number: "Q-1", status: "open"}),
+      opts
+    )
+
+    ingest_purchase_order!(Map.merge(attrs, %{source_id: "po", document_number: "PO-1"}), opts)
+
+    Procurement.create_canonical_sales_order!(
+      Map.merge(attrs, %{source_id: "so", document_number: "SO-1", status: :open}),
+      opts
+    )
+
+    for {scope, number, party} <- [
+          {:quotes, "Q-1", "customer"},
+          {:purchase_orders, "PO-1", "vendor"},
+          {:sales_orders, "SO-1", "customer"}
+        ] do
+      assert %{"document_number" => ^number, ^party => nil, "total_amount" => amount} =
+               projected_row(tenant, scope)
+
+      assert Decimal.equal?(Decimal.new(amount), 0)
+    end
+  end
+
+  test "bill payments keep the vendor reference without a payment method" do
+    tenant = tenant_fixture()
+
+    create_canonical_bill_payment!(
+      %{
+        tenant_id: tenant.id,
+        source_system: "api",
+        source_id: "BP-1",
+        vendor_id: "vendor-1",
+        payment_date: ~D[2026-07-10],
+        amount: Decimal.new("15.25"),
+        currency: "USD",
+        status: :completed,
+        approval_status: :approved
+      },
+      tenant: tenant.id,
+      authorize?: false
+    )
+
+    assert %{"vendor" => "vendor-1", "payment_method" => nil, "amount" => "15.25"} =
+             projected_row(tenant, :bill_payments)
+  end
+
+  test "refund receipts keep the signed net amount without a linked customer" do
+    tenant = tenant_fixture()
+
+    create_refund_receipt!(
+      %{
+        tenant_id: tenant.id,
+        source_system: "api",
+        source_id: "RR-1",
+        refund_date: ~U[2026-07-10 12:00:00Z],
+        currency: "USD",
+        total_amount: Decimal.new("15.25"),
+        net_amount: Decimal.new("-14.75"),
+        status: :succeeded
+      },
+      tenant: tenant.id,
+      authorize?: false
+    )
+
+    assert %{"customer_name" => nil, "reason" => nil, "net_amount" => "-14.75"} =
+             projected_row(tenant, :refund_receipts)
   end
 
   test "account datasets and streamed CSV keep the subsidiary even without a parent" do
@@ -228,7 +309,10 @@ defmodule Backfill.SavedViews.ListProjectionParityTest do
     actor = Actor.for_api_client(tenant, scopes: ["finance:read", "reports:read"])
 
     assert {:ok, %{rows: [row]}} = DatasetExecutor.execute(view, tenant.id)
-    expected = Map.new(row, fn {key, value} -> {key, to_string(value)} end)
+    # Apply CSV encoding to the paged row, including spreadsheet escaping for signed amounts.
+    {headers, [values]} = Parser.preview(DatasetExecutor.to_csv(scope, [row]))
+    assert Enum.sort(headers) == Enum.sort(Map.keys(row))
+    expected = Map.new(Enum.zip(headers, values))
     assert csv_row(DatasetExecutor.export(view, actor, Atom.to_string(scope)), tenant) == expected
 
     if table do

@@ -5,7 +5,16 @@ defmodule Backfill.Contracts.Surface.CustomerProjectionData do
   Builds projection input maps from persisted customer resources.
   """
 
+  alias Backfill.Contracts.ProjectionSupport
   alias Backfill.Contracts.Surface.CustomerProjectionMetadata
+
+  @list_attributes ~w(
+    id source_id source_system name email company_name phone
+    currency credit_limit sales_rep_id price_level_id category_ids
+  )a
+
+  @doc "Customer attributes for list rows."
+  def list_attributes, do: @list_attributes
 
   def from_document(document) do
     %{
@@ -26,6 +35,7 @@ defmodule Backfill.Contracts.Surface.CustomerProjectionData do
 
   def list_row(document) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document()
     |> CustomerProjectionMetadata.serialize_row()
   end

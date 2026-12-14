@@ -75,8 +75,10 @@ defmodule Backfill.SavedViews.DatasetDateFiltersTest do
     end
 
     for filters <- @ranges do
-      rows = selected_rows(tenant, :expenses, filters)
-      assert Enum.map(rows, & &1["description"]) == ["inside"]
+      assert [%{"description" => "inside", "merchant" => nil, "payment_method" => nil} = row] =
+               selected_rows(tenant, :expenses, filters)
+
+      assert Decimal.equal?(Decimal.new(row["amount"]), Decimal.new("10.00"))
     end
   end
 

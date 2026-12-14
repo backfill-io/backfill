@@ -36,6 +36,9 @@ defmodule Backfill.SavedViews.DepositAccountFilterTest do
              DatasetExecutor.execute(view, tenant.id, limit: 1)
 
     assert row["document_number"] == "DEP-BANK"
+    assert row["deposit_to_account_id"] == view.filters["account"]
+    assert row["line_count"] == "0"
+    assert row["total_amount"] == "410.00"
 
     actor = Backfill.Actor.for_api_client(tenant, scopes: ["reports:read"])
     assert {:ok, _id, file, 1} = DatasetExecutor.export(view, actor, "dataset")
@@ -43,6 +46,7 @@ defmodule Backfill.SavedViews.DepositAccountFilterTest do
     on_exit(fn -> File.rm(path) end)
 
     csv = File.read!(path)
+    assert csv == DatasetExecutor.to_csv(:deposits, [row])
     assert csv =~ "DEP-BANK"
     refute csv =~ "DEP-CASH"
     refute csv =~ "DEP-EARLIER"
@@ -78,7 +82,7 @@ defmodule Backfill.SavedViews.DepositAccountFilterTest do
         deposit_date: date,
         status: :deposited,
         deposit_to_account_id: account.id,
-        line_count: 1
+        line_count: 0
       },
       tenant: tenant.id,
       authorize?: false

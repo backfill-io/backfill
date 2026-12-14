@@ -176,28 +176,13 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def bill_payments(filters, tenant_id) do
+    attributes = BillPaymentProjectionData.list_attributes()
+
     query =
       from(bp in BillPayment,
         where: bp.tenant_id == ^tenant_id,
         order_by: [desc: bp.payment_date, desc: bp.inserted_at],
-        select: %{
-          id: bp.id,
-          source_id: bp.source_id,
-          source_system: bp.source_system,
-          connection_id: bp.connection_id,
-          vendor_id: bp.vendor_id,
-          bill_id: bp.bill_id,
-          payment_number: bp.payment_number,
-          amount: bp.amount,
-          currency: bp.currency,
-          payment_date: bp.payment_date,
-          payment_method: bp.payment_method,
-          payment_method_type: bp.payment_method_type,
-          payment_method_details: bp.payment_method_details,
-          status: bp.status,
-          approval_status: bp.approval_status,
-          metadata: bp.metadata
-        }
+        select: map(bp, ^attributes)
       )
 
     query = DatasetCanonicalFilters.apply_bill_payment_filters(query, filters)
@@ -206,25 +191,16 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def refund_receipts(filters, tenant_id) do
+    attributes = RefundReceiptProjectionData.list_attributes()
+
     query =
       from(r in RefundReceipt,
         where: r.tenant_id == ^tenant_id,
         left_join: c in Customer,
         on: c.id == r.customer_id and c.tenant_id == r.tenant_id,
         order_by: [desc: r.refund_date, desc: r.inserted_at],
-        select: %{
-          source_id: r.source_id,
-          document_number: r.document_number,
-          customer_id: r.customer_id,
-          customer_name: c.name,
-          status: r.status,
-          reason: r.reason,
-          currency: r.currency,
-          total_amount: r.total_amount,
-          net_amount: r.net_amount,
-          refund_date: r.refund_date,
-          source_system: r.source_system
-        }
+        select: map(r, ^attributes),
+        select_merge: %{customer_name: c.name}
       )
 
     query = DatasetCanonicalFilters.apply_refund_receipt_filters(query, filters)
@@ -270,26 +246,13 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def deposits(filters, tenant_id) do
+    attributes = DepositProjectionData.list_attributes()
+
     query =
       from(d in Deposit,
         where: d.tenant_id == ^tenant_id,
         order_by: [desc: d.deposit_date, desc: d.inserted_at],
-        select: %{
-          id: d.id,
-          source_id: d.source_id,
-          source_system: d.source_system,
-          connection_id: d.connection_id,
-          document_number: d.document_number,
-          status: d.status,
-          currency: d.currency,
-          total_amount: d.total_amount,
-          deposit_date: d.deposit_date,
-          memo: d.memo,
-          deposit_to_account_id: d.deposit_to_account_id,
-          line_count: d.line_count,
-          cashback_amount: d.cashback_amount,
-          metadata: d.metadata
-        }
+        select: map(d, ^attributes)
       )
 
     query = DatasetCanonicalFilters.apply_deposit_filters(query, filters)
@@ -369,36 +332,16 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
   end
 
   def expenses(filters, tenant_id) do
+    attributes = ExpenseProjectionData.list_attributes()
+
     query =
       from(e in Expense,
         left_join: pa in Account,
         on: pa.id == e.payment_account_id and pa.tenant_id == e.tenant_id,
         where: e.tenant_id == ^tenant_id,
         order_by: [desc: e.expense_date, desc: e.inserted_at],
-        select: %{
-          id: e.id,
-          source_id: e.source_id,
-          source_system: e.source_system,
-          connection_id: e.connection_id,
-          amount: e.amount,
-          currency: e.currency,
-          tax_amount: e.tax_amount,
-          expense_date: e.expense_date,
-          approval_status: e.approval_status,
-          category: e.category,
-          description: e.description,
-          expense_account_id: e.expense_account_id,
-          expense_account_code: e.expense_account_code,
-          vendor_id: e.vendor_id,
-          vendor_name: e.vendor_name,
-          payment_method: e.payment_method,
-          payment_method_type: e.payment_method_type,
-          payment_method_details: e.payment_method_details,
-          payment_account_id: e.payment_account_id,
-          payment_account: %{name: pa.name},
-          metadata: e.metadata,
-          inserted_at: e.inserted_at
-        }
+        select: map(e, ^attributes),
+        select_merge: %{payment_account: map(pa, [:name])}
       )
 
     query = DatasetCanonicalFilters.apply_expense_filters(query, filters)

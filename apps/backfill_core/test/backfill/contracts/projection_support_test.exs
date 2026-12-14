@@ -6,29 +6,22 @@ defmodule Backfill.Contracts.ProjectionSupportTest do
   alias Backfill.Contracts.Canonical.Invoice
   alias Backfill.Contracts.Projection
   alias Backfill.Contracts.ProjectionSupport
-  alias Backfill.Contracts.Surface
   alias Backfill.Contracts.Surface.CustomerProjectionMetadata
   alias Backfill.Contracts.Surface.ExpenseProjections
   alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
   alias Backfill.Contracts.Surface.Item, as: ItemContract
   alias Backfill.Contracts.Surface.ItemProjections
 
-  for {projection, column} <- [
-        {Surface.AccountProjectionData, "subsidiary_id"},
-        {Surface.BankTransferProjectionData, "memo"},
-        {Surface.CreditMemoProjectionData, "amount_remaining"},
-        {Surface.InvoiceProjectionData, "balance_due"},
-        {Surface.PaymentProjectionData, "amount"},
-        {Surface.SalesOrderProjectionData, "approval_status"},
-        {Surface.SalesReceiptProjectionData, "description"},
-        {Surface.VendorBillProjectionData, "amount_remaining"},
-        {Surface.VendorCreditProjectionData, "amount_remaining"}
-      ] do
+  for projection <- Application.spec(:backfill_core, :modules),
+      String.ends_with?(Atom.to_string(projection), "ProjectionData"),
+      Code.ensure_loaded?(projection),
+      function_exported?(projection, :list_row, 1) do
     test "#{inspect(projection)} accepts nulls and requires every declared list attribute" do
       projection = unquote(projection)
-      attributes = projection.list_attributes()
+      assert [_ | _] = attributes = projection.list_attributes()
+      assert Enum.uniq(attributes) == attributes
       document = Map.new(attributes, &{&1, nil})
-      assert %{unquote(column) => nil} = projection.list_row(document)
+      assert is_map(projection.list_row(document))
 
       for field <- attributes do
         assert_raise ArgumentError, "missing projection attribute #{inspect(field)}", fn ->

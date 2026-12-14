@@ -440,7 +440,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
     query =
       from(vb in VendorBill,
         where: vb.tenant_id == ^tenant_id,
-        order_by: [desc: vb.bill_date, desc: vb.inserted_at],
+        order_by: [desc: vb.document_date, desc: vb.inserted_at],
         select: %{
           id: vb.id,
           source_id: vb.source_id,
@@ -452,6 +452,7 @@ defmodule Backfill.SavedViews.DatasetComplexScopes do
           payment_status: vb.payment_status,
           currency: vb.currency,
           total_amount: vb.total_amount,
+          document_date: vb.document_date,
           bill_date: vb.bill_date,
           due_date: vb.due_date,
           metadata: vb.metadata

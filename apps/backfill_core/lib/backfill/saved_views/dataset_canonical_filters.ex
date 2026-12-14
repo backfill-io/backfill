@@ -112,8 +112,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_vendor_bill_search(filters)
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_payment_or_approval_status(filters)
-    |> filter_date_from(:bill_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:bill_date, filter_value(filters, ["to", "date_to"]))
+    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
+    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
   end
 
   def apply_expense_filters(query, filters) do
@@ -122,8 +122,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
     |> maybe_filter_source(filters, ["source", "source_filter"])
     |> maybe_filter_expense_status(filters)
     |> maybe_filter_expense_category(filters)
-    |> filter_date_from(:expense_date, filter_value(filters, ["from", "date_from"]))
-    |> filter_date_to(:expense_date, filter_value(filters, ["to", "date_to"]))
+    |> filter_date_from(:document_date, filter_value(filters, ["from", "date_from"]))
+    |> filter_date_to(:document_date, filter_value(filters, ["to", "date_to"]))
   end
 
   defp maybe_filter_document_search(query, filters, key) do
@@ -675,7 +675,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   end
 
   defp maybe_filter_credit_memo_date_from(query, filters) do
-    case filter_value(filters, ["date_from"]) do
+    case filter_value(filters, ["date_from", "from"]) do
       nil ->
         query
 
@@ -686,7 +686,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
         case Date.from_iso8601(date_str) do
           {:ok, date} ->
             datetime = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-            where(query, [r], coalesce(r.issued_at, r.inserted_at) >= ^datetime)
+            where(query, [r], r.issued_at >= ^datetime)
 
           _ ->
             query
@@ -695,7 +695,7 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
   end
 
   defp maybe_filter_credit_memo_date_to(query, filters) do
-    case filter_value(filters, ["date_to"]) do
+    case filter_value(filters, ["date_to", "to"]) do
       nil ->
         query
 
@@ -705,8 +705,8 @@ defmodule Backfill.SavedViews.DatasetCanonicalFilters do
       date_str ->
         case Date.from_iso8601(date_str) do
           {:ok, date} ->
-            datetime = DateTime.new!(date, ~T[23:59:59], "Etc/UTC")
-            where(query, [r], coalesce(r.issued_at, r.inserted_at) <= ^datetime)
+            day_end = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
+            where(query, [r], r.issued_at <= ^day_end)
 
           _ ->
             query

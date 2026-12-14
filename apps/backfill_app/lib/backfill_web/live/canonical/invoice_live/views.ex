@@ -27,8 +27,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   import BackfillWeb.Helpers.Formatting,
     only: [format_source: 1, format_datetime: 1, truncate_id: 1]
 
-  @calculation_line_types ~w(discount shipping tax fee duty withholding rounding)
-
   embed_templates("page.html")
 
   def render(assigns) do
@@ -363,14 +361,12 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   defp format_terms(_), do: "-"
 
   def detail_line_items(lines) when is_list(lines) do
-    Enum.reject(lines, &calculation_line?/1)
+    # Both the detail and PDF totals deduct the discount. Other charges
+    # such as shipping may only appear in the shared item table.
+    Enum.reject(lines, &(&1["line_type"] == "discount"))
   end
 
   def detail_line_items(_lines), do: []
-
-  defp calculation_line?(line) do
-    Map.get(line, "line_type") in @calculation_line_types
-  end
 
   defp invoice_display(invoice) do
     invoice.document_number || truncate_id(invoice.id)

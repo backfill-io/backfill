@@ -192,12 +192,14 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
   end
 
   defp bill_summary_panel(assigns) do
+    # Vendor credits update the bill without creating bill payment rows.
     total_paid =
-      Enum.reduce(assigns.bill_payments, Decimal.new(0), fn p, acc ->
-        Decimal.add(acc, p.amount || Decimal.new(0))
-      end)
+      assigns.bill.amount_paid ||
+        Enum.reduce(assigns.bill_payments, Decimal.new(0), fn payment, total ->
+          Decimal.add(total, payment.amount)
+        end)
 
-    balance = Decimal.sub(assigns.bill.total_amount || Decimal.new(0), total_paid)
+    balance = assigns.bill.amount_remaining || Decimal.sub(assigns.bill.total_amount, total_paid)
 
     assigns =
       assigns

@@ -9,6 +9,14 @@ defmodule Backfill.Contracts.Surface.QuoteProjectionData do
   alias Backfill.Contracts.Surface.RollupResolver
   alias Backfill.Contracts.ProjectionSupport
 
+  @list_attributes ~w(
+    source_id source_system document_number issued_at expires_at
+    customer_id customer_name status approval_status currency total_amount
+  )a
+
+  @doc "Quote attributes for list rows."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -39,6 +47,7 @@ defmodule Backfill.Contracts.Surface.QuoteProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> QuoteProjectionMetadata.serialize_row()
   end

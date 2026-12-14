@@ -12,10 +12,28 @@ defmodule Backfill.Contracts.Surface.InvoiceProjectionData do
   alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
   alias Decimal, as: D
 
-  @doc "Resolve the invoice due date from a lightweight version read or a full projection."
+  @list_attributes ~w(
+    id source_id source_system connection_id
+    document_number document_date effective_date due_date
+    subsidiary_id currency total_amount balance_due
+    approval_status subtotal tax_amount discount_amount
+    recorded_at metadata
+  )a
+
+  @doc "Invoice attributes for list rows. The query loads the customer and latest version separately."
+  def list_attributes, do: @list_attributes
+
+  @doc "Prefer the canonical due date, then the stored due date, with the accounting date as a last resort."
   def due_at(document, version_due_at) do
-    version_due_at || Map.get(document, :due_at) || Map.get(document, :due_date) ||
-      Map.get(document, :effective_date)
+    Enum.find(
+      [
+        version_due_at,
+        Map.get(document, :due_at),
+        Map.get(document, :due_date),
+        Map.get(document, :effective_date)
+      ],
+      &(&1 not in [nil, ""])
+    )
   end
 
   def from_document(document, opts \\ []) do
@@ -61,8 +79,10 @@ defmodule Backfill.Contracts.Surface.InvoiceProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put_new(opts, :lines, []))
-    |> Map.delete("customer")
+    # Let the renamed customer_name and resolved due_at supply these columns.
+    |> Map.drop(["customer", "due_date"])
     |> InvoiceProjectionMetadata.serialize_row()
   end
 

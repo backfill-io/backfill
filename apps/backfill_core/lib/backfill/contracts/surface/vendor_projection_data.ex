@@ -5,7 +5,16 @@ defmodule Backfill.Contracts.Surface.VendorProjectionData do
   Builds projection input maps from persisted vendor resources.
   """
 
+  alias Backfill.Contracts.ProjectionSupport
   alias Backfill.Contracts.Surface.VendorProjectionMetadata
+
+  @list_attributes ~w(
+    id source_id source_system name email company_name phone currency
+    default_expense_account_id accounts_payable_account_id category_ids
+  )a
+
+  @doc "Vendor attributes for list rows."
+  def list_attributes, do: @list_attributes
 
   def from_document(document) do
     %{
@@ -25,6 +34,7 @@ defmodule Backfill.Contracts.Surface.VendorProjectionData do
 
   def list_row(document) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document()
     |> VendorProjectionMetadata.serialize_row()
   end

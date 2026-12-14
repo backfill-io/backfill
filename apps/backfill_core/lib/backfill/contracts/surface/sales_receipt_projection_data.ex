@@ -12,6 +12,15 @@ defmodule Backfill.Contracts.Surface.SalesReceiptProjectionData do
   alias Backfill.Contracts.Surface.SalesReceiptProjectionMetadata
   alias Backfill.Contracts.ProjectionSupport
 
+  @list_attributes ~w(
+    id source_system document_number document_date effective_date receipt_date
+    customer_id customer_name description category approval_status
+    total_amount amount currency
+  )a
+
+  @doc "Sales receipt attributes for list rows. The latest version supplies the payment method."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     current = current_sales_receipt_fields(document)
@@ -57,6 +66,7 @@ defmodule Backfill.Contracts.Surface.SalesReceiptProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> SalesReceiptProjectionMetadata.serialize_row()
   end

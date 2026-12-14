@@ -14,6 +14,14 @@ defmodule Backfill.Contracts.Surface.PaymentProjectionData do
   alias Backfill.Contracts.ProjectionSupport
   alias Backfill.Contracts.Surface.PaymentProjectionMetadata
 
+  @list_attributes ~w(
+    id source_id source_system occurred_at customer_id
+    payment_method payment_method_type amount currency status
+  )a
+
+  @doc "Payment attributes for list rows. The query loads the customer and latest version separately."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     current = current_payment_fields(document)
@@ -61,6 +69,7 @@ defmodule Backfill.Contracts.Surface.PaymentProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> PaymentProjectionMetadata.serialize_row()
   end

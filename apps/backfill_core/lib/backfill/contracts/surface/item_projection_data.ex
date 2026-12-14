@@ -5,8 +5,17 @@ defmodule Backfill.Contracts.Surface.ItemProjectionData do
   Builds projection input maps from persisted item/product resources.
   """
 
-  alias Backfill.Contracts.Surface.ItemProjectionMetadata
   alias Backfill.Contracts.ItemTypeNormalizer
+  alias Backfill.Contracts.ProjectionSupport
+  alias Backfill.Contracts.Surface.ItemProjectionMetadata
+
+  @list_attributes ~w(
+    source_id source_system name sku item_type type unit_price
+    preferred_vendor_id class_id subsidiary_id locations active
+  )a
+
+  @doc "Item attributes for list rows."
+  def list_attributes, do: @list_attributes
 
   def from_document(document) do
     %{
@@ -40,13 +49,14 @@ defmodule Backfill.Contracts.Surface.ItemProjectionData do
 
   def list_row(document) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document()
     |> ItemProjectionMetadata.serialize_row()
   end
 
   defp current_type(document) do
     case Map.get(document, :item_type) do
-      type when is_atom(type) -> type
+      type when is_atom(type) and not is_nil(type) -> type
       type when is_binary(type) -> type
       _ -> Map.get(document, :type)
     end

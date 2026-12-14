@@ -13,6 +13,14 @@ defmodule Backfill.Contracts.Surface.CreditMemoProjectionData do
   alias Backfill.Contracts.ProjectionSupport
   alias Backfill.Contracts.Surface.RollupResolver
 
+  @list_attributes ~w(
+    source_system document_number document_date effective_date issued_at
+    customer_id approval_status application_status currency total_amount amount_remaining
+  )a
+
+  @doc "Credit memo attributes for list rows. The query joins the customer name and source ID."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -58,6 +66,7 @@ defmodule Backfill.Contracts.Surface.CreditMemoProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> Map.merge(%{
       "customer" => customer_display(document),

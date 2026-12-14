@@ -32,8 +32,10 @@ defmodule Backfill.SavedViews.DirectorySearchTest do
       )
     end
 
-    assert_match_only(tenant, :customers, %{"q" => "ILLING"}, "Alpine")
-    assert_match_only(tenant, :customers, %{"search" => "customer-2"}, "Birch")
+    assert %{"name" => "Alpine", "email" => "billing@example.test", "phone" => nil} =
+             matching_row(tenant, :customers, %{"q" => "ILLING"})
+
+    assert %{"name" => "Birch"} = matching_row(tenant, :customers, %{"search" => "customer-2"})
   end
 
   test "vendor datasets and CSV match email substrings and retain source ID search" do
@@ -50,8 +52,10 @@ defmodule Backfill.SavedViews.DirectorySearchTest do
       )
     end
 
-    assert_match_only(tenant, :vendors, %{"search" => "MITTANCE"}, "Dogwood")
-    assert_match_only(tenant, :vendors, %{"q" => "vendor-1"}, "Cedar")
+    assert %{"name" => "Dogwood", "email" => "remittance@example.test", "phone" => nil} =
+             matching_row(tenant, :vendors, %{"search" => "MITTANCE"})
+
+    assert %{"name" => "Cedar"} = matching_row(tenant, :vendors, %{"q" => "vendor-1"})
   end
 
   test "item datasets and CSV match description substrings and retain SKU search" do
@@ -78,11 +82,13 @@ defmodule Backfill.SavedViews.DirectorySearchTest do
       )
     end
 
-    assert_match_only(tenant, :items, %{"q" => "ONBOARD"}, "Installation")
-    assert_match_only(tenant, :items, %{"search" => "svc-02"}, "Maintenance")
+    assert %{"name" => "Installation", "sku" => "SVC-01", "preferred_vendor_id" => nil} =
+             matching_row(tenant, :items, %{"q" => "ONBOARD"})
+
+    assert %{"name" => "Maintenance"} = matching_row(tenant, :items, %{"search" => "svc-02"})
   end
 
-  defp assert_match_only(tenant, scope, filters, name) do
+  defp matching_row(tenant, scope, filters) do
     view =
       SavedViewsFixtures.saved_view_fixture(%{
         tenant_id: tenant.id,
@@ -91,7 +97,6 @@ defmodule Backfill.SavedViews.DirectorySearchTest do
       })
 
     assert {:ok, %{rows: [row], total_count: 1}} = DatasetExecutor.execute(view, tenant.id)
-    assert row["name"] == name
 
     actor = Backfill.Actor.for_api_client(tenant, scopes: ["reports:read"])
     assert {:ok, _id, file, 1} = DatasetExecutor.export(view, actor, "dataset")
@@ -99,7 +104,8 @@ defmodule Backfill.SavedViews.DirectorySearchTest do
     on_exit(fn -> File.rm(path) end)
 
     csv = File.read!(path)
-    assert csv =~ name
+    assert csv =~ row["name"]
     assert csv == DatasetExecutor.to_csv(scope, [row])
+    row
   end
 end

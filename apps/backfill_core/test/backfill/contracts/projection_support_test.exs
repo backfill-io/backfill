@@ -3,14 +3,53 @@
 defmodule Backfill.Contracts.ProjectionSupportTest do
   use ExUnit.Case, async: true
 
-  alias Backfill.Contracts.Surface.ExpenseProjections
-  alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
+  alias Ash.Resource.Info
   alias Backfill.Contracts.Canonical.Invoice
-  alias Backfill.Contracts.Surface.CustomerProjectionMetadata
-  alias Backfill.Contracts.Surface.ItemProjections
-  alias Backfill.Contracts.Surface.Item, as: ItemContract
   alias Backfill.Contracts.Projection
   alias Backfill.Contracts.ProjectionSupport
+  alias Backfill.Contracts.Surface.CustomerProjectionMetadata
+  alias Backfill.Contracts.Surface.ExpenseProjections
+  alias Backfill.Contracts.Surface.InvoiceProjectionMetadata
+  alias Backfill.Contracts.Surface.Item, as: ItemContract
+  alias Backfill.Contracts.Surface.ItemProjections
+
+  for projection <- Application.spec(:backfill_core, :modules),
+      String.ends_with?(Atom.to_string(projection), "ProjectionData"),
+      Code.ensure_loaded?(projection),
+      function_exported?(projection, :list_row, 1) do
+    test "#{inspect(projection)} accepts nulls and requires every declared list attribute" do
+      projection = unquote(projection)
+      assert [_ | _] = attributes = projection.list_attributes()
+      assert Enum.uniq(attributes) == attributes
+      document = Map.new(attributes, &{&1, nil})
+      row = projection.list_row(document)
+      assert is_map(row)
+      assert projection.list_row(partial_record(projection, document)) == row
+
+      for field <- attributes do
+        assert_raise ArgumentError, "missing projection attribute #{inspect(field)}", fn ->
+          projection.list_row(Map.delete(document, field))
+        end
+
+        assert_raise ArgumentError, "unloaded projection attribute #{inspect(field)}", fn ->
+          projection.list_row(Map.put(document, field, %Ash.NotLoaded{field: field}))
+        end
+      end
+    end
+  end
+
+  # Ecto omits unselected keys, while Ash leaves unloaded fields on the resource.
+  defp partial_record(projection, selected) do
+    name = projection |> Module.split() |> List.last() |> String.trim_trailing("ProjectionData")
+    resource = Module.concat(Backfill.Resources.Finance, name)
+
+    unloaded =
+      for field <- Info.attribute_names(resource), not Map.has_key?(selected, field) do
+        {field, %Ash.NotLoaded{resource: resource, type: :attribute, field: field}}
+      end
+
+    struct!(resource, Map.to_list(selected) ++ unloaded)
+  end
 
   test "builds object projections with shared defaults" do
     projection =
@@ -59,6 +98,7 @@ defmodule Backfill.Contracts.ProjectionSupportTest do
 
   test "stringifies ids" do
     assert ProjectionSupport.stringify_id(nil) == nil
+    assert ProjectionSupport.stringify_id(%Ash.NotLoaded{field: :expense_account_id}) == nil
     assert ProjectionSupport.stringify_id("acct_123") == "acct_123"
     assert ProjectionSupport.stringify_id(42) == "42"
   end

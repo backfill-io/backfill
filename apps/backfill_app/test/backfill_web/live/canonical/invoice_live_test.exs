@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
   alias Backfill.DocumentGraph
   alias Backfill.Domains.Finance
   alias Backfill.Resources.CanonicalVersion
+  alias Backfill.SavedViews.DatasetExecutor
   alias Backfill.Storage
   alias BackfillWeb.Canonical.InvoiceLive
   alias Phoenix.Component
@@ -202,17 +203,19 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
       assert row["effective_date"] == "2026-05-01"
     end
 
-    test "list, order and detail use the invoice due date when there is no version", %{
-      conn: conn,
-      tenant: tenant,
-      invoice: invoice
-    } do
-      invoice
-      |> Ash.Changeset.for_update(:update, %{
-        due_date: ~D[2026-05-16],
-        effective_date: ~D[2026-04-01]
-      })
-      |> Ash.update!(tenant: tenant.id, authorize?: false)
+    test "stored due dates agree across list, sort, detail, export and dataset without canonical due dates",
+         %{
+           conn: conn,
+           tenant: tenant,
+           invoice: invoice
+         } do
+      invoice =
+        invoice
+        |> Ash.Changeset.for_update(:update, %{
+          due_date: ~D[2026-05-16],
+          effective_date: ~D[2026-04-01]
+        })
+        |> Ash.update!(tenant: tenant.id, authorize?: false)
 
       {:ok, sooner} =
         create_canonical_invoice(
@@ -234,23 +237,45 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
           tenant: tenant.id
         )
 
+      # A version with no due_at must not move the earlier invoice past May 16.
+      {:ok, _version} =
+        create_version_from_payload(tenant.id, sooner.id, "finance.invoice", %{
+          "currency" => "USD",
+          "total_amount" => "10.00",
+          "status" => "approved",
+          "effective_date" => "2026-05-20"
+        })
+
       html = invoices_index_html(conn, "/invoices?sort=due_date:asc")
       {first, _} = :binary.match(html, sooner.document_number)
       {second, _} = :binary.match(html, invoice.document_number)
       assert first < second
 
-      cell =
-        html |> LazyHTML.from_fragment() |> LazyHTML.query_by_id("invoice-#{invoice.id}-due_date")
+      view = %{scope: :invoices, filters: %{}}
+      assert {:ok, %{rows: rows}} = DatasetExecutor.execute(view, tenant.id)
 
-      assert LazyHTML.text(cell) =~ "May 16, 2026"
+      exported =
+        InvoiceLive.project_invoice_rows([sooner, invoice], tenant.id, conn.assigns.actor)
 
-      detail =
-        conn
-        |> invoice_detail_html(invoice)
-        |> LazyHTML.from_fragment()
-        |> LazyHTML.query_by_id("invoice-detail-due-date")
+      list = LazyHTML.from_fragment(html)
 
-      assert LazyHTML.text(detail) =~ "May 16, 2026"
+      for {record, date} <- [{sooner, "May 10, 2026"}, {invoice, "May 16, 2026"}] do
+        cell = LazyHTML.query_by_id(list, "invoice-#{record.id}-due_date")
+        assert LazyHTML.text(cell) =~ date
+
+        detail =
+          conn
+          |> invoice_detail_html(record)
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query_by_id("invoice-detail-due-date")
+
+        assert LazyHTML.text(detail) =~ date
+
+        for projection <- [rows, exported] do
+          row = Enum.find(projection, &(&1["id"] == record.id))
+          assert row["due_date"] == Date.to_iso8601(record.due_date)
+        end
+      end
     end
 
     test "sorts by latest invoice due date", %{

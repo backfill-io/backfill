@@ -12,6 +12,14 @@ defmodule Backfill.Contracts.Surface.DepositProjectionData do
   alias Backfill.Contracts.Surface.DepositProjectionMetadata
   alias Backfill.Contracts.ProjectionSupport
 
+  @list_attributes ~w(
+    id source_id source_system document_number deposit_date
+    deposit_to_account_id line_count total_amount currency status
+  )a
+
+  @doc "Deposit attributes for list rows. The latest version can supply line items."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     current = current_deposit_fields(document)
@@ -45,6 +53,7 @@ defmodule Backfill.Contracts.Surface.DepositProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> DepositProjectionMetadata.serialize_row()
   end

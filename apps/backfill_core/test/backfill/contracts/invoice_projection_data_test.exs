@@ -5,6 +5,19 @@ defmodule Backfill.Contracts.InvoiceProjectionDataTest do
 
   alias Backfill.Contracts.Surface.InvoiceProjectionData
 
+  test "list rows use the version due date ahead of the persisted date" do
+    invoice = Map.new(InvoiceProjectionData.list_attributes(), &{&1, nil})
+    invoice = %{invoice | due_date: ~D[2026-05-16], effective_date: ~D[2026-05-01]}
+
+    assert %{"due_date" => "2026-05-16"} = InvoiceProjectionData.list_row(invoice)
+
+    assert %{"due_date" => "2026-05-16"} =
+             InvoiceProjectionData.list_row(invoice, payload: %{"due_at" => ""})
+
+    assert %{"due_date" => "2026-05-20"} =
+             InvoiceProjectionData.list_row(invoice, payload: %{"due_at" => ~D[2026-05-20]})
+  end
+
   test "lightweight list dates preserve the projection's due date fallbacks" do
     invoice = %{due_date: ~D[2026-05-16], effective_date: ~D[2026-05-01]}
     assert InvoiceProjectionData.due_at(invoice, ~D[2026-05-20]) == ~D[2026-05-20]

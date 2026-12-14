@@ -12,6 +12,16 @@ defmodule Backfill.Contracts.Surface.VendorBillProjectionData do
   alias Backfill.Contracts.Surface.RollupResolver
   alias Backfill.Contracts.Surface.VendorBillProjectionMetadata
 
+  @list_attributes ~w(
+    id source_id source_system connection_id
+    document_number document_date bill_date due_date
+    vendor_id currency total_amount amount_remaining
+    approval_status metadata
+  )a
+
+  @doc "Vendor bill attributes for list rows."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -85,6 +95,7 @@ defmodule Backfill.Contracts.Surface.VendorBillProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> VendorBillProjectionMetadata.serialize_row()
   end

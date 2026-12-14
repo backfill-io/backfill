@@ -315,6 +315,16 @@ defmodule Backfill.Contracts.ProjectionTest do
       assert row["active"] == "true"
     end
 
+    test "item list rows use the legacy type only when the current type is absent" do
+      item = Map.new(ItemProjectionData.list_attributes(), &{&1, nil})
+      item = %{item | type: "inventory"}
+
+      assert %{"item_type" => "good"} = ItemProjectionData.list_row(item)
+
+      assert %{"item_type" => "service"} =
+               ItemProjectionData.list_row(%{item | item_type: :service})
+    end
+
     test "item projections do not emit unknown legacy types as contract values" do
       projection_input =
         ItemProjectionData.from_document(%{

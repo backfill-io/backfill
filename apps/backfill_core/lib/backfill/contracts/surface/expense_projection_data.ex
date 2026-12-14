@@ -14,6 +14,15 @@ defmodule Backfill.Contracts.Surface.ExpenseProjectionData do
   alias Backfill.Contracts.Surface.ExpenseProjectionMetadata
   alias Backfill.Contracts.Surface.RollupResolver
 
+  @list_attributes ~w(
+    id source_system expense_date document_date inserted_at
+    vendor_name description category amount currency approval_status
+    payment_method payment_method_type
+  )a
+
+  @doc "Expense attributes for list rows. The query loads the payment account and version separately."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     current = current_expense_fields(document)
@@ -78,6 +87,7 @@ defmodule Backfill.Contracts.Surface.ExpenseProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(opts)
     |> ExpenseProjectionMetadata.serialize_row()
   end

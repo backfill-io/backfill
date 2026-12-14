@@ -589,12 +589,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   end
 
   defp invoice_due_date(detail, invoice) do
-    version_date = detail.latest_version && detail.latest_version.effective_date
-
-    InvoiceProjectionData.due_at(
-      invoice,
-      CanonicalUtils.to_date(detail.payload["due_at"]) || version_date
-    )
+    InvoiceProjectionData.due_at(invoice, CanonicalUtils.to_date(detail.payload["due_at"]))
   end
 
   defp load_line_item_products(line_items, tenant_id, actor) do

@@ -27,6 +27,8 @@ defmodule Backfill.SavedViews.InvoiceBalanceTest do
           document_number: number,
           document_type: "finance.invoice",
           document_date: ~D[2026-07-02],
+          due_date: ~D[2026-07-16],
+          subsidiary_id: "sub-main",
           recorded_at: ~U[2026-07-02 12:00:00Z],
           approval_status: :approved,
           payment_status: status,
@@ -53,6 +55,11 @@ defmodule Backfill.SavedViews.InvoiceBalanceTest do
 
     exported = path |> Parser.stream_rows() |> Enum.map(&elem(&1, 1))
     assert invoice_balances(exported) == expected
+
+    for row <- rows ++ exported do
+      assert row["due_date"] == "2026-07-16"
+      assert row["subsidiary_id"] == "sub-main"
+    end
   end
 
   defp invoice_balances(rows) do

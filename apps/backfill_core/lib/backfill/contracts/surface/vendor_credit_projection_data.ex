@@ -10,6 +10,14 @@ defmodule Backfill.Contracts.Surface.VendorCreditProjectionData do
   alias Backfill.Contracts.Surface.VendorCreditProjectionMetadata
   alias Backfill.Contracts.Surface.VendorCreditStatus
 
+  @list_attributes ~w(
+    source_id source_system document_number credit_date vendor_id vendor_name
+    approval_status application_status currency total_amount amount_remaining
+  )a
+
+  @doc "Vendor credit attributes for list rows."
+  def list_attributes, do: @list_attributes
+
   def from_document(document, opts \\ []) do
     payload = Keyword.get(opts, :payload, %{}) || %{}
     lines = Keyword.get(opts, :lines, current_lines(document))
@@ -46,6 +54,7 @@ defmodule Backfill.Contracts.Surface.VendorCreditProjectionData do
 
   def list_row(document, opts \\ []) do
     document
+    |> ProjectionSupport.require_attributes!(@list_attributes)
     |> from_document(Keyword.put(opts, :lines, []))
     |> VendorCreditProjectionMetadata.serialize_row()
   end

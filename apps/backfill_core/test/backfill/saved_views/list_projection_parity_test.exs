@@ -8,10 +8,35 @@ defmodule Backfill.SavedViews.ListProjectionParityTest do
 
   alias Backfill.Actor
   alias Backfill.Connectors.Csv.Parser
+  alias Backfill.Contracts.Surface.ExpenseProjectionData
   alias Backfill.Csv.{ExportFile, ListExport}
   alias Backfill.Domains.{Finance, Ledger, Procurement}
-  alias Backfill.Resources.Finance.BankTransfer
+  alias Backfill.Resources.Finance.{BankTransfer, Expense}
   alias Backfill.SavedViews.DatasetExecutor
+
+  test "expenses selected by Ash match dataset rows without loading account IDs" do
+    tenant = tenant_fixture()
+    opts = [tenant: tenant.id, authorize?: false]
+
+    create_expense!(
+      %{
+        tenant_id: tenant.id,
+        amount: Decimal.new("12.50"),
+        expense_date: ~D[2026-07-10],
+        document_date: ~D[2026-07-10],
+        payment_method: "card"
+      },
+      opts
+    )
+
+    query = Ash.Query.select(Expense, ExpenseProjectionData.list_attributes())
+    expense = Ash.read_one!(query, opts)
+    assert %Ash.NotLoaded{} = expense.expense_account_id
+    assert %Ash.NotLoaded{} = expense.payment_account_id
+
+    assert %{"payment_account" => "card"} = row = ExpenseProjectionData.list_row(expense)
+    assert row == projected_row(tenant, :expenses)
+  end
 
   test "invoice and vendor bill list CSVs keep the same stored due dates and balances as datasets" do
     tenant = tenant_fixture()

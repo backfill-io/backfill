@@ -237,6 +237,7 @@ defmodule Backfill.Contracts.ProjectionSupport do
   def stringify_status(status), do: status
 
   def stringify_id(nil), do: nil
+  def stringify_id(%Ash.NotLoaded{}), do: nil
   def stringify_id(value) when is_binary(value), do: value
   def stringify_id(value), do: to_string(value)
 

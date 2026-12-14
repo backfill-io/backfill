@@ -125,11 +125,19 @@
 
               <:core_actions>
                 <.link
-                  patch={~p"/invoices/#{@selected_invoice.id}/edit"}
+                  :if={@invoice_has_version?}
+                  navigate={~p"/invoices/#{@selected_invoice.id}/edit"}
                   class="btn btn-ghost btn-sm gap-1"
                 >
                   <.icon name="hero-pencil-square" class="size-4" /> Edit
                 </.link>
+                <span
+                  :if={!@invoice_has_version?}
+                  id="invoice-edit-unavailable"
+                  class="text-sm text-base-content/70"
+                >
+                  Editing requires a saved invoice version.
+                </span>
                 <%= if @selected_invoice.approval_status == :draft do %>
                   <button
                     type="button"
@@ -190,7 +198,7 @@
                         <span class="hero-receipt-refund size-4" /> Issue Credit
                       </.link>
                     </li>
-                    <li>
+                    <li :if={@invoice_has_version?}>
                       <.link
                         navigate={~p"/invoices/new?duplicate_from=#{@selected_invoice.id}"}
                         class="no-underline text-base-content"

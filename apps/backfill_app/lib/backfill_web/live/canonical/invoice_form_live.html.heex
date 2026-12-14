@@ -7,6 +7,7 @@
 >
   <:actions>
     <.action_buttons
+      :if={!@read_only?}
       invoice={@invoice}
       save_blocked?={TransactionCalculation.save_blocked?(assigns)}
     />
@@ -20,7 +21,12 @@
       phx-auto-recover="recover"
       class="space-y-6"
     >
+      <p :if={@read_only?} id="invoice-read-only" class="alert alert-info">
+        This invoice is read-only because it has no saved version. Its original line items
+        are unavailable.
+      </p>
       <input
+        :if={!@read_only?}
         type="hidden"
         name="_invoice_form_command"
         value={@invoice_command_token}
@@ -46,7 +52,7 @@
         <h2 class="text-lg font-medium text-base-content mb-4">Customer</h2>
 
         <%!-- Customer Dropdown --%>
-        <div class="mb-4">
+        <div :if={!@read_only?} class="mb-4">
           <label class="block text-sm font-medium text-base-content mb-1">
             Customer <span class="text-error">*</span>
           </label>
@@ -99,6 +105,7 @@
             <input
               type="text"
               name="invoice[document_number]"
+              readonly={@read_only?}
               value={@form_data["document_number"]}
               placeholder="INV-001"
               class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
@@ -112,6 +119,7 @@
             </label>
             <.styled_select
               name="invoice[status]"
+              disabled={@read_only?}
               value={@form_data["status"]}
               options={[{"Draft", "draft"}, {"Open", "open"}, {"Void", "void"}]}
             />
@@ -124,6 +132,7 @@
             <input
               type="date"
               name="invoice[issued_at]"
+              readonly={@read_only?}
               value={@form_data["issued_at"]}
               phx-change="update_due_date"
               class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
@@ -131,7 +140,7 @@
             <.error_message field="issued_at" errors={@errors} />
           </div>
 
-          <div>
+          <div :if={!@read_only?}>
             <label class="block text-sm font-medium text-base-content mb-1">
               Terms
             </label>
@@ -152,6 +161,7 @@
             <input
               type="date"
               name="invoice[due_at]"
+              readonly={@read_only?}
               value={@form_data["due_at"]}
               class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
             />
@@ -163,6 +173,7 @@
             </label>
             <.styled_select
               name="invoice[currency]"
+              disabled={@read_only?}
               value={@form_data["currency"]}
               options={
                 BackfillWeb.Live.Canonical.DocumentFormHelpers.currency_options(
@@ -177,7 +188,7 @@
       </div>
 
       <%!-- Dimensions --%>
-      <%= if @classes != [] or @locations != [] do %>
+      <%= if !@read_only? and (@classes != [] or @locations != []) do %>
         <div class="bg-base-100 rounded-lg border border-neutral p-6">
           <h2 class="text-lg font-medium text-base-content mb-4">Dimensions</h2>
           <DocumentDimensions.fields classes={@classes} locations={@locations} dimension_class={@dimension_class} dimension_location={@dimension_location} />
@@ -186,6 +197,7 @@
 
       <%!-- Line Items (Variant B spreadsheet grid) --%>
       <LineItemsGrid.grid
+        :if={!@read_only?}
         id="invoice-lines-grid"
         line_items={@line_items}
         columns={
@@ -207,6 +219,7 @@
       <.error_message field="lines" errors={@errors} />
 
       <TransactionTotalsPanel.transaction_totals_panel
+        :if={!@read_only?}
         id="invoice-totals-panel"
         title="Draft totals"
         variant={:form}
@@ -221,7 +234,7 @@
       />
 
       <%!-- Attachment --%>
-      <div class="bg-base-100 rounded-lg border border-neutral p-6">
+      <div :if={!@read_only?} class="bg-base-100 rounded-lg border border-neutral p-6">
         <h2 class="text-lg font-medium text-base-content mb-4">Attachment</h2>
 
         <%!-- Existing Attachment --%>
@@ -291,7 +304,22 @@
   </:form>
 
   <:preview>
+    <dl :if={@read_only?} class="grid grid-cols-2 gap-3 rounded-lg bg-base-100 p-6">
+      <dt>Invoice total</dt>
+      <dd class="text-right">
+        {Formatting.format_currency(@invoice.total_amount, @invoice.currency)}
+      </dd>
+      <dt>Paid</dt>
+      <dd class="text-right">
+        {Formatting.format_currency(@invoice.amount_paid, @invoice.currency)}
+      </dd>
+      <dt>Balance due</dt>
+      <dd class="text-right">
+        {Formatting.format_currency(@invoice.balance_due, @invoice.currency)}
+      </dd>
+    </dl>
     <InvoicePreview.invoice_preview
+      :if={!@read_only?}
       form_data={@form_data}
       customer={@selected_customer}
       line_items={@line_items}
@@ -303,6 +331,7 @@
 </FullscreenEditor.fullscreen_editor>
 
 <.live_component
+  :if={!@read_only?}
   module={PartyCreatorPane}
   id={PartyCreatorPane.component_id()}
   tenant={@tenant}

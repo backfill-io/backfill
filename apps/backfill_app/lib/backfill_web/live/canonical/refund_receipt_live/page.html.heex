@@ -99,9 +99,7 @@
       <% else %>
         <%= if @selected_refund_receipt do %>
           <DetailPane.detail_pane
-            title={
-              @selected_refund_receipt.document_number || truncate_id(@selected_refund_receipt.id)
-            }
+            title={RecordDisplay.label(@selected_refund_receipt)}
             breadcrumbs={[{"Refund Receipts", ~p"/refund-receipts"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -111,10 +109,7 @@
                 tenant={@tenant}
                 record={@selected_refund_receipt}
                 resource_type={:refund_receipt}
-                display_id={
-                  @selected_refund_receipt.document_number ||
-                    truncate_id(@selected_refund_receipt.id)
-                }
+                display_id={RecordDisplay.label(@selected_refund_receipt)}
                 status={@selected_refund_receipt.status}
                 source={@selected_refund_receipt.source_system}
                 active_tab={@active_tab}

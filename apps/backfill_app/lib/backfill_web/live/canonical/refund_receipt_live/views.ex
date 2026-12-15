@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.RefundReceiptLive.EditorForm
   alias BackfillWeb.Components.DocumentTable
   alias BackfillWeb.Components.ListPage.DataTable
@@ -70,7 +71,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Views do
 
   defp cell_content(%{column: "document_number"} = assigns) do
     ~H"""
-    <span class="font-medium">{@receipt.document_number || truncate_id(@receipt.id)}</span>
+    <span class="font-medium">{RecordDisplay.label(@receipt)}</span>
     """
   end
 

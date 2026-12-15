@@ -16,6 +16,7 @@ defmodule BackfillWeb.CommandPaletteLive do
 
   on_mount({BackfillWeb.Live.StickyAuth, "finance:read"})
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Search
   alias BackfillWeb.CommandPalette.FilteredLists
 
@@ -246,7 +247,7 @@ defmodule BackfillWeb.CommandPaletteLive do
         type: :navigate,
         category: doc_type <> "s",
         icon: meta.icon,
-        label: display_label || String.slice(id, 0, 8),
+        label: display_label,
         description: doc_type,
         path: "#{meta.path}/#{id}"
       }
@@ -353,13 +354,11 @@ defmodule BackfillWeb.CommandPaletteLive do
 
   defp browse_invoices(results) do
     Enum.map(results, fn doc ->
-      label = doc.document_number || doc.source_id || String.slice(to_string(doc.id), 0, 8)
-
       %{
         type: :navigate,
         category: "Invoices",
         icon: "hero-document-currency-dollar",
-        label: label,
+        label: RecordDisplay.label(doc),
         description: "Invoice",
         path: ~p"/invoices/#{doc.id}"
       }

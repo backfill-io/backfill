@@ -6,6 +6,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
   """
   use BackfillWeb, :live_view
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Live.Canonical.DocumentEditor
   import DocumentEditor, only: [is_line_editor_event: 1]
 
@@ -249,7 +250,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
             <%= if @sales_order do %>
               <DetailPane.detail_pane
                 id="sales-order-detail-pane"
-                title={@sales_order.document_number || @sales_order.source_id}
+                title={RecordDisplay.label(@sales_order)}
                 breadcrumbs={[{"Sales Orders", ~p"/sales-orders"}]}
                 expanded={@detail_expanded}
                 on_toggle_expand="toggle_detail_expand"
@@ -258,7 +259,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
                   tenant={@tenant}
                   record={@sales_order}
                   resource_type={:sales_order}
-                  display_id={@sales_order.document_number || @sales_order.source_id}
+                  display_id={RecordDisplay.label(@sales_order)}
                   status={ProjectionSupport.stringify_status(@sales_order.status)}
                   source={@sales_order.source_system}
                   active_tab={@active_tab}
@@ -535,7 +536,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
   defp sales_order_cell(%{column: "document_number"} = assigns) do
     ~H"""
-    <span class="font-medium text-base-content">{@sales_order.document_number || "—"}</span>
+    <span class="font-medium text-base-content">{RecordDisplay.label(@sales_order)}</span>
     """
   end
 
@@ -709,7 +710,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
       |> DocumentDetail.assign_detail(detail, :sales_order, sales_order)
       |> assign(
         :page_title,
-        "Sales Order • #{sales_order.document_number || sales_order.source_id || Formatting.truncate_id(sales_order.id)}"
+        "Sales Order • #{RecordDisplay.label(sales_order)}"
       )
       |> assign(:sales_order_line_items, line_items)
     else

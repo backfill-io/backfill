@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.PurchaseOrderLive.EditorForm
   alias BackfillWeb.Components.DocumentTable
   alias BackfillWeb.Components.ListPage.BulkActionModal
@@ -22,9 +23,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Views do
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [format_date: 1]
 
   import BackfillWeb.Helpers.RelatedDocuments, only: [has_fulfilling_edge?: 1]
-
-  import BackfillWeb.Helpers.Formatting,
-    only: [truncate_id: 1]
 
   embed_templates("page.html")
 
@@ -85,8 +83,4 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Views do
   # ============================================================================
 
   defdelegate get_vendor_name(record, vendors), to: BackfillWeb.Live.Canonical.DocumentFormHelpers
-
-  defp po_display(po) do
-    po.document_number || truncate_id(po.id)
-  end
 end

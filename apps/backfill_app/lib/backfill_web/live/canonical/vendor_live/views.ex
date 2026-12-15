@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.VendorLive.EditorForm
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.AddressBook
@@ -24,8 +25,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
       format_source: 1,
       format_currency: 2,
       format_date: 1,
-      format_datetime: 1,
-      truncate_id: 1
+      format_datetime: 1
     ]
 
   embed_templates("page.html")
@@ -63,7 +63,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
 
   defp vendor_cell(%{column: "name"} = assigns) do
     ~H"""
-    <span class="font-medium">{@vendor.name}</span>
+    <span class="font-medium">{RecordDisplay.label(@vendor)}</span>
     """
   end
 
@@ -217,7 +217,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
         <:row :let={bill}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/vendor-bills/#{bill.id}"} class="text-primary hover:underline">
-              <%= bill.document_number || truncate_id(bill.id) %>
+              <%= RecordDisplay.label(bill) %>
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70"><%= format_date(bill.bill_date) %></td>
@@ -242,7 +242,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
         <:row :let={bp}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/bill-payments/#{bp.id}"} class="text-primary hover:underline">
-              <%= truncate_id(bp.source_id) %>
+              <%= RecordDisplay.label(bp) %>
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70"><%= format_date(bp.payment_date) %></td>
@@ -267,7 +267,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
         <:row :let={expense}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/expenses/#{expense.id}"} class="text-primary hover:underline">
-              <%= expense.expense_number || truncate_id(expense.id) %>
+              <%= RecordDisplay.label(expense) %>
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70"><%= format_date(expense.expense_date) %></td>
@@ -293,7 +293,7 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
         <:row :let={credit}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/vendor-credits/#{credit.id}"} class="text-primary hover:underline">
-              <%= credit.document_number || truncate_id(credit.id) %>
+              <%= RecordDisplay.label(credit) %>
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70"><%= format_date(credit.credit_date) %></td>
@@ -353,10 +353,6 @@ defmodule BackfillWeb.Canonical.VendorLive.Views do
 
   defp format_balance(nil, _), do: "-"
   defp format_balance(balance, currency), do: format_currency(balance, currency)
-
-  defp vendor_display(vendor) do
-    vendor.name || truncate_id(vendor.id)
-  end
 
   defp group_records(records, nil), do: records
 

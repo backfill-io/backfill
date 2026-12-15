@@ -99,6 +99,16 @@ defmodule BackfillWeb.Canonical.PayoutLiveTest do
   describe "selection" do
     setup [:create_payout]
 
+    test "the payout heading matches the provider ID in the breadcrumb", %{
+      conn: conn,
+      payout: payout
+    } do
+      {:ok, view, _html} = live(conn, ~p"/payouts/#{payout.id}")
+      assert page_title(view) =~ payout.source_id
+      assert has_element?(view, "#detail-pane h2", payout.source_id)
+      assert has_element?(view, "#detail-pane h1", payout.source_id)
+    end
+
     test "selects payout via hook", %{conn: conn, payout: payout} do
       {:ok, view, _html} = live(conn, ~p"/payouts")
 

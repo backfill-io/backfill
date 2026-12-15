@@ -5,6 +5,7 @@ defmodule BackfillWeb.Components.DocumentTable do
   use Phoenix.Component
 
   import BackfillWeb.Components.StatusBadge
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Resources.Finance.{CreditMemo, VendorBill, VendorCredit}
   alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.Formatting
@@ -36,7 +37,7 @@ defmodule BackfillWeb.Components.DocumentTable do
   defp number(%VendorBill{} = bill), do: DocumentReference.label(bill, :vendor_bill)
   defp number(%VendorCredit{} = credit), do: DocumentReference.label(credit, :vendor_credit)
   defp number(%CreditMemo{} = memo), do: DocumentReference.label(memo, :credit_memo)
-  defp number(record), do: record.document_number || Formatting.truncate_id(record.id)
+  defp number(record), do: RecordDisplay.label(record)
 
   attr(:lines, :list, required: true)
   attr(:currency, :string, required: true)

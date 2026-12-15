@@ -128,7 +128,7 @@
           <% else %>
             <%= if @selected_expense do %>
               <DetailPane.detail_pane
-                title={"Expense • #{@selected_expense.expense_number || truncate_id(@selected_expense.id)}"}
+                title={"Expense • #{RecordDisplay.label(@selected_expense)}"}
                 breadcrumbs={[{"Expenses", ~p"/expenses"}]}
                 expanded={@detail_expanded}
                 on_toggle_expand="toggle_detail_expand"
@@ -139,9 +139,7 @@
                   tenant={@tenant}
                   record={@selected_expense}
                   resource_type={:expense}
-                  display_id={
-                    @selected_expense.expense_number || truncate_id(@selected_expense.id)
-                  }
+                  display_id={RecordDisplay.label(@selected_expense)}
                   status={@selected_expense.approval_status}
                   source={@selected_expense.source_system}
                   active_tab={@active_tab}
@@ -249,7 +247,7 @@
         on_confirm="confirm_bulk_action"
         on_cancel="cancel_bulk_action"
         confirm_disabled={is_nil(@bulk_action_account_id)}
-        record_display_fn={&expense_display/1}
+        record_display_fn={&RecordDisplay.label/1}
       >
         <div>
           <label class="block text-sm font-medium text-base-content/70 mb-2">
@@ -282,7 +280,7 @@
         selected_records={@selected_records_for_modal}
         on_confirm="confirm_bulk_action"
         on_cancel="cancel_bulk_action"
-        record_display_fn={&expense_display/1}
+        record_display_fn={&RecordDisplay.label/1}
       />
     <% end %>
   <% end %>

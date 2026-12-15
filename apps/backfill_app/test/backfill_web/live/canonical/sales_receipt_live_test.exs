@@ -253,6 +253,13 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
                )
 
       assert [%{"line_key" => ^line_key}] = version.payload["lines"]
+
+      {:ok, list, _} = live(conn, ~p"/sales-receipts")
+      label = "Authenticated LiveView receipt · Jul 28, 2026 · USD 125.00"
+      assert has_element?(list, "#sales-receipt-table-row-#{receipt.id} td", label)
+      render_patch(list, ~p"/sales-receipts/#{receipt.id}")
+      assert has_element?(list, "#sales-receipt-detail-pane h1", label)
+      assert page_title(list) =~ label
     end
 
     test "re-signs recovery authority after patching from show to edit", %{

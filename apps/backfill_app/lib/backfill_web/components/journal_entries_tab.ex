@@ -9,6 +9,7 @@ defmodule BackfillWeb.Components.JournalEntriesTab do
   """
   use Phoenix.Component
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Helpers.Formatting
 
   attr(:entries, :list, required: true, doc: "List of JournalEntry structs with lines loaded")
@@ -58,10 +59,10 @@ defmodule BackfillWeb.Components.JournalEntriesTab do
         <div class="flex items-center gap-2">
           <.status_badge status={to_string(@entry.status)} />
           <span class="text-sm font-medium">
-            JE-<%= Formatting.truncate_id(@entry.id) %>
+            {RecordDisplay.label(@entry)}
           </span>
         </div>
-        <span class="text-xs text-base-content/50">
+        <span :if={RecordDisplay.reference(@entry)} class="text-xs text-base-content/50">
           <%= Formatting.format_date(@entry.entry_date) %>
         </span>
       </div>
@@ -108,10 +109,10 @@ defmodule BackfillWeb.Components.JournalEntriesTab do
         <div class="flex items-center gap-2">
           <.status_badge status={to_string(@entry.status)} />
           <span class="text-xs text-base-content/50">
-            JE-<%= Formatting.truncate_id(@entry.id) %>
+            {RecordDisplay.label(@entry)}
           </span>
         </div>
-        <span class="text-xs text-base-content/40">
+        <span :if={RecordDisplay.reference(@entry)} class="text-xs text-base-content/40">
           <%= Formatting.format_date(@entry.entry_date) %>
         </span>
       </div>
@@ -119,7 +120,7 @@ defmodule BackfillWeb.Components.JournalEntriesTab do
         <div class="flex items-center gap-2 mt-1 ml-6 text-xs text-base-content/40">
           <span>&#8627;</span>
           <span>Reversed by</span>
-          <span class="font-medium">JE-<%= Formatting.truncate_id(@reversal.id) %></span>
+          <span class="font-medium">{RecordDisplay.label(@reversal)}</span>
         </div>
       <% end %>
 

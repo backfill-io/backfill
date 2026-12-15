@@ -7,6 +7,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
   use BackfillWeb, :verified_routes
   alias Backfill.Documents.ListPage
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Procurement
   alias Backfill.Finance.PurchasingList
   alias BackfillWeb.Canonical.PurchaseOrderLive.Views
@@ -16,7 +17,6 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -61,7 +61,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_po, po)
-      |> assign(:page_title, "Purchase Order • #{po.document_number || truncate_id(po.id)}")
+      |> assign(:page_title, "Purchase Order • #{RecordDisplay.label(po)}")
       |> assign(:po_vendor, vendor)
       |> DocumentDetail.assign_lines(detail, :po_line_items, :po_detail_calculation)
     else

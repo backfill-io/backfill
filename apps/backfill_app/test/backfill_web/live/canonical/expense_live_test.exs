@@ -146,10 +146,11 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     end
 
     test "shows expense detail pane with breadcrumbs", %{conn: conn, expense: expense} do
-      {:ok, _view, html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
-      # DetailPane should show breadcrumbs
-      assert html =~ "Expenses"
+      assert page_title(view) =~ expense.expense_number
+      assert has_element?(view, "#detail-pane h2", expense.expense_number)
+      assert has_element?(view, "#detail-pane h1", expense.expense_number)
     end
 
     test "closes detail pane", %{conn: conn, expense: expense} do

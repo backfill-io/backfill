@@ -80,6 +80,52 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocumentsTest do
              nil
   end
 
+  test "source links use payment references and descriptive labels for generated IDs", %{
+    tenant: tenant,
+    actor: actor
+  } do
+    payment =
+      create_canonical_payment!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{
+            source_id: "processor-42",
+            amount: 42,
+            currency: "USD",
+            status: "completed",
+            metadata: %{"reference_number" => "WIRE-42"}
+          }
+        },
+        tenant: tenant.id
+      )
+
+    receipt =
+      create_sales_receipt!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "api",
+          source_id: "api-" <> String.duplicate("a", 64),
+          customer_name: "Baker Supply",
+          total_amount: 25,
+          receipt_date: ~D[2026-10-01]
+        },
+        tenant: tenant.id
+      )
+
+    opts = [tenant: tenant.id, actor: actor]
+
+    assert entry_link("payment", payment.id, opts) == %{
+             label: "Payment WIRE-42",
+             path: "/payments/#{payment.id}"
+           }
+
+    link = entry_link("finance.sales_receipt", receipt.id, opts)
+    assert link.path == "/sales-receipts/#{receipt.id}"
+    assert link.label =~ "Baker Supply"
+    assert link.label =~ "Oct 01, 2026"
+    refute link.label =~ receipt.source_id
+  end
+
   test "historical payment receipt and payout types use the canonical row ID", %{
     tenant: tenant,
     actor: actor

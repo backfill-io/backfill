@@ -151,6 +151,73 @@ defmodule Backfill.Notifiers.AuditNotifierTest do
     end
   end
 
+  describe "record identifiers" do
+    test "uses the receipt's document number ahead of the receipt number", %{tenant: tenant} do
+      data = %{
+        id: Ecto.UUID.generate(),
+        tenant_id: tenant.id,
+        document_number: "SR-123",
+        receipt_number: "old-123",
+        source_id: "external-123"
+      }
+
+      notification =
+        build_notification(tenant, :create,
+          resource: Backfill.Resources.Finance.SalesReceipt,
+          data: data
+        )
+
+      assert :ok = AuditNotifier.notify(notification)
+      job = latest_audit_job()
+      assert job.args["summary"] == "System created Sales Receipt #SR-123"
+      assert job.args["resource_id"] == data.id
+    end
+
+    test "uses a readable source reference without exposing descriptive fallbacks", %{
+      tenant: tenant
+    } do
+      id = Ecto.UUID.generate()
+
+      for {source_id, expected} <- [
+            {"external-123", "external-123"},
+            {"api-" <> String.duplicate("a", 64), String.slice(id, 0, 8) <> ".."}
+          ] do
+        data = %{
+          id: id,
+          tenant_id: tenant.id,
+          source_id: source_id,
+          description: "Confidential notes",
+          vendor_name: "Confidential vendor",
+          amount: Decimal.new("123.45"),
+          currency: "USD"
+        }
+
+        notification =
+          build_notification(tenant, :create,
+            resource: Backfill.Resources.Finance.Expense,
+            data: data
+          )
+
+        assert :ok = AuditNotifier.notify(notification)
+        job = latest_audit_job()
+        assert job.args["summary"] == "System created Expense #{expected}"
+        assert Map.take(job.args["metadata"], ~w(description vendor_name amount currency)) == %{}
+      end
+    end
+
+    test "keeps the invited email in nonfinancial summaries", %{tenant: tenant} do
+      notification =
+        build_notification(tenant, :create,
+          resource: Backfill.Resources.TenantUser,
+          action_name: :create_invite,
+          data: %{tenant_id: tenant.id, invited_email: "member@example.com"}
+        )
+
+      assert :ok = AuditNotifier.notify(notification)
+      assert latest_audit_job().args["summary"] == "System invited Tenant User member@example.com"
+    end
+  end
+
   # ============================================================================
   # Metadata Building
   # ============================================================================
@@ -264,7 +331,7 @@ defmodule Backfill.Notifiers.AuditNotifierTest do
       })
 
     %Ash.Notifier.Notification{
-      resource: Backfill.Resources.Invoice,
+      resource: Keyword.get(opts, :resource, Backfill.Resources.Invoice),
       action: %{name: action_name, type: action_type},
       data: data,
       changeset: nil,

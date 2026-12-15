@@ -135,6 +135,11 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
              "input[name='deposit_lines[0][source_document_id]'][value='#{newest.id}']"
            )
 
+    assert has_element?(
+             view,
+             "input[name='deposit_lines[0][source_document_number]'][value='newest']"
+           )
+
     assert MapSet.new(socket.assigns.available_payments, & &1.record.status) ==
              MapSet.new([:pending, :completed])
 
@@ -187,7 +192,8 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
     FinanceFixtures.create_sales_receipt!(
       %{
         tenant_id: tenant.id,
-        source_id: number,
+        source_id: "origin-#{number}",
+        receipt_number: "legacy-#{number}",
         document_number: number,
         receipt_date: date,
         total_amount: "12.00",
@@ -478,6 +484,17 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
 
   describe "selection" do
     setup [:create_deposit]
+
+    test "deposits without a number use the same source ID in the list and detail", %{
+      conn: conn,
+      deposit: deposit
+    } do
+      {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
+      assert page_title(view) =~ deposit.source_id
+      assert has_element?(view, "#deposits-table-row-#{deposit.id} td", deposit.source_id)
+      assert has_element?(view, "#detail-pane h2", deposit.source_id)
+      assert has_element?(view, "#detail-pane h1", deposit.source_id)
+    end
 
     test "selects deposit via hook", %{conn: conn, deposit: deposit} do
       {:ok, view, _html} = live(conn, ~p"/deposits")

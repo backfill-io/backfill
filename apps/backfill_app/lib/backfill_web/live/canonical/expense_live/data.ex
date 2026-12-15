@@ -12,13 +12,13 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
   require Ash.Query
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Finance
   alias Backfill.Finance.PurchasingList
   alias Backfill.Inbound.Finance.ExpenseWorkflow
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
-  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
@@ -60,10 +60,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_expense, expense)
-      |> assign(
-        :page_title,
-        "Expense • #{expense.expense_number || Formatting.truncate_id(expense.id)}"
-      )
+      |> assign(:page_title, "Expense • #{RecordDisplay.label(expense)}")
       |> assign(:detail_line_items, detail_line_items)
       |> assign(
         :expense_detail_calculation,

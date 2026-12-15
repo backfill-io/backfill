@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.BankTransferLive.EditorForm
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.JournalEntriesTab
@@ -57,7 +58,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive.Views do
 
   defp transfer_cell_content(%{column: "transfer_number"} = assigns) do
     ~H"""
-    <span>{@transfer.transfer_number || "—"}</span>
+    <span>{RecordDisplay.label(@transfer)}</span>
     """
   end
 

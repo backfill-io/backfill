@@ -18,6 +18,7 @@ defmodule BackfillWeb.Components.JournalEntriesTabTest do
       entries = [
         %{
           id: "550e8400-e29b-41d4-a716-446655440000",
+          entry_number: "JE-003",
           status: :posted,
           functional_currency: "USD",
           entry_date: ~D[2025-01-22],
@@ -47,7 +48,9 @@ defmodule BackfillWeb.Components.JournalEntriesTabTest do
       html = render_component(&JournalEntriesTab.render/1, entries: entries)
 
       assert html =~ "Posted"
-      assert html =~ "JE-550e8400"
+      assert html =~ "JE-003"
+      refute html =~ "JE-550e8400"
+      refute html =~ "JE-JE-"
       assert html =~ "Jan 22, 2025"
       assert html =~ "Cash"
       assert html =~ "Revenue"
@@ -71,10 +74,35 @@ defmodule BackfillWeb.Components.JournalEntriesTabTest do
       assert html =~ "Draft"
     end
 
-    test "handles entries without lines" do
+    test "uses the original and reversal entry numbers in a collapsed group" do
+      original = %{
+        id: Ecto.UUID.generate(),
+        entry_number: "ORIGINAL-3",
+        status: :reversed,
+        entry_date: ~D[2025-01-22],
+        reverses_entry_id: nil,
+        inserted_at: ~U[2025-01-22 10:00:00Z],
+        lines: []
+      }
+
+      reversal = %{
+        id: Ecto.UUID.generate(),
+        entry_number: "REV-3",
+        reverses_entry_id: original.id
+      }
+
+      html = render_component(&JournalEntriesTab.render/1, entries: [original, reversal])
+
+      assert html =~ "ORIGINAL-3"
+      assert html =~ "REV-3"
+    end
+
+    test "falls back to the memo and date without an entry number or lines" do
       entries = [
         %{
           id: "test-id",
+          source_id: "manual-je:" <> String.duplicate("b", 64),
+          memo: "Month end accrual",
           status: :posted,
           functional_currency: "USD",
           entry_date: ~D[2025-01-22],
@@ -85,7 +113,10 @@ defmodule BackfillWeb.Components.JournalEntriesTabTest do
       ]
 
       html = render_component(&JournalEntriesTab.render/1, entries: entries)
-      assert html =~ "JE-test-id"
+      assert html =~ "Month end accrual"
+      assert html =~ "Jan 22, 2025"
+      refute html =~ "manual-je:"
+      refute html =~ "JE-test-id"
     end
   end
 end

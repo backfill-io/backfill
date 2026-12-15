@@ -4,6 +4,7 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocuments do
   @moduledoc "Resolves posted document identities to readable source records for ledger drill-down."
 
   alias Ash.Query
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Platform.AppRoutes
   alias Backfill.Resources.Finance
 
@@ -14,25 +15,34 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocuments do
   @documents %{
     "account" => {Finance.Account, [:name]},
     "bank_account" => {Finance.BankAccount, [:name]},
-    "bank_transaction" => {Finance.BankTransaction, [:reference_number]},
-    "bank_transfer" => {Finance.BankTransfer, [:transfer_number]},
-    "bill_payment" => {Finance.BillPayment, [:payment_number]},
-    "credit_memo" => {Finance.CreditMemo, [:document_number]},
+    "bank_transaction" =>
+      {Finance.BankTransaction,
+       ~w(reference_number check_number merchant_name description posted_at amount currency)a},
+    "bank_transfer" =>
+      {Finance.BankTransfer, ~w(transfer_number transfer_date memo amount currency)a},
+    "bill_payment" => {Finance.BillPayment, ~w(payment_number payment_date amount currency)a},
+    "credit_memo" => {Finance.CreditMemo, ~w(document_number issued_at total_amount currency)a},
     "customer" => {Finance.Customer, [:name]},
-    "deposit" => {Finance.Deposit, [:document_number]},
-    "expense" => {Finance.Expense, [:expense_number]},
-    "invoice" => {Finance.Invoice, [:document_number]},
+    "deposit" => {Finance.Deposit, ~w(document_number deposit_date memo total_amount currency)a},
+    "expense" => {Finance.Expense, ~w(expense_number vendor_name expense_date amount currency)a},
+    "invoice" => {Finance.Invoice, ~w(document_number document_date total_amount currency)a},
     "item" => {Finance.Item, [:name]},
-    "payment" => {Finance.Payment, []},
-    "payout" => {Finance.Payout, []},
-    "purchase_order" => {Finance.PurchaseOrder, [:document_number]},
-    "quote" => {Finance.Quote, [:document_number]},
-    "refund_receipt" => {Finance.RefundReceipt, [:document_number]},
-    "sales_order" => {Finance.SalesOrder, [:document_number]},
-    "sales_receipt" => {Finance.SalesReceipt, [:document_number, :receipt_number]},
+    "payment" => {Finance.Payment, ~w(metadata occurred_at amount currency)a},
+    "payout" => {Finance.Payout, ~w(arrival_date description amount currency)a},
+    "purchase_order" =>
+      {Finance.PurchaseOrder, ~w(document_number vendor_name issued_at total_amount currency)a},
+    "quote" =>
+      {Finance.Quote, ~w(document_number customer_name issued_at total_amount currency)a},
+    "refund_receipt" =>
+      {Finance.RefundReceipt, ~w(document_number refund_date total_amount currency)a},
+    "sales_order" => {Finance.SalesOrder, ~w(document_number issued_at total_amount currency)a},
+    "sales_receipt" =>
+      {Finance.SalesReceipt,
+       ~w(document_number receipt_number customer_name receipt_date total_amount amount currency)a},
     "vendor" => {Finance.Vendor, [:name]},
-    "vendor_bill" => {Finance.VendorBill, [:document_number]},
-    "vendor_credit" => {Finance.VendorCredit, [:document_number]}
+    "vendor_bill" => {Finance.VendorBill, ~w(document_number bill_date total_amount currency)a},
+    "vendor_credit" =>
+      {Finance.VendorCredit, ~w(document_number vendor_name credit_date total_amount currency)a}
   }
 
   def for_entry(
@@ -90,18 +100,17 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocuments do
   end
 
   defp load_kind(kind, ids, opts) do
-    {resource, number_fields} = Map.fetch!(@documents, kind)
-    reference_fields = number_fields ++ [:source_id]
+    {resource, display_fields} = Map.fetch!(@documents, kind)
 
     query =
       resource
       |> Query.filter(id in ^ids)
-      |> Query.select(reference_fields)
+      |> Query.select([:source_id | display_fields])
       |> load_bank_account(kind)
 
     case Ash.read(query, Keyword.put(opts, :authorize?, true)) do
       {:ok, records} ->
-        Enum.flat_map(records, &link(kind, &1, reference_fields))
+        Enum.flat_map(records, &link(kind, &1))
 
       {:error, %Ash.Error.Forbidden{}} ->
         []
@@ -118,12 +127,11 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocuments do
 
   defp load_bank_account(query, _kind), do: query
 
-  defp link(kind, record, reference_fields) do
+  defp link(kind, record) do
     case AppRoutes.path(kind, route_params(record)) do
       {:ok, path} ->
         type_label = kind |> String.split("_") |> Enum.map_join(" ", &String.capitalize/1)
-        reference = Enum.find_value(reference_fields, &present_reference(Map.fetch!(record, &1)))
-        label = Enum.join(Enum.reject([type_label, reference], &is_nil/1), " ")
+        label = "#{type_label} #{RecordDisplay.label(record)}"
         [{{kind, record.id}, %{label: label, path: path}}]
 
       {:error, _} ->
@@ -135,13 +143,4 @@ defmodule BackfillWeb.LedgerExplorerLive.SourceDocuments do
     do: %{id: id, account_id: account_id}
 
   defp route_params(record), do: %{id: record.id}
-
-  defp present_reference(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      reference -> reference
-    end
-  end
-
-  defp present_reference(_), do: nil
 end

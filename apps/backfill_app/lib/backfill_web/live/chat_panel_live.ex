@@ -8,6 +8,7 @@ defmodule BackfillWeb.ChatPanelLive do
   on_mount(BackfillWeb.Assistant.Auth)
   alias Backfill.Assistant
   alias Backfill.Assistant.{Commands, Runtime}
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Assistant, as: Store
   alias BackfillWeb.AssistantCards
 
@@ -200,23 +201,11 @@ defmodule BackfillWeb.ChatPanelLive do
 
       {:ok, record} ->
         label =
-          Enum.find_value(
-            [
-              :merchant_name,
-              :description,
-              :document_number,
-              :title,
-              :name,
-              :display_name,
-              :entry_number,
-              :memo
-            ],
-            &Map.get(record, &1)
-          ) ||
-            case record[:type] do
-              "payment" -> "Payment · #{record[:source_id] || record.id}"
-              _ -> record[:source_id] || record.id
-            end
+          case selection["type"] do
+            "inbox_task" -> record[:title] || RecordDisplay.label(record)
+            "payment" -> "Payment · #{RecordDisplay.label(record)}"
+            _ -> RecordDisplay.label(record)
+          end
 
         {:noreply, socket |> assign(:selection, selection) |> assign(:context_label, label)}
 
@@ -243,7 +232,7 @@ defmodule BackfillWeb.ChatPanelLive do
         {:noreply,
          socket
          |> assign(:selection, %{"type" => "invoice", "id" => id})
-         |> assign(:context_label, record.document_number || id)
+         |> assign(:context_label, RecordDisplay.label(record))
          |> assign(
            :form,
            to_form(%{"text" => "Record a payment for invoice #{record.document_number || id}."},

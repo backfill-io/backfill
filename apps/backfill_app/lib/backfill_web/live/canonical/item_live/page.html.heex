@@ -88,7 +88,7 @@
                 tenant={@tenant}
                 record={@item}
                 resource_type={:item}
-                display_id={@item.name}
+                display_id={RecordDisplay.label(@item)}
                 status={if @item.active, do: "active", else: "inactive"}
                 source={@item.source_system}
                 active_tab={@active_tab}
@@ -156,7 +156,7 @@
       selected_records={@selected_records_for_modal}
       on_confirm="confirm_bulk_action"
       on_cancel="cancel_bulk_action"
-      record_display_fn={&item_display/1}
+      record_display_fn={&RecordDisplay.label/1}
     />
   <% end %>
 </Layouts.app>

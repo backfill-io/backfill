@@ -28,6 +28,8 @@ defmodule Backfill.Notifiers.AuditNotifier do
   """
   use Ash.Notifier
 
+  alias Backfill.Documents.RecordDisplay
+
   require Logger
 
   # Actions that should not generate audit events
@@ -162,14 +164,14 @@ defmodule Backfill.Notifiers.AuditNotifier do
   end
 
   defp extract_display_id(data) do
-    # Try common identifier fields in priority order
+    # Audit summaries can outlive access to the record. Keep descriptive fallbacks
+    # such as payment amounts and memos out of the audit trail.
     cond do
       name = Map.get(data, :name) -> name
-      number = Map.get(data, :invoice_number) -> "##{number}"
-      number = Map.get(data, :receipt_number) -> "##{number}"
-      number = Map.get(data, :bill_number) -> "##{number}"
+      number = RecordDisplay.number(data) -> "##{number}"
       email = Map.get(data, :email) -> email
       email = Map.get(data, :invited_email) -> email
+      reference = RecordDisplay.reference(data) -> reference
       id = Map.get(data, :id) -> String.slice(to_string(id), 0..7) <> ".."
       true -> nil
     end

@@ -6,6 +6,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Money.Currency
   alias Backfill.Permissions
@@ -374,7 +375,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
       <%= if @selected_entry do %>
         <DetailPane.detail_pane
           id="register-entry-detail"
-          title={"Journal Entry ##{@selected_entry.entry_number || String.slice(@selected_entry.id, 0, 8)}"}
+          title={"Journal Entry • #{RecordDisplay.label(@selected_entry)}"}
           breadcrumbs={[]}
           on_close="close_detail"
         >
@@ -549,7 +550,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
       </td>
       <td class="px-6 py-3 text-sm font-mono text-base-content/70">
-        {@txn.entry_number || "-"}
+        {RecordDisplay.number(@txn) || "-"}
       </td>
       <td class="px-6 py-3 text-sm text-base-content max-w-md truncate">
         {@txn.line_memo || @txn.entry_memo || "-"}
@@ -610,7 +611,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
       </td>
       <td class="px-6 py-2 text-sm font-mono text-base-content/50">
-        {@txn.entry_number || "-"}
+        {RecordDisplay.number(@txn) || "-"}
       </td>
       <td class="px-6 py-2 text-sm text-base-content/50 max-w-md truncate">
         <span class="line-through">{@txn.line_memo || @txn.entry_memo || "-"}</span>
@@ -646,7 +647,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         <div class="text-xs text-base-content/50 space-y-1.5 ml-4">
           <div class="flex items-center gap-4">
             <span class="font-medium text-base-content/60">Original:</span>
-            <span class="font-mono">{@txn.entry_number || Formatting.truncate_id(@txn.entry_id)}</span>
+            <span class="font-mono">{entry_label(@txn)}</span>
             <span>
               DR {if @txn.debit_amount, do: Formatting.format_currency(@txn.debit_amount, @functional_currency), else: "—"}
               / CR {if @txn.credit_amount, do: Formatting.format_currency(@txn.credit_amount, @functional_currency), else: "—"}
@@ -662,7 +663,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
           <%= if @reversal do %>
             <div class="flex items-center gap-4">
               <span class="font-medium text-base-content/60">Reversal:</span>
-              <span class="font-mono">{@reversal.entry_number || Formatting.truncate_id(@reversal.entry_id)}</span>
+              <span class="font-mono">{entry_label(@reversal)}</span>
               <.reconciled_badge :if={@reversal.entry_id in @previously_reconciled_ids} />
               <span>
                 DR {if @reversal.debit_amount, do: Formatting.format_currency(@reversal.debit_amount, @functional_currency), else: "—"}
@@ -690,6 +691,8 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
     </span>
     """
   end
+
+  defp entry_label(txn), do: RecordDisplay.label(Map.put(txn, :id, txn.entry_id))
 
   # ============================================================================
   # Journal Entry Detail

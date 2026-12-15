@@ -14,6 +14,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
   """
   use BackfillWeb, :live_view
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Live.Canonical.DocumentEditor
 
@@ -28,7 +29,6 @@ defmodule BackfillWeb.Canonical.CustomerLive do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.ListConfigs.CustomerListConfig
   alias BackfillWeb.Live.Canonical.DirectoryForm
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   use BackfillWeb.ListPage,
     config_module: CustomerListConfig,
@@ -218,7 +218,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
         DirectoryList.recent_documents(:refund_receipt, tenant.id, actor, customer.id)
 
       socket
-      |> assign(:page_title, "Customer • #{customer.name || truncate_id(customer.id)}")
+      |> assign(:page_title, "Customer • #{RecordDisplay.label(customer)}")
       |> assign(:selected_customer, customer)
       |> assign(:activity_timeline, [])
       |> assign(:ar_balance, ar_balance)
@@ -282,7 +282,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
         }
 
         socket
-        |> assign(:page_title, "Edit Customer • #{customer.name || truncate_id(customer.id)}")
+        |> assign(:page_title, "Edit Customer • #{RecordDisplay.label(customer)}")
         |> DocumentEditor.edit_form(:selected_customer, customer, form_data)
 
       {:error, _} ->

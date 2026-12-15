@@ -7,10 +7,10 @@ defmodule BackfillWeb.Components.BreakdownTab do
   """
   use Phoenix.Component
 
+  alias Backfill.Documents.RecordDisplay
   alias Phoenix.LiveView.JS
 
-  import BackfillWeb.Helpers.Formatting,
-    only: [format_currency: 2, truncate_id: 1]
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
 
   attr(:payout, :map, required: true)
   attr(:breakdown, :map, default: nil)
@@ -48,7 +48,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
   end
 
   def render(assigns) do
-    categories = build_categories(assigns.breakdown, assigns.payout)
+    categories = build_categories(assigns.breakdown)
     verification = build_verification(assigns.breakdown, assigns.payout)
     total_records = Enum.reduce(categories, 0, fn cat, acc -> acc + cat.count end)
 
@@ -155,7 +155,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
           <table class="w-full text-sm">
             <thead>
               <tr class="text-xs text-base-content/60 uppercase tracking-wider">
-                <th class="text-left px-4 py-2">Source ID</th>
+                <th class="text-left px-4 py-2">Record</th>
                 <th class="text-right px-4 py-2">Amount</th>
                 <th class="text-left px-4 py-2">{@category.type_column_label}</th>
                 <th class="text-left px-4 py-2">Date</th>
@@ -195,7 +195,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
   # Data Builders
   # ============================================================================
 
-  defp build_categories(breakdown, _payout) do
+  defp build_categories(breakdown) do
     [
       build_category(
         "payments",
@@ -203,14 +203,14 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-credit-card",
         "Status",
         breakdown.payments,
-        fn p ->
-          %{
-            display_id: p.source_id || truncate_id(p.id),
-            amount: p.amount,
-            type_value: p.status || "-",
-            date: format_date(p.occurred_at || p.inserted_at),
-            link: "/payments/#{p.id}"
-          }
+        fn payment ->
+          row(
+            payment,
+            payment.amount,
+            payment.status,
+            payment.occurred_at,
+            "/payments/#{payment.id}"
+          )
         end
       ),
       build_category(
@@ -219,15 +219,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-receipt-refund",
         "Status",
         breakdown.refund_receipts,
-        fn r ->
-          %{
-            display_id: r.source_id || truncate_id(r.id),
-            amount: r.total_amount,
-            type_value: r.status || "-",
-            date: format_date(r.refund_date || r.inserted_at),
-            link: nil
-          }
-        end
+        fn refund -> row(refund, refund.total_amount, refund.status, refund.refund_date) end
       ),
       build_category(
         "fees",
@@ -235,15 +227,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-banknotes",
         "Type",
         breakdown.stripe_fees,
-        fn f ->
-          %{
-            display_id: f.source_id || truncate_id(f.id),
-            amount: f.amount,
-            type_value: f.fee_type || "-",
-            date: format_date(f.inserted_at),
-            link: nil
-          }
-        end
+        fn fee -> row(fee, fee.amount, fee.fee_type) end
       ),
       build_category(
         "disputes",
@@ -251,15 +235,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-shield-exclamation",
         "Status",
         breakdown.disputes,
-        fn d ->
-          %{
-            display_id: d.source_id || truncate_id(d.id),
-            amount: d.amount,
-            type_value: d.status || "-",
-            date: format_date(d.created_at || d.inserted_at),
-            link: nil
-          }
-        end
+        fn dispute -> row(dispute, dispute.amount, dispute.status, dispute.created_at) end
       ),
       build_category(
         "adjustments",
@@ -267,15 +243,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-adjustments-horizontal",
         "Type",
         breakdown.adjustments,
-        fn a ->
-          %{
-            display_id: a.source_id || truncate_id(a.id),
-            amount: a.amount,
-            type_value: a.adjustment_type || "-",
-            date: format_date(a.inserted_at),
-            link: nil
-          }
-        end
+        fn adjustment -> row(adjustment, adjustment.amount, adjustment.adjustment_type) end
       ),
       build_category(
         "transfers",
@@ -283,14 +251,8 @@ defmodule BackfillWeb.Components.BreakdownTab do
         "hero-arrows-right-left",
         "Destination",
         breakdown.transfers,
-        fn t ->
-          %{
-            display_id: t.source_id || truncate_id(t.id),
-            amount: t.amount,
-            type_value: t.destination_account_id || "-",
-            date: format_date(t.created_at || t.inserted_at),
-            link: nil
-          }
+        fn transfer ->
+          row(transfer, transfer.amount, transfer.destination_account_id, transfer.created_at)
         end
       ),
       build_category(
@@ -303,17 +265,22 @@ defmodule BackfillWeb.Components.BreakdownTab do
           breakdown.topups ++
           breakdown.reserve_transactions ++
           breakdown.contributions,
-        fn r ->
-          %{
-            display_id: Map.get(r, :source_id) || truncate_id(r.id),
-            amount: Map.get(r, :amount) || Map.get(r, :total_amount),
-            type_value: other_type_label(r),
-            date: format_date(Map.get(r, :created_at) || r.inserted_at),
-            link: nil
-          }
+        fn record ->
+          amount = Map.get(record, :amount) || Map.get(record, :total_amount)
+          row(record, amount, other_type_label(record), Map.get(record, :created_at))
         end
       )
     ]
+  end
+
+  defp row(record, amount, type_value, date \\ nil, link \\ nil) do
+    %{
+      display_id: RecordDisplay.label(record),
+      amount: amount,
+      type_value: type_value || "-",
+      date: format_date(date || record.inserted_at),
+      link: link
+    }
   end
 
   defp build_category(id, label, icon, type_column_label, records, mapper) do

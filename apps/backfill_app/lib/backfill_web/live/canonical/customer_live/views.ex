@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.CustomerLive.EditorForm
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.AddressBook
@@ -25,8 +26,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
       format_source: 1,
       format_currency: 2,
       format_date: 1,
-      format_datetime: 1,
-      truncate_id: 1
+      format_datetime: 1
     ]
 
   embed_templates("page.html")
@@ -55,7 +55,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
 
   defp cell_content(%{column: "name"} = assigns) do
     ~H"""
-    <span class="font-medium">{@customer.name}</span>
+    <span class="font-medium">{RecordDisplay.label(@customer)}</span>
     """
   end
 
@@ -204,7 +204,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
         <:row :let={invoice}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/invoices/#{invoice.id}"} class="text-primary hover:underline">
-              {invoice.document_number || truncate_id(invoice.id)}
+              {RecordDisplay.label(invoice)}
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70">{format_date(invoice.document_date)}</td>
@@ -230,7 +230,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
         <:row :let={payment}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/payments/#{payment.id}"} class="text-primary hover:underline">
-              {truncate_id(payment.source_id)}
+              {RecordDisplay.label(payment)}
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70">{format_datetime(payment.occurred_at)}</td>
@@ -256,7 +256,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
         <:row :let={cm}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/credit-memos/#{cm.id}"} class="text-primary hover:underline">
-              {cm.document_number || truncate_id(cm.id)}
+              {RecordDisplay.label(cm)}
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70">{format_datetime(cm.issued_at)}</td>
@@ -282,7 +282,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
         <:row :let={sr}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/sales-receipts/#{sr.id}"} class="text-primary hover:underline">
-              {sr.document_number || sr.receipt_number || truncate_id(sr.id)}
+              {RecordDisplay.label(sr)}
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70">{format_date(sr.receipt_date)}</td>
@@ -307,7 +307,7 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
         <:row :let={rr}>
           <td class="px-3 py-2 text-sm">
             <.link navigate={~p"/refund-receipts/#{rr.id}"} class="text-primary hover:underline">
-              {rr.document_number || truncate_id(rr.id)}
+              {RecordDisplay.label(rr)}
             </.link>
           </td>
           <td class="px-3 py-2 text-sm text-base-content/70">{format_datetime(rr.refund_date)}</td>
@@ -361,8 +361,4 @@ defmodule BackfillWeb.Canonical.CustomerLive.Views do
 
   defp format_amount(nil, _), do: "-"
   defp format_amount(amount, currency), do: format_currency(amount, currency)
-
-  defp customer_display(customer) do
-    customer.name
-  end
 end

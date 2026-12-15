@@ -111,7 +111,7 @@
       <% else %>
         <%= if @selected_quote do %>
           <DetailPane.detail_pane
-            title={@selected_quote.document_number || truncate_id(@selected_quote.id)}
+            title={RecordDisplay.label(@selected_quote)}
             breadcrumbs={[{"Quotes", ~p"/quotes"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -121,7 +121,7 @@
                 tenant={@tenant}
                 record={@selected_quote}
                 resource_type={:quote}
-                display_id={@selected_quote.document_number || truncate_id(@selected_quote.id)}
+                display_id={RecordDisplay.label(@selected_quote)}
                 status={display_status(@selected_quote)}
                 source={@selected_quote.source_system}
                 active_tab={@active_tab}
@@ -280,7 +280,7 @@
       selected_records={@selected_records_for_modal}
       on_confirm="confirm_bulk_action"
       on_cancel="cancel_bulk_action"
-      record_display_fn={&quote_display/1}
+      record_display_fn={&RecordDisplay.label/1}
     />
   <% end %>
   <.live_component

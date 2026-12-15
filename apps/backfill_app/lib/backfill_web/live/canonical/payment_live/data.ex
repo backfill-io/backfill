@@ -19,6 +19,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
 
@@ -60,6 +61,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
 
     with {:ok, payment} <-
            Finance.get_canonical_payment(payment_id,
+             load: [customer: Query.select(Backfill.Resources.Finance.Customer, [:name, :email])],
              tenant: tenant.id,
              actor: socket.assigns[:actor]
            ),
@@ -71,12 +73,17 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
           actor: socket.assigns[:actor]
         )
 
+      reference = %{
+        source_id: payment.source_id,
+        reference_number:
+          detail.payload["reference_number"] || payment.metadata["reference_number"],
+        occurred_at: payment.occurred_at
+      }
+
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
-      |> assign(
-        :page_title,
-        "Payment • #{payment.source_id || BackfillWeb.Helpers.Formatting.truncate_id(payment.id)}"
-      )
+      |> assign(:page_title, DocumentReference.title(reference, :payment))
+      |> assign(:payment_label, DocumentReference.label(reference, :payment))
       |> assign(:payment_allocations, allocations)
       |> assign(
         :payment_detail_calculation,

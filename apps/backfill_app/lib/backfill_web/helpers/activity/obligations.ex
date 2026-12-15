@@ -4,6 +4,7 @@ defmodule BackfillWeb.Helpers.Activity.Obligations do
   @moduledoc "Invoice and vendor bill settlements, including restored balances."
 
   import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
+  alias BackfillWeb.Helpers.DocumentReference
 
   @sources %{
     "finance.payment" => "payment",
@@ -16,7 +17,7 @@ defmodule BackfillWeb.Helpers.Activity.Obligations do
     before = format_currency(fact.from, fact.currency)
     after_change = format_currency(fact.to, fact.currency)
     amount = format_currency(Decimal.abs(fact.delta), fact.currency)
-    source = String.trim("#{@sources[fact.source]} #{fact.number}")
+    source = String.trim("#{@sources[fact.source]} #{DocumentReference.visible(fact.number)}")
 
     Map.merge(item, %{
       current_label: "Current version",

@@ -53,6 +53,32 @@ defmodule BackfillWeb.Canonical.VendorBillLiveTest do
     {:ok, bill: bill, vendor: vendor}
   end
 
+  test "a legacy payment with a direct bill reference still links to the payment detail", ctx do
+    {:ok, bill: bill, vendor: vendor} = create_bill(ctx)
+
+    {:ok, payment} =
+      create_canonical_bill_payment(
+        %{
+          tenant_id: ctx.tenant.id,
+          source_system: "manual",
+          source_id: Ecto.UUID.generate(),
+          vendor_id: vendor.source_id,
+          bill_id: bill.id,
+          payment_date: ~D[2026-05-02],
+          amount: Decimal.new("20.00"),
+          currency: "USD",
+          status: "completed"
+        },
+        tenant: ctx.tenant.id
+      )
+
+    {:ok, view, _} = live(ctx.conn, ~p"/vendor-bills/#{bill.id}")
+    link = "#detail-pane a[href='/bill-payments/#{payment.id}']"
+    assert has_element?(view, link, "Bill payment · May 02, 2026")
+    assert has_element?(view, link, "$20.00")
+    refute has_element?(view, link, payment.source_id)
+  end
+
   # Helper to create multiple bills
   defp create_multiple_bills(%{tenant: tenant}) do
     {:ok, _} = create_bill(%{tenant: tenant})

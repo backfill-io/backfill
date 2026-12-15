@@ -6,7 +6,10 @@ defmodule Backfill.Finance.PurchasingList do
   alias Ash.Query
   alias Backfill.Documents.ListFilters
   alias Backfill.Documents.ListPage
-  alias Backfill.Resources.Finance.{BillPayment, Expense, PurchaseOrder, VendorBill}
+  alias Backfill.Permissions
+  alias Backfill.Resources.Finance.{BillPayment, Expense, PurchaseOrder, Vendor, VendorBill}
+
+  require Query
 
   @vendor_bill_sort_fields %{
     "document_date" => :document_date,
@@ -62,6 +65,50 @@ defmodule Backfill.Finance.PurchasingList do
     |> ListFilters.filter_date_range(:payment_date, filters[:date_from], filters[:date_to])
     |> ListFilters.equal(:vendor_id, filters[:vendor_id])
     |> ListPage.sort(sort, @bill_payment_sort_fields, :payment_date)
+  end
+
+  @doc "Resolve only the vendors and bills referenced by this page or selected payment."
+  def bill_payment_references(payments, tenant_id, actor) do
+    Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
+    scope = [tenant: tenant_id, actor: actor]
+
+    %{
+      vendors: references(Vendor, Enum.map(payments, & &1.vendor_id), [:name], scope),
+      bills:
+        references(
+          VendorBill,
+          Enum.map(payments, & &1.bill_id),
+          [:document_number, :bill_date, :document_date],
+          scope
+        )
+    }
+  end
+
+  defp references(resource, values, fields, scope) do
+    refs = values |> Enum.uniq() |> Enum.reject(&(&1 in [nil, ""]))
+    ids = for ref <- refs, byte_size(ref) == 36, {:ok, id} <- [Ecto.UUID.cast(ref)], do: id
+
+    if refs == [] do
+      %{}
+    else
+      resource
+      |> Query.for_read(:read, %{}, scope)
+      |> Query.filter(id in ^ids or source_id in ^refs)
+      |> Query.select([:id, :source_id | fields])
+      |> Ash.read!(authorize?: true)
+      |> index_references()
+    end
+  end
+
+  # Legacy payment references may contain source IDs. Canonical IDs take
+  # precedence and duplicate external references must never pick an arbitrary row.
+  defp index_references(rows) do
+    external =
+      for {source_id, [row]} <- Enum.group_by(rows, & &1.source_id),
+          into: %{},
+          do: {source_id, row}
+
+    Map.merge(external, Map.new(rows, &{&1.id, &1}))
   end
 
   def expenses(tenant_id, actor, filters, sort) do

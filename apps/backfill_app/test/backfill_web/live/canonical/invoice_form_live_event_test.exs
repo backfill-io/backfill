@@ -21,6 +21,18 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveEventTest do
       assert errors.lines == "At least one line item is required"
     end
 
+    test "only rows missing both amount and rate are flagged at their visible row" do
+      form = Map.put(Form.initial_form_data("USD"), "customer_id", "customer-1")
+      unpriced = Map.put(Form.initial_line_item(1), "item_id", "item-1")
+      free = Map.merge(Form.initial_line_item(2), %{"item_id" => "item-2", "amount" => "0.00"})
+      priced = Map.put(Form.initial_line_item(3), "rate", "0.00")
+
+      assert {:error, %{line_inputs: inputs}} =
+               Form.validate_form(form, [Form.initial_line_item(0), unpriced, free, priced])
+
+      assert inputs == %{1 => %{"amount" => "Enter an amount or a rate on line 2."}}
+    end
+
     test "duplicate retained server line identities still fail closed" do
       form_data = %{
         "customer_id" => "customer-1",

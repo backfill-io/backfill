@@ -32,20 +32,20 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLive do
   def handle_event("apply_credit", _params, socket) do
     socket = assign(socket, :submitting, true)
 
-    allocations = CreditAllocation.submitted(socket.assigns.allocations)
-
     result =
-      VendorCreditWorkflow.apply_credit(
-        socket.assigns.tenant,
-        socket.assigns.credit,
-        allocations,
-        CreditAllocation.command_options(
-          socket,
-          :apply,
-          "vendor_credit:ui:application",
-          "BackfillWeb.Canonical.ApplyVendorCreditLive"
+      with {:ok, allocations} <- CreditAllocation.submitted(socket, :bill_id) do
+        VendorCreditWorkflow.apply_credit(
+          socket.assigns.tenant,
+          socket.assigns.credit,
+          allocations,
+          CreditAllocation.command_options(
+            socket,
+            :apply,
+            "vendor_credit:ui:application",
+            "BackfillWeb.Canonical.ApplyVendorCreditLive"
+          )
         )
-      )
+      end
 
     CreditAllocation.finish(
       socket,

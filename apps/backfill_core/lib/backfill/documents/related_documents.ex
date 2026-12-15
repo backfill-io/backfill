@@ -14,18 +14,18 @@ defmodule Backfill.Documents.RelatedDocuments do
   @sources %{
     "invoice" =>
       {&Finance.list_canonical_invoices/1,
-       ~w(document_number total_amount currency approval_status document_date customer_id)a},
+       ~w(source_id document_number total_amount currency approval_status document_date customer_id)a},
     "payment" =>
       {&Finance.list_canonical_payments/1,
-       ~w(source_id amount currency status occurred_at payment_method)a},
+       ~w(source_id amount currency status occurred_at payment_method metadata)a},
     "expense" =>
       {&Finance.list_expenses/1, ~w(expense_number amount currency approval_status expense_date)a},
     "vendor_bill" =>
       {&Procurement.list_canonical_vendor_bills/1,
-       ~w(document_number total_amount currency approval_status bill_date)a},
+       ~w(source_id document_number total_amount currency approval_status bill_date)a},
     "bill_payment" =>
       {&Procurement.list_canonical_bill_payments/1,
-       ~w(amount currency status payment_date payment_method)a},
+       ~w(source_id payment_number amount currency status payment_date payment_method)a},
     "bank_transaction" =>
       {&Banking.list_bank_transactions/1,
        ~w(reference_number amount currency status posted_at description merchant_name bank_account_id)a},
@@ -37,10 +37,10 @@ defmodule Backfill.Documents.RelatedDocuments do
        ~w(document_number total_amount currency approval_status issued_at vendor_name)a},
     "vendor_credit" =>
       {&Procurement.list_canonical_vendor_credits/1,
-       ~w(document_number total_amount currency approval_status credit_date vendor_name)a},
+       ~w(source_id document_number total_amount currency approval_status credit_date vendor_name)a},
     "credit_memo" =>
       {&Procurement.list_canonical_credit_memos/1,
-       ~w(document_number total_amount currency approval_status issued_at)a},
+       ~w(source_id document_number total_amount currency approval_status issued_at)a},
     "sales_receipt" =>
       {&Finance.list_sales_receipts/1,
        ~w(receipt_number total_amount amount currency approval_status receipt_date customer_name)a},
@@ -89,6 +89,12 @@ defmodule Backfill.Documents.RelatedDocuments do
     |> Map.delete(:customer_id)
     |> Map.put(:customer_name, row.customer && row.customer.name)
     |> with_status()
+  end
+
+  defp summary("payment", row, fields) do
+    fields
+    |> Map.delete(:metadata)
+    |> Map.put(:reference_number, row.metadata["reference_number"])
   end
 
   defp summary("sales_receipt", row, fields) do

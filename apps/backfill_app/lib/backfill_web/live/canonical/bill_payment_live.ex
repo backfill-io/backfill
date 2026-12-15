@@ -1,22 +1,14 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.Canonical.BillPaymentLive do
-  @moduledoc """
-  LiveView for bill payment management.
-
-  Features:
-  - Index view: Full-width data table with sortable columns, bulk actions, grouping
-  - Show view: Detailed payment view (full-page RecordPage)
-  """
+  @moduledoc "List, review, record and void vendor bill payments."
   use BackfillWeb, :live_view
-
-  require Ash.Query
 
   alias Backfill.Domains.Procurement
   alias Backfill.Finance.PurchasingList
+  alias Backfill.Inbound.Finance.BillPaymentWorkflow
+  alias Backfill.Permissions
   alias BackfillWeb.Canonical.BillPaymentLive.Form, as: BillPaymentForm
-  alias BackfillWeb.Components.ActivityTab
-  alias BackfillWeb.Components.JournalEntriesTab
   alias BackfillWeb.Components.ListPage.BulkActionModal
   alias BackfillWeb.Components.ListPage.DataTable
   alias BackfillWeb.Components.ListPage.DetailPane
@@ -28,13 +20,16 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   alias BackfillWeb.Components.TransactionTotalsPanel
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
   alias BackfillWeb.Helpers.ListPage.Pagination
+  alias BackfillWeb.Helpers.ListPage.State
   alias BackfillWeb.ListConfigs.BillPaymentListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
+  alias BackfillWeb.SettlementErrors
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
 
@@ -44,6 +39,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     load_fn: :load_payments,
     push_url_fn: :push_url_params,
     select_fn: :select_payment,
+    load_detail_fn: :load_payment_detail,
     clear_fn: :clear_selection,
     selected_record_key: :selected_payment,
     push_url_replace: true,
@@ -63,6 +59,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
       )
       |> assign(:page_title, "Bill Payments")
       |> assign(:current_page, :bill_payments)
+      |> assign(:payment_references, %{vendors: %{}, bills: %{}})
       |> assign(:journal_entries, [])
       |> assign(:activity_timeline, [])
       |> assign(:bills, [])
@@ -87,14 +84,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
       )
       |> assign(:submitting, false)
 
-    socket =
-      if connected?(socket) do
-        socket
-        |> BillPaymentForm.load_bills()
-        |> load_saved_views()
-      else
-        socket
-      end
+    socket = if connected?(socket), do: load_saved_views(socket), else: socket
 
     {:ok, socket, layout: false}
   end
@@ -107,12 +97,15 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
       case socket.assigns.live_action do
         :index ->
           socket
+          |> assign(:page_title, "Bill Payments")
           |> assign(:selected_id, nil)
           |> assign(:selected_payment, nil)
           |> assign(:payment_detail_calculation, nil)
           |> assign(:selected_bill, nil)
 
         :new ->
+          socket = if connected?(socket), do: BillPaymentForm.load_bills(socket), else: socket
+
           socket
           |> assign(:selected_id, nil)
           |> assign(:selected_payment, nil)
@@ -120,8 +113,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
           |> BillPaymentForm.prepare_new(params["bill_id"])
 
         :show ->
-          payment_id = params["id"]
-          load_payment_detail(socket, payment_id)
+          load_payment_detail(socket, params["id"])
       end
 
     {:noreply, socket}
@@ -132,7 +124,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   # ============================================================================
 
   @impl true
-  def render(%{live_action: action} = assigns) when action in [:index, :new] do
+  def render(assigns) do
     visible_cols =
       Enum.filter(assigns.all_columns, fn col ->
         col.id in assigns.visible_columns
@@ -148,7 +140,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
         total_count={@total_count}
         selected_count={MapSet.size(@selected_ids)}
         actions={BillPaymentListConfig.bulk_actions()}
-        show_detail={@live_action == :new}
+        show_detail={@live_action == :new or not is_nil(@selected_payment)}
         page={@page}
         total_pages={@total_pages}
         per_page={@per_page}
@@ -181,12 +173,12 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
 
         <:filters>
           <TableFilters.party_table_filters
-        filters={@filters}
-        filter_config={BillPaymentListConfig.filter_config()}
-        party="vendor"
-        value={@vendor_filter}
-        party_source={{:vendor, @tenant.id, @actor}}
-      />
+            filters={@filters}
+            filter_config={BillPaymentListConfig.filter_config()}
+            party="vendor"
+            value={@vendor_filter}
+            party_source={{:vendor, @tenant.id, @actor}}
+          />
         </:filters>
 
         <:table>
@@ -200,22 +192,26 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
               records={group_records(@payments, @group_by)}
               columns={@visible_cols}
               selected_ids={@selected_ids}
-              selected_id=""
+              selected_id={@selected_id}
               sort_field={@sort_field}
               sort_dir={@sort_dir}
               group_by={@group_by}
               collapsed_groups={@collapsed_groups}
-              show_detail={@live_action == :new}
-              row_click_event="select_payment"
+              show_detail={@live_action == :new or not is_nil(@selected_payment)}
               empty_icon="hero-banknotes"
               empty_title="No payments found"
               empty_subtitle="Try adjusting your filters or record a new payment"
             >
               <:row :let={payment}>
-                <.payment_cells payment={payment} visible_columns={@visible_columns} />
+                <.payment_cells
+                  payment={payment}
+                  vendor={@payment_references.vendors[payment.vendor_id]}
+                  bill={@payment_references.bills[payment.bill_id]}
+                  visible_columns={@visible_columns}
+                />
               </:row>
               <:group_header :let={%{group_key: group_key}}>
-                <span>{format_group_label(@group_by, group_key)}</span>
+                <span>{format_group_label(@group_by, group_key, @payment_references)}</span>
               </:group_header>
             </DataTable.data_table>
           </div>
@@ -247,6 +243,59 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
               </:footer>
             </DetailPane.detail_pane>
           <% end %>
+          <DetailPane.detail_pane
+            :if={@selected_payment}
+            title={DocumentReference.label(@selected_payment, :bill_payment)}
+            breadcrumbs={[{"Bill Payments", ~p"/bill-payments"}]}
+            expanded={@detail_expanded}
+            on_toggle_expand="toggle_detail_expand"
+          >
+            <div id="bill-payment-show" class="h-full">
+              <RecordPage.record_page
+                tenant={@tenant}
+                record={@selected_payment}
+                resource_type={:bill_payment}
+                display_id={Formatting.format_currency(@selected_payment.amount, @selected_payment.currency)}
+                status={@selected_payment.status}
+                source={@selected_payment.source_system}
+                active_tab={@active_tab}
+                actor={@actor}
+                journal_entries={@journal_entries}
+                related_documents={@related_documents}
+                activity_timeline={@activity_timeline}
+              >
+                <:header_subtitle>{vendor_name(@payment_vendor)}</:header_subtitle>
+                <:core_actions>
+                  <button
+                    :if={can_void?(@actor, @tenant, @selected_payment)}
+                    type="button"
+                    id="void-bill-payment"
+                    class="btn btn-sm btn-outline btn-error"
+                    phx-click="void_bill_payment"
+                    phx-value-id={@selected_payment.id}
+                    phx-disable-with="Voiding…"
+                    data-confirm="Void this bill payment? Any amounts it applied will be restored to the bills. The payment will remain in the history."
+                  >
+                    Void payment
+                  </button>
+                </:core_actions>
+                <:overview_content>
+                  <.overview_tab payment={@selected_payment} vendor={@payment_vendor} bill={@payment_bill} />
+                </:overview_content>
+                <:right_rail_core>
+                  <TransactionTotalsPanel.transaction_totals_panel
+                    id="bill-payment-detail-totals-panel"
+                    title="Totals"
+                    variant={:details}
+                    calculation={@payment_detail_calculation}
+                    currency={@selected_payment.currency}
+                    fallback_totals={DocumentTotalsSource.rollup_totals(@selected_payment)}
+                  />
+                  <.payment_summary_panel payment={@selected_payment} />
+                </:right_rail_core>
+              </RecordPage.record_page>
+            </div>
+          </DetailPane.detail_pane>
         </:detail>
       </ListPageLayout.list_page_layout>
 
@@ -262,76 +311,6 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     </Layouts.app>
     """
   end
-
-  def render(%{live_action: :show} = assigns) do
-    ~H"""
-    <Layouts.app {assigns}>
-      <ListPageLayout.assistant_context type="bill_payment" id={@selected_payment && @selected_payment.id} />
-      <%= if @selected_payment do %>
-        <div class="h-full flex flex-col">
-          <div class="px-6 pt-4">
-            <RecordPage.back_link to={~p"/bill-payments"} label="Back to Payments" />
-          </div>
-
-          <div class="flex-1 min-h-0">
-            <RecordPage.record_page
-              tenant={@tenant}
-              record={@selected_payment}
-              resource_type={:bill_payment}
-              display_id={Formatting.truncate_id(@selected_payment.id)}
-              status={@selected_payment.status || "completed"}
-              source={@selected_payment.source_system}
-              active_tab={@active_tab}
-            actor={@actor}
-            >
-              <:header_subtitle>
-                Vendor: {@selected_payment.vendor_id}
-              </:header_subtitle>
-
-              <:overview_content>
-                <.overview_tab payment={@selected_payment} />
-              </:overview_content>
-
-
-              <:ledger_content>
-                <JournalEntriesTab.render entries={@journal_entries} />
-              </:ledger_content>
-
-              <:activity_content>
-                <.live_component module={ActivityTab} id="activity-tab" timeline={@activity_timeline} tenant={@tenant} actor={@actor} />
-              </:activity_content>
-
-              <:right_rail_core>
-                <TransactionTotalsPanel.transaction_totals_panel
-                  id="bill-payment-detail-totals-panel"
-                  title="Totals"
-                  variant={:details}
-                  calculation={@payment_detail_calculation}
-                  currency={@selected_payment.currency}
-                  fallback_totals={DocumentTotalsSource.rollup_totals(@selected_payment)}
-                />
-                <.payment_summary_panel payment={@selected_payment} />
-              </:right_rail_core>
-            </RecordPage.record_page>
-          </div>
-        </div>
-      <% else %>
-        <div class="flex items-center justify-center h-full">
-          <div class="text-center">
-            <p class="text-base-content/60">Payment not found</p>
-            <.link navigate={~p"/bill-payments"} class="mt-4 text-primary hover:underline">
-              Back to Payments
-            </.link>
-          </div>
-        </div>
-      <% end %>
-    </Layouts.app>
-    """
-  end
-
-  # ============================================================================
-  # Show View Components
-  # ============================================================================
 
   attr(:form, :any, required: true)
   attr(:party_source, :any, required: true)
@@ -391,7 +370,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
                       %{
                         id: to_string(bill.id),
                         name:
-                          "#{bill.document_number || Formatting.truncate_id(bill.id)} - #{Formatting.format_currency(bill.total_amount, bill.currency)}",
+                          "#{DocumentReference.label(bill, :vendor_bill)} - #{Formatting.format_currency(bill.total_amount, bill.currency)}",
                         secondary: to_string(bill.approval_status)
                       }
                     end)}
@@ -504,19 +483,29 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
         <dl class="grid grid-cols-2 gap-4 text-sm">
           <div>
             <dt class="text-base-content/60">Vendor</dt>
-            <dd class="font-medium">{@payment.vendor_id}</dd>
+            <dd class="font-medium">
+              <.link :if={@vendor} navigate={~p"/vendors/#{@vendor.id}"} class="link link-primary">
+                {vendor_name(@vendor)}
+              </.link>
+              <span :if={!@vendor}>Vendor unavailable</span>
+            </dd>
           </div>
           <div>
             <dt class="text-base-content/60">Payment Date</dt>
             <dd class="font-medium">{Formatting.format_date(@payment.payment_date)}</dd>
           </div>
-          <div>
+          <div :if={@payment.bill_id}>
             <dt class="text-base-content/60">Bill</dt>
-            <dd class="font-medium">{@payment.bill_id || "—"}</dd>
+            <dd class="font-medium">
+              <.link :if={@bill} navigate={~p"/vendor-bills/#{@bill.id}"} class="link link-primary">
+                {DocumentReference.label(@bill, :vendor_bill)}
+              </.link>
+              <span :if={!@bill}>Bill unavailable</span>
+            </dd>
           </div>
           <div>
             <dt class="text-base-content/60">Payment Method</dt>
-            <dd>{@payment.payment_method || "—"}</dd>
+            <dd>{Formatting.format_payment_method(@payment.payment_method)}</dd>
           </div>
         </dl>
       </div>
@@ -533,11 +522,11 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
       <div class="p-4 space-y-3 text-sm">
         <div class="flex justify-between">
           <span class="text-base-content/60">Source</span>
-          <span>{@payment.source_system}</span>
+          <span>{Formatting.format_source(@payment.source_system)}</span>
         </div>
         <div class="flex justify-between">
           <span class="text-base-content/60">Status</span>
-          <span>{@payment.status || "completed"}</span>
+          <span>{String.capitalize(to_string(@payment.status))}</span>
         </div>
         <div class="flex justify-between">
           <span class="text-base-content/60">Created</span>
@@ -547,17 +536,6 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
           <span class="text-base-content/60">Updated</span>
           <span>{Formatting.format_datetime(@payment.updated_at)}</span>
         </div>
-        <%= if @payment.bill_id do %>
-          <div class="flex justify-between">
-            <span class="text-base-content/60">Linked Bill</span>
-            <.link
-              navigate={~p"/vendor-bills/#{@payment.bill_id}"}
-              class="text-primary hover:underline"
-            >
-              View Bill
-            </.link>
-          </div>
-        <% end %>
       </div>
     </div>
     """
@@ -565,17 +543,21 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
 
   attr(:payment, :map, required: true)
   attr(:visible_columns, :list, required: true)
+  attr(:bill, :map)
+  attr(:vendor, :map)
 
   defp payment_cells(assigns) do
     ~H"""
     <DataTable.cells :let={col_id} columns={@visible_columns} numeric={~w(amount)}>
-        <.payment_cell payment={@payment} column={col_id} />
+      <.payment_cell payment={@payment} column={col_id} vendor={@vendor} bill={@bill} />
     </DataTable.cells>
     """
   end
 
   attr(:payment, :map, required: true)
   attr(:column, :string, required: true)
+  attr(:bill, :map)
+  attr(:vendor, :map)
 
   defp payment_cell(%{column: "payment_date"} = assigns) do
     ~H"""
@@ -583,27 +565,22 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     """
   end
 
-  defp payment_cell(%{column: "payment_id"} = assigns) do
+  defp payment_cell(%{column: column} = assigns)
+       when column in ["payment_id", "payment_number"] do
     ~H"""
-    <span class="font-medium text-base-content">{@payment.source_id || Formatting.truncate_id(@payment.id)}</span>
-    """
-  end
-
-  defp payment_cell(%{column: "payment_number"} = assigns) do
-    ~H"""
-    <span>{@payment.payment_number || @payment.source_id || Formatting.truncate_id(@payment.id)}</span>
+    <span class="font-medium text-base-content">{payment_label(@payment, @bill)}</span>
     """
   end
 
   defp payment_cell(%{column: "vendor"} = assigns) do
     ~H"""
-    <span>{@payment.vendor_id || "—"}</span>
+    <span>{vendor_name(@vendor)}</span>
     """
   end
 
   defp payment_cell(%{column: "bill_id"} = assigns) do
     ~H"""
-    <span class="text-base-content/50">{Formatting.truncate_id(@payment.bill_id)}</span>
+    <span>{if @bill, do: DocumentReference.label(@bill, :vendor_bill), else: "—"}</span>
     """
   end
 
@@ -621,7 +598,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
 
   defp payment_cell(%{column: "payment_method"} = assigns) do
     ~H"""
-    <span>{@payment.payment_method || "—"}</span>
+    <span>{Formatting.format_payment_method(@payment.payment_method)}</span>
     """
   end
 
@@ -660,13 +637,14 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   # ============================================================================
 
   @impl true
-  def handle_event("select_payment", %{"id" => id}, socket) do
-    {:noreply, push_navigate(socket, to: ~p"/bill-payments/#{id}")}
-  end
+  def handle_event("void_bill_payment", %{"id" => id}, socket) do
+    %{selected_payment: payment, tenant: tenant, actor: actor} = socket.assigns
 
-  @impl true
-  def handle_event("close_detail", _params, socket) do
-    {:noreply, push_navigate(socket, to: ~p"/bill-payments")}
+    if match?(%{id: ^id}, payment) and can_void?(actor, tenant, payment) do
+      {:noreply, void_payment(socket, tenant, actor, payment)}
+    else
+      {:noreply, put_flash(socket, :error, "This bill payment cannot be voided.")}
+    end
   end
 
   @impl true
@@ -731,7 +709,18 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   end
 
   defp load_payments(socket) do
-    Pagination.load(socket, build_export_query(socket), :payments)
+    empty = [payments: [], payment_references: %{vendors: %{}, bills: %{}}]
+
+    Pagination.load(socket, build_export_query(socket), empty, fn socket, payments ->
+      refs =
+        PurchasingList.bill_payment_references(
+          payments,
+          socket.assigns.tenant.id,
+          socket.assigns.actor
+        )
+
+      assign(socket, payments: payments, payment_references: refs)
+    end)
   end
 
   defp load_payment_detail(socket, payment_id) do
@@ -743,12 +732,22 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
              actor: socket.assigns[:actor]
            ),
          {:ok, detail} <- DocumentDetail.load(payment.id, tenant.id, actor: socket.assigns.actor) do
+      refs =
+        if Enum.any?(
+             socket.assigns.payments,
+             &(&1.id == payment.id and &1.updated_at == payment.updated_at)
+           ) do
+          socket.assigns.payment_references
+        else
+          PurchasingList.bill_payment_references([payment], tenant.id, socket.assigns.actor)
+        end
+
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
-      |> assign(
-        :page_title,
-        "Bill Payment • #{payment.source_id || Formatting.truncate_id(payment.id)}"
-      )
+      |> assign(:selected_id, payment.id)
+      |> assign(:payment_vendor, refs.vendors[payment.vendor_id])
+      |> assign(:payment_bill, refs.bills[payment.bill_id])
+      |> assign(:page_title, DocumentReference.title(payment, :bill_payment))
       |> assign(
         :payment_detail_calculation,
         DocumentTotalsSource.persisted_calculation(detail.payload)
@@ -756,7 +755,9 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
     else
       {:error, _} ->
         socket
+        |> put_flash(:error, "Bill payment not found.")
         |> assign(:page_title, "Bill Payments")
+        |> assign(:selected_id, nil)
         |> assign(:selected_payment, nil)
         |> assign(:payment_detail_calculation, nil)
     end
@@ -778,21 +779,75 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   # Helper Functions
   # ============================================================================
 
-  defp select_payment(socket, id) do
-    push_navigate(socket, to: ~p"/bill-payments/#{id}")
+  defp can_void?(actor, tenant, payment) do
+    payment.status in [:completed, :pending] and payment.approval_status != :void and
+      Permissions.permitted_in_tenant?(actor, tenant.id, "finance:write")
   end
 
-  defp clear_selection(socket) do
-    assign(socket, :selected_ids, MapSet.new())
+  defp void_payment(socket, tenant, actor, payment) do
+    command_key = "void:#{payment.id}:#{payment.updated_at}"
+
+    provenance =
+      DocumentFormHelpers.command_provenance(
+        :void,
+        payment.id,
+        command_key,
+        "bill_payment:ui:void",
+        "BackfillWeb.Canonical.BillPaymentLive:void"
+      )
+
+    with {:ok, current} <-
+           Procurement.get_canonical_bill_payment(payment.id, tenant: tenant.id, actor: actor),
+         true <- current.updated_at == payment.updated_at and can_void?(actor, tenant, current),
+         {:ok, _voided} <-
+           BillPaymentWorkflow.delete(tenant, current, :void,
+             actor: actor,
+             actor_provenance: provenance,
+             quarantine?: false
+           ) do
+      socket
+      |> refresh_payment(payment.id)
+      |> put_flash(:success, "Bill payment voided.")
+    else
+      false ->
+        socket
+        |> refresh_payment(payment.id)
+        |> put_flash(:error, "This payment changed. Review it before trying again.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, void_error(reason))
+    end
   end
+
+  defp refresh_payment(socket, id) do
+    socket
+    |> State.reload(&load_payments/1, :payments)
+    |> load_payment_detail(id)
+  end
+
+  defp void_error(reason)
+       when reason in [:resource_head_missing, :resource_head_integrity_invalid],
+       do: "This payment's history could not be verified. No balances were changed."
+
+  defp void_error(reason),
+    do:
+      SettlementErrors.message(reason, "Could not void this bill payment. Refresh and try again.")
 
   defp execute_bulk_action(socket, _action, _records), do: socket
 
-  defp payment_display(payment) do
-    Formatting.truncate_id(payment.id)
+  defp payment_label(payment, nil), do: payment_display(payment)
+
+  defp payment_label(payment, bill) do
+    DocumentReference.reference(payment) ||
+      "Payment for #{DocumentReference.label(bill, :vendor_bill)}"
   end
 
-  defp format_group_label("vendor", key), do: key
-  defp format_group_label("payment_method", key), do: key
-  defp format_group_label(_, key), do: key || "Unknown"
+  defp payment_display(payment), do: DocumentReference.label(payment, :bill_payment)
+
+  defp vendor_name(%{name: name}) when name not in [nil, ""], do: name
+  defp vendor_name(_), do: "Vendor unavailable"
+
+  defp format_group_label("vendor", key, refs), do: vendor_name(refs.vendors[key])
+  defp format_group_label("payment_method", key, _refs), do: Formatting.format_payment_method(key)
+  defp format_group_label(_, key, _refs), do: key || "Unknown"
 end

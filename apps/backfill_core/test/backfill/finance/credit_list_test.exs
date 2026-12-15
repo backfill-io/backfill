@@ -26,6 +26,7 @@ defmodule Backfill.Finance.CreditListTest do
     memo = %CreditMemo{id: Ecto.UUID.generate()}
     vendor_credit = %VendorCredit{id: Ecto.UUID.generate()}
     credit = {memo.id, "credit_memo"}
+    vendor = {vendor_credit.id, "vendor_credit"}
     invoice = Ecto.UUID.generate()
     bill = Ecto.UUID.generate()
 
@@ -34,14 +35,18 @@ defmodule Backfill.Finance.CreditListTest do
           {credit, {Ecto.UUID.generate(), "invoice"}, :settles,
            %{"application_status" => "withdrawn"}},
           {{Ecto.UUID.generate(), "invoice"}, credit, :settles, %{"amount" => "20"}},
-          {{vendor_credit.id, "vendor_credit"}, {bill, "vendor_bill"}, :refunds, %{"amount" => 7}}
+          {vendor, {Ecto.UUID.generate(), "vendor_bill"}, :settles,
+           %{"amount" => 3, "application_status" => "withdrawn"}},
+          {vendor, {bill, "vendor_bill"}, :refunds, %{"amount" => 7}}
         ] do
       assert {:ok, _} = DocumentGraph.create_edge(tenant.id, from, to, type, metadata: metadata)
     end
 
     for {record, application} <- [
-          {memo, %{invoice_id: invoice, amount: Decimal.new("8.50")}},
-          {vendor_credit, %{bill_id: bill, amount: Decimal.new(7)}}
+          {memo,
+           %{invoice_id: invoice, edge_type: :settles, document: %{}, amount: Decimal.new("8.50")}},
+          {vendor_credit,
+           %{bill_id: bill, edge_type: :refunds, document: %{}, amount: Decimal.new(7)}}
         ] do
       assert {:ok, detail} = Document.load_document_detail(record.id, opts)
       assert CreditList.applications_from_edges(record, detail.related_documents) == [application]

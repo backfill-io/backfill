@@ -117,7 +117,7 @@
       <% else %>
         <%= if @selected_payment do %>
           <DetailPane.detail_pane
-            title={@selected_payment.source_id || truncate_id(@selected_payment.id)}
+            title={@payment_label}
             breadcrumbs={[{"Payments", ~p"/payments"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -130,7 +130,7 @@
               tenant={@tenant}
               record={@selected_payment}
               resource_type={:payment}
-              display_id={truncate_id(@selected_payment.id)}
+              display_id={@payment_label}
               status={@selected_payment.status}
               source={@selected_payment.source_system}
               active_tab={@active_tab}
@@ -140,8 +140,8 @@
             activity_timeline={@activity_timeline}
             >
               <:header_subtitle>
-                <%= if @selected_payment.source_id do %>
-                  Source: {@selected_payment.source_id}
+                <%= if @selected_payment.customer_id do %>
+                  {customer_label(@selected_payment)}
                 <% end %>
               </:header_subtitle>
 

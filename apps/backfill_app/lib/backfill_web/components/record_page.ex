@@ -417,19 +417,10 @@ defmodule BackfillWeb.Components.RecordPage do
   defp source_badge(assigns) do
     ~H"""
     <span class="px-2 py-0.5 text-xs font-medium rounded bg-base-200 text-base-content/70 border border-neutral">
-      {format_source(@source)}
+      {BackfillWeb.Helpers.Formatting.format_source(@source)}
     </span>
     """
   end
-
-  defp format_source("stripe"), do: "Stripe"
-  defp format_source("qbo"), do: "QuickBooks"
-  defp format_source("quickbooks"), do: "QuickBooks"
-  defp format_source("csv"), do: "CSV"
-  defp format_source("api"), do: "API"
-  defp format_source("manual"), do: "Manual"
-  defp format_source(source) when is_binary(source), do: String.capitalize(source)
-  defp format_source(_), do: "Unknown"
 
   # ============================================================================
   # Helper Components

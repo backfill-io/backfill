@@ -33,6 +33,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   alias BackfillWeb.Canonical.InvoiceLive.Views
   alias BackfillWeb.Helpers.ActivityHelpers
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
@@ -42,8 +43,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [load_customer: 3, get_customer_name: 2]
-
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   use BackfillWeb.ListPage,
     config_module: InvoiceListConfig,
@@ -569,7 +568,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_invoice, invoice)
-      |> assign(:page_title, "Invoice • #{invoice.document_number || truncate_id(invoice.id)}")
+      |> assign(:page_title, DocumentReference.title(invoice, :invoice))
       |> assign(:invoice_customer, customer)
       |> assign(:invoice_due_date, invoice_due_date(detail, invoice))
       |> assign(:invoice_terms, terms)

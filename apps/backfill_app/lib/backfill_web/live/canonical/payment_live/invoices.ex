@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
   import Phoenix.Component, only: [assign: 2, to_form: 1]
 
   alias Backfill.Domains.Finance
+  alias BackfillWeb.Helpers.DocumentReference
 
   @page_size 50
 
@@ -149,7 +150,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Invoices do
     balance = available(invoice, assigns)
 
     if Decimal.gt?(Decimal.new(amount), balance) do
-      name = invoice.document_number || invoice.source_id
+      name = DocumentReference.label(invoice, :invoice)
       {:error, "Cannot allocate #{amount} to invoice #{name} - only #{balance} is due"}
     end
   end

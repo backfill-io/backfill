@@ -21,6 +21,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Components.SlideOutPanel
   alias BackfillWeb.Components.TransactionTotalsPanel
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.ListConfigs.PaymentListConfig
   alias BackfillWeb.ListViewConfig
@@ -29,7 +30,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   import BackfillWeb.CoreComponents, only: [styled_select: 1, icon: 1]
 
   import BackfillWeb.Helpers.Formatting,
-    only: [format_source: 1, format_currency: 2, format_datetime: 1, truncate_id: 1]
+    only: [format_source: 1, format_currency: 2, format_datetime: 1, format_payment_method: 1]
 
   # ============================================================================
   # Main Page Template
@@ -67,19 +68,19 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   defp cell_content(%{column: "payment_number"} = assigns) do
     ~H"""
-    <span class="font-medium">{DataTable.row_value(@payment_row, "payment_number", @payment.source_id || truncate_id(@payment.id))}</span>
+    <span class="font-medium">{DocumentReference.reference(@payment_row) || payment_display(@payment)}</span>
     """
   end
 
   defp cell_content(%{column: "customer"} = assigns) do
     ~H"""
-    <span class="truncate max-w-[200px] block">{DataTable.row_value(@payment_row, "customer", @payment.customer_id || "-")}</span>
+    <span class="truncate max-w-[200px] block">{customer_label(@payment)}</span>
     """
   end
 
   defp cell_content(%{column: "payment_method"} = assigns) do
     ~H"""
-    <span>{DataTable.row_value(@payment_row, "payment_method", @payment.payment_method || "-")}</span>
+    <span>{format_payment_method(DataTable.row_value(@payment_row, "payment_method", @payment.payment_method))}</span>
     """
   end
 
@@ -113,7 +114,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   defp cell_content(%{column: "reference_number"} = assigns) do
     ~H"""
-    <span class="font-mono text-xs">{DataTable.row_value(@payment_row, "reference_number", @payment.balance_transaction_id || "-")}</span>
+    <span class="font-mono text-xs">{DocumentReference.visible(DataTable.row_value(@payment_row, "reference_number", @payment.balance_transaction_id)) || "-"}</span>
     """
   end
 
@@ -144,7 +145,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   def group_label(%{group_by: "payment_method"} = assigns) do
     ~H"""
-    <span>{@group_key || "Unknown Method"}</span>
+    <span>{format_payment_method(@group_key)}</span>
     """
   end
 
@@ -345,7 +346,15 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
           <%= if @payment.customer_id do %>
             <div>
               <dt class="text-base-content/60">Customer</dt>
-              <dd class="truncate" title={@payment.customer_id}>{@payment.customer_id}</dd>
+              <dd class="truncate">
+                <%= if @payment.customer do %>
+                  <.link navigate={~p"/customers/#{@payment.customer.id}"} class="text-primary hover:underline">
+                    {customer_label(@payment)}
+                  </.link>
+                <% else %>
+                  Customer unavailable
+                <% end %>
+              </dd>
             </div>
           <% end %>
           <div>
@@ -358,7 +367,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
           </div>
           <div>
             <dt class="text-base-content/60">Payment Method</dt>
-            <dd class="font-medium">{@payment.payment_method || "-"}</dd>
+            <dd class="font-medium">{format_payment_method(@payment.payment_method)}</dd>
           </div>
         </dl>
       </div>
@@ -383,10 +392,10 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
                         navigate={~p"/invoices/#{alloc.invoice.id}"}
                         class="text-primary hover:underline font-medium"
                       >
-                        {alloc.invoice.document_number || truncate_id(alloc.invoice.id)}
+                        {DocumentReference.label(alloc.invoice, :invoice)}
                       </.link>
                     <% else %>
-                      <span class="font-mono text-xs">{alloc.invoice_source_id}</span>
+                      <span class="text-base-content/60">{DocumentReference.visible(alloc.invoice_source_id) || "Invoice unavailable"}</span>
                     <% end %>
                   </td>
                   <td class="py-2">
@@ -472,7 +481,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
         </div>
         <div class="flex justify-between">
           <span class="text-base-content/60">Method</span>
-          <span>{@payment.payment_method || "-"}</span>
+          <span>{format_payment_method(@payment.payment_method)}</span>
         </div>
         <%= if @deposit_account_name do %>
           <div class="flex justify-between">
@@ -579,9 +588,14 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   defp humanize(key), do: to_string(key)
 
-  def payment_display(payment) do
-    payment.source_id || truncate_id(payment.id)
+  def payment_display(payment), do: DocumentReference.label(payment, :payment)
+
+  defp customer_label(%{customer: %{name: name, email: email}}) do
+    DocumentReference.visible(name) || DocumentReference.visible(email) || "Customer"
   end
+
+  defp customer_label(%{customer_id: id}) when is_binary(id), do: "Customer unavailable"
+  defp customer_label(_payment), do: "-"
 
   embed_templates("templates/*.html", suffix: "_template")
 end

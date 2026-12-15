@@ -22,6 +22,7 @@ defmodule BackfillWeb.Components.RelatedTab do
     router: BackfillWeb.Router,
     statics: BackfillWeb.static_paths()
 
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.Formatting
 
   @doc """
@@ -32,7 +33,10 @@ defmodule BackfillWeb.Components.RelatedTab do
   attr(:document_type, :string, required: true, doc: "Current document type (e.g., 'invoice')")
 
   def render(assigns) do
-    related = Enum.reject(assigns.related, &withdrawn_settlement?/1)
+    related =
+      assigns.related
+      |> Enum.map(&display_edge/1)
+      |> Enum.reject(&withdrawn_settlement?/1)
 
     assigns =
       assigns
@@ -74,18 +78,16 @@ defmodule BackfillWeb.Components.RelatedTab do
       end
 
     summary = Map.get(assigns.edge, :summary, %{})
-    amount = amount_for(doc_type, summary)
-    currency = Map.get(summary, :currency)
+    {amount, total} = amounts(assigns.edge, doc_type, summary)
 
     assigns =
       assigns
-      |> assign(:related_doc_type, doc_type)
-      |> assign(:related_doc_id, doc_id)
-      |> assign(:relationship, relationship_label(relationship))
+      |> assign(:relationship, relationship_label(relationship, assigns.document_type))
       |> assign(:summary, summary)
-      |> assign(:primary_label, primary_label(doc_type, doc_id, summary))
+      |> assign(:primary_label, primary_label(doc_type, summary))
       |> assign(:metadata, metadata_for(doc_type, summary))
-      |> assign(:amount, amount && Formatting.format_currency(amount, currency))
+      |> assign(:amount, amount)
+      |> assign(:total, total)
       |> assign(:link_path, doc_link_path(doc_type, doc_id, summary))
 
     ~H"""
@@ -94,14 +96,8 @@ defmodule BackfillWeb.Components.RelatedTab do
       class="group grid grid-cols-[minmax(0,1fr)_auto] gap-4 px-4 py-3 hover:bg-base-200/70 transition-colors"
     >
       <div class="min-w-0">
-        <div class="flex items-center gap-2 text-xs text-base-content/60">
-          <span class="font-medium text-base-content/70">
-            {humanize_doc_type(@related_doc_type)}
-          </span>
-          <span class="text-base-content/35">•</span>
-          <span>{@relationship}</span>
-        </div>
-        <div class="mt-1 text-sm font-medium text-base-content truncate group-hover:text-primary">
+        <div class="text-xs text-base-content/60">{@relationship}</div>
+        <div class="mt-1 text-sm font-medium text-primary truncate group-hover:underline">
           {@primary_label}
         </div>
         <%= if @metadata != [] do %>
@@ -119,6 +115,7 @@ defmodule BackfillWeb.Components.RelatedTab do
             {@amount}
           </span>
         <% end %>
+        <span :if={@total} class="text-xs text-base-content/60">{@total} total</span>
         <%= if @summary[:status] do %>
           <.status_badge status={@summary[:status]} />
         <% end %>
@@ -130,6 +127,18 @@ defmodule BackfillWeb.Components.RelatedTab do
   defp count_label([_one]), do: "1 record"
   defp count_label(related), do: "#{length(related)} records"
 
+  # Older vendor credits recorded applications as refunds.
+  defp display_edge(
+         %{
+           edge_type: :refunds,
+           source_document_type: "vendor_credit",
+           target_document_type: "vendor_bill"
+         } = edge
+       ),
+       do: %{edge | edge_type: :settles}
+
+  defp display_edge(edge), do: edge
+
   defp withdrawn_settlement?(%{edge_type: edge_type, metadata: metadata}) do
     to_string(edge_type) == "settles" and
       get_in(metadata || %{}, ["application_status"]) == "withdrawn"
@@ -137,19 +146,35 @@ defmodule BackfillWeb.Components.RelatedTab do
 
   defp withdrawn_settlement?(_edge), do: false
 
-  defp primary_label("payment", doc_id, summary),
-    do: summary[:source_id] || Formatting.truncate_id(doc_id)
+  defp primary_label("expense", summary),
+    do: DocumentReference.visible(summary[:expense_number]) || "Expense"
 
-  defp primary_label("expense", doc_id, summary),
-    do: summary[:expense_number] || Formatting.truncate_id(doc_id)
+  defp primary_label("bank_transaction", summary),
+    do: summary[:merchant_name] || summary[:description] || "Bank Transaction"
 
-  defp primary_label("bank_transaction", doc_id, summary),
-    do: summary[:merchant_name] || summary[:description] || Formatting.truncate_id(doc_id)
+  defp primary_label(type, summary) do
+    [humanize_doc_type(type), DocumentReference.reference(summary)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
 
-  defp primary_label("bill_payment", doc_id, _summary), do: Formatting.truncate_id(doc_id)
+  # The edge records this allocation. The other document may cover additional balances.
+  defp amounts(edge, type, summary) do
+    currency = summary[:currency]
+    amount = amount_for(type, summary)
+    total = amount && Formatting.format_currency(amount, currency)
 
-  defp primary_label(_doc_type, doc_id, summary),
-    do: summary[:document_number] || Formatting.truncate_id(doc_id)
+    with %{edge_type: kind, metadata: %{"amount" => allocation}}
+         when kind in [:settles, "settles"] <- edge,
+         {:ok, applied} <- Decimal.cast(allocation),
+         true <- Decimal.positive?(applied),
+         {:ok, full} <- Decimal.cast(amount) do
+      {"#{Formatting.format_currency(applied, currency)} applied",
+       unless(Decimal.eq?(applied, full), do: total)}
+    else
+      _ -> {total, nil}
+    end
+  end
 
   defp amount_for("payment", summary), do: summary[:amount]
   defp amount_for("expense", summary), do: summary[:amount]
@@ -178,6 +203,9 @@ defmodule BackfillWeb.Components.RelatedTab do
   defp metadata_for("quote", summary),
     do: present_metadata([format_date(summary[:issued_at]), summary[:customer_name]])
 
+  defp metadata_for("credit_memo", summary),
+    do: present_metadata([format_date(summary[:issued_at])])
+
   defp metadata_for("vendor_credit", summary),
     do: present_metadata([format_date(summary[:credit_date]), summary[:vendor_name]])
 
@@ -188,12 +216,26 @@ defmodule BackfillWeb.Components.RelatedTab do
 
   defp present_metadata(items), do: Enum.reject(items, &(&1 in [nil, ""]))
 
-  defp payment_method(%{payment_method: method}) when is_binary(method),
-    do: "via #{String.capitalize(method)}"
+  defp payment_method(%{payment_method: method}) when is_binary(method) do
+    if String.trim(method) != "", do: "via #{Formatting.format_payment_method(method)}"
+  end
 
   defp payment_method(_summary), do: nil
 
-  defp relationship_label(relationship) do
+  @settlement_labels %{
+    "payment" => "Payment applied to",
+    "bill_payment" => "Payment applied to",
+    "credit_memo" => "Credit applied to",
+    "vendor_credit" => "Credit applied to",
+    "invoice" => "Applied to this invoice",
+    "vendor_bill" => "Applied to this bill"
+  }
+
+  defp relationship_label(kind, type)
+       when kind in [:settles, "settles", "settled by"] and is_map_key(@settlement_labels, type),
+       do: @settlement_labels[type]
+
+  defp relationship_label(relationship, _type) do
     relationship
     |> to_string()
     |> String.replace("_", " ")

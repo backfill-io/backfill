@@ -15,10 +15,10 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentLineItems
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -57,7 +57,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_bill, bill)
-      |> assign(:page_title, "Vendor Bill • #{bill.document_number || truncate_id(bill.id)}")
+      |> assign(:page_title, DocumentReference.title(bill, :vendor_bill))
       |> assign(
         :bill_vendor,
         DirectoryList.selected_party(

@@ -614,6 +614,22 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive do
 
   defp safe_return_to(_), do: nil
 
+  # Recheck submitted rows as they are corrected, removed, or reordered.
+  defp line_errors(%{line_inputs: _}, lines), do: Form.line_input_errors(lines)
+  defp line_errors(_errors, _lines), do: %{}
+
+  defp error_messages(errors, lines) do
+    fields = Map.values(Map.delete(errors, :line_inputs))
+
+    inputs =
+      errors
+      |> line_errors(lines)
+      |> Enum.sort()
+      |> Enum.flat_map(fn {_, row} -> Map.values(row) end)
+
+    if fields != [] or inputs != [], do: fields ++ inputs
+  end
+
   defp error_message(assigns) do
     field_atom = String.to_existing_atom(assigns.field)
     assigns = assign(assigns, :error, assigns.errors[field_atom])

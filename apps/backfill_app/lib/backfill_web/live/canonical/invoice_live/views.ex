@@ -14,6 +14,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   alias BackfillWeb.Components.ListPage.TableFilters
   alias BackfillWeb.Components.RecordPage
   alias BackfillWeb.Components.TransactionTotalsPanel
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.ListConfigs.InvoiceListConfig
@@ -25,7 +26,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   import BackfillWeb.Components.StatusBadge
 
   import BackfillWeb.Helpers.Formatting,
-    only: [format_source: 1, format_datetime: 1, truncate_id: 1]
+    only: [format_source: 1, format_datetime: 1]
 
   embed_templates("page.html")
 
@@ -73,7 +74,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
 
   defp cell_content(%{column: "document_number"} = assigns) do
     ~H"""
-    <span class="font-medium">{@invoice.document_number || truncate_id(@invoice.id)}</span>
+    <span class="font-medium">{invoice_display(@invoice)}</span>
     """
   end
 
@@ -222,7 +223,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
           </div>
           <div>
             <dt class="text-base-content/60">Document Number</dt>
-            <dd class="font-medium">{@invoice.document_number || "-"}</dd>
+            <dd class="font-medium">{DocumentReference.visible(@invoice.document_number) || "-"}</dd>
           </div>
           <div>
             <dt class="text-base-content/60">Invoice Date</dt>
@@ -369,6 +370,6 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   def detail_line_items(_lines), do: []
 
   defp invoice_display(invoice) do
-    invoice.document_number || truncate_id(invoice.id)
+    DocumentReference.label(invoice, :invoice)
   end
 end

@@ -180,7 +180,7 @@
                         </td>
                         <td class="py-2">
                           <span class="font-medium">
-                            <%= invoice.document_number || truncate_id(invoice.source_id) %>
+                            <%= DocumentReference.label(invoice, :invoice) %>
                           </span>
                         </td>
                         <td class="py-2 text-base-content/70">

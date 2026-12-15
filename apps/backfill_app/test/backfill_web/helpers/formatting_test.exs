@@ -5,6 +5,14 @@ defmodule BackfillWeb.Helpers.FormattingTest do
 
   alias BackfillWeb.Helpers.Formatting
 
+  test "payment methods are readable and missing values use the standard placeholder" do
+    assert Formatting.format_payment_method("ach") == "ACH"
+    assert Formatting.format_payment_method("credit_card") == "Credit Card"
+    assert Formatting.format_payment_method("sepa_debit") == "SEPA Debit"
+    assert Formatting.format_payment_method("  ") == "—"
+    assert Formatting.format_payment_method(nil) == "—"
+  end
+
   describe "format_account/1" do
     test "returns account name when account association is loaded" do
       line = %{account: %{name: "Cash", code: "1000"}}

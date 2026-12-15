@@ -65,7 +65,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive do
       |> assign(:related_documents, [])
       |> assign(:memo_customer, nil)
       |> assign(:memo_line_items, [])
-      |> assign(:credit_applications, [])
       |> assign(:customer_filter, nil)
       |> assign(:from_invoice_id, nil)
       |> assign(:credit_memo_action_command_key, Ecto.UUID.generate())

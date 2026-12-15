@@ -597,6 +597,44 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveTest do
       assert html =~ "Cancel"
     end
 
+    test "a manual line can be corrected with just an amount",
+         %{conn: conn, customer: customer, tenant: tenant} do
+      {:ok, view, _html} = live(conn, ~p"/invoices/new")
+      render_hook(view, "select_customer", %{"invoice" => %{"customer_id" => customer.id}})
+
+      assert has_element?(view, "#invoice-lines-grid [role=columnheader]", "Product/Service")
+      refute has_element?(view, "#invoice-lines-grid [role=columnheader]", "Product/Service*")
+      refute has_element?(view, "#invoice-lines-grid [role=columnheader]", "Rate*")
+      refute has_element?(view, "#invoice-lines-grid [role=columnheader]", "Qty*")
+
+      view
+      |> form("#invoice-form", %{
+        "invoice" => %{"status" => "open"},
+        "lines" => %{"0" => %{"description" => "Custom service"}}
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#invoice-errors li", "Enter an amount or a rate on line 1.")
+      assert has_element?(view, "#li-row-0 [title] input[name='lines[0][amount]']")
+      assert has_element?(view, "#li-row-0 input[value='Custom service']")
+
+      view
+      |> form("#invoice-form", %{"lines" => %{"0" => %{"quantity" => "", "amount" => "85"}}})
+      |> render_change()
+
+      refute has_element?(view, "#invoice-errors")
+      refute has_element?(view, "#li-row-0 [title] input[name='lines[0][amount]']")
+
+      assert {:error, {:live_redirect, %{to: "/invoices/" <> id}}} =
+               view |> form("#invoice-form") |> render_submit()
+
+      {:ok, version} = Document.get_latest_document_version(id, tenant: tenant.id)
+      assert Decimal.equal?(version.payload["total_amount"], "85")
+      assert [line] = version.payload["lines"]
+      assert Decimal.equal?(line["amount"], "85")
+      assert Decimal.equal?(line["quantity"], "1")
+    end
+
     test "saves invoice with valid data", %{conn: conn, customer: customer} do
       {:ok, view, _html} = live(conn, ~p"/invoices/new")
 

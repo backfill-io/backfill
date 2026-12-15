@@ -16,11 +16,15 @@ defmodule Backfill.Audit.ApplicationChanges do
           do: {m.id, fact}
 
     ids = for {_, event} <- events, change <- event.changes, uniq: true, do: change.id
-    query = resource |> Query.filter(id in ^ids) |> Query.select([:document_number, :source_id])
+
+    query =
+      resource
+      |> Query.filter(id in ^ids)
+      |> Query.select([:document_number, :source_id, :document_date])
 
     with {:ok, records} <- Ash.read(query, opts) do
-      numbers = Map.new(records, &{&1.id, number(&1)})
-      {:ok, Map.new(events, fn {id, event} -> {id, label(event, numbers, resource)} end)}
+      targets = Map.new(records, &{&1.id, &1})
+      {:ok, Map.new(events, fn {id, event} -> {id, label(event, targets, resource)} end)}
     end
   end
 
@@ -30,12 +34,23 @@ defmodule Backfill.Audit.ApplicationChanges do
   defp number(%{document_number: n} = record) when n in [nil, ""], do: record.source_id
   defp number(record), do: record.document_number
 
-  defp label(event, numbers, resource) do
-    fallback = if resource == Invoice, do: "unavailable invoice", else: "unavailable bill"
+  defp label(event, targets, resource) do
+    {type, fallback} =
+      if resource == Invoice,
+        do: {:invoice, "unavailable invoice"},
+        else: {:vendor_bill, "unavailable bill"}
 
     changes =
       event.changes
-      |> Enum.map(&Map.put(&1, :number, numbers[&1.id] || fallback))
+      |> Enum.map(fn change ->
+        target = targets[change.id]
+
+        Map.merge(change, %{
+          number: (target && number(target)) || fallback,
+          document_date: target && target.document_date,
+          target_type: type
+        })
+      end)
       |> Enum.sort_by(&{&1.number, &1.id})
 
     %{event | changes: changes}

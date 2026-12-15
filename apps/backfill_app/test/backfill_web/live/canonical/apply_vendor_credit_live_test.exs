@@ -11,6 +11,7 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
   alias Backfill.Inbound.Finance.{VendorBillWorkflow, VendorCreditWorkflow}
   alias Backfill.Provenance.GlMutationRegistry
   alias Backfill.Provenance.Specs.{VendorBill, VendorCredit}
+  alias BackfillWeb.Test.{PayablesFixtures, SettlementFixtures}
 
   @application_skip if GlMutationRegistry.registered_spec?(VendorCredit) and
                          GlMutationRegistry.registered_spec?(VendorBill),
@@ -19,12 +20,14 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
 
   setup [:register_and_log_in_user]
 
-  setup %{tenant: tenant} do
+  defp create_credit_with_bills(%{tenant: tenant, conn: conn} = context) do
     Backfill.TenantsFixtures.create_default_chart(tenant.id)
-    :ok
-  end
+    numbered? = !context[:unnumbered]
+    credit_number = if numbered?, do: "VC-APPLY-001"
+    bill_number = if numbered?, do: "BILL-APPLY-001"
+    credit_source = "ui-" <> Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    bill_source = Ecto.UUID.generate()
 
-  defp create_credit_with_bills(%{tenant: tenant, conn: conn}) do
     {:ok, vendor} =
       Ledger.create_canonical_vendor(
         %{
@@ -47,13 +50,13 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
           VendorCreditWorkflow.process(
             tenant,
             %{
-              "credit_id" => "vendor-credit-apply-#{System.unique_integer([:positive])}",
+              "credit_id" => credit_source,
               "source_system" => "test",
               "vendor_id" => vendor.id,
               "vendor_name" => vendor.name,
               "currency" => "USD",
               "total_amount" => "500",
-              "document_number" => "VC-APPLY-001",
+              "document_number" => credit_number,
               "credit_date" => Date.to_iso8601(Date.utc_today()),
               "approval_status" => "draft",
               "status" => "draft",
@@ -84,9 +87,9 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
           VendorBillWorkflow.process(
             tenant,
             %{
-              "bill_id" => "bill-apply-#{System.unique_integer([:positive])}",
+              "bill_id" => bill_source,
               "source_system" => "test",
-              "document_number" => "BILL-APPLY-001",
+              "document_number" => bill_number,
               "currency" => "USD",
               "total_amount" => "300",
               "bill_date" => Date.to_iso8601(Date.utc_today()),
@@ -128,7 +131,7 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
               vendor_name: vendor.name,
               currency: "USD",
               total_amount: Decimal.new("500.00"),
-              document_number: "VC-APPLY-001",
+              document_number: credit_number,
               credit_date: Date.utc_today()
             },
             tenant: tenant.id,
@@ -149,8 +152,9 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
             %{
               tenant_id: tenant.id,
               source_system: "test",
-              source_id: "bill-apply-#{System.unique_integer([:positive])}",
-              document_number: "BILL-APPLY-001",
+              source_id: bill_source,
+              document_number: bill_number,
+              bill_date: Date.utc_today(),
               currency: "USD",
               total_amount: Decimal.new("300.00"),
               approval_status: "approved",
@@ -198,10 +202,55 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
       assert html =~ "Auto-Apply"
     end
 
-    test "displays open bills for the vendor", %{conn: conn, vendor_credit: credit} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+    test "opens bills separately for review while a partial allocation is pending", %{
+      conn: conn,
+      vendor_credit: credit,
+      bill: bill
+    } do
+      {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+      render_hook(view, "update_allocation", %{"bill-id" => bill.id, "value" => "50.00"})
 
-      assert html =~ "BILL-APPLY-001"
+      link = ~s(#open-documents a[href="/vendor-bills/#{bill.id}"][target="_blank"])
+      assert has_element?(view, link, bill.document_number)
+      assert has_element?(view, link, "opens in a new tab")
+
+      assert has_element?(
+               view,
+               ~s(input[aria-label="Apply credit to #{bill.document_number}"][checked])
+             )
+
+      assert has_element?(
+               view,
+               ~s(input[aria-label="Credit amount for #{bill.document_number}"][value="50.00"])
+             )
+    end
+
+    @tag unnumbered: true
+    test "identifies unnumbered credits and bills by date without exposing generated IDs", %{
+      conn: conn,
+      vendor_credit: credit,
+      bill: bill
+    } do
+      {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+      credit_date = Calendar.strftime(credit.credit_date, "%b %d, %Y")
+      bill_date = Calendar.strftime(bill.bill_date, "%b %d, %Y")
+
+      assert has_element?(view, "h1 + p", credit_date)
+
+      assert has_element?(
+               view,
+               ~s(#open-documents a[href="/vendor-bills/#{bill.id}"]),
+               "Bill · #{bill_date}"
+             )
+
+      refute has_element?(view, "h1 + p", credit.source_id)
+      refute has_element?(view, "#open-documents", bill.source_id)
+      refute has_element?(view, "#open-documents", String.slice(bill.id, 0, 8))
+
+      {:ok, detail, _html} = live(conn, ~p"/vendor-credits/#{credit.id}")
+      assert has_element?(detail, "#vendor-credit-show", "Vendor credit · #{credit_date}")
+      refute has_element?(detail, "#vendor-credit-show", credit.source_id)
+      refute has_element?(detail, "#vendor-credits-table", String.slice(credit.id, 0, 8))
     end
 
     test "shows back link to vendor credit", %{conn: conn, vendor_credit: credit} do
@@ -232,7 +281,9 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
 
       html =
         view
-        |> element(~s(td[phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"]))
+        |> element(
+          ~s(input[type="checkbox"][phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"])
+        )
         |> render_click()
 
       assert html =~ "300"
@@ -244,13 +295,17 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
 
       # Toggle on
       view
-      |> element(~s(td[phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"]))
+      |> element(
+        ~s(input[type="checkbox"][phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"])
+      )
       |> render_click()
 
       # Toggle off
       html =
         view
-        |> element(~s(td[phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"]))
+        |> element(
+          ~s(input[type="checkbox"][phx-click="toggle_bill"][phx-value-bill-id="#{bill.id}"])
+        )
         |> render_click()
 
       refute html =~ "Apply Credit</button>"
@@ -330,9 +385,76 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
     end
   end
 
+  @tag skip: @application_skip
+  test "adding credit to a partially credited bill retains the previous amount and other bills",
+       %{
+         conn: conn,
+         tenant: tenant
+       } do
+    ctx = PayablesFixtures.payables(conn.assigns.actor)
+    credit = PayablesFixtures.issue_credit(ctx)
+    amounts = %{ctx.first => "10.00", ctx.second => "5.00"}
+    command = SettlementFixtures.command(ctx.actor, :apply, ~D[2027-03-05], credit.id)
+    {:ok, _applied} = VendorCreditWorkflow.apply_credit(tenant, credit, amounts, command)
+
+    {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+
+    view
+    |> element(~s(input[name="allocation_#{ctx.first}"]))
+    |> render_blur(%{"value" => "5.00"})
+
+    assert has_element?(view, "#open-documents tfoot", "$10.00")
+    view |> element("button[phx-click=apply_credit]") |> render_click()
+    assert_redirect(view, ~p"/vendor-credits/#{credit.id}")
+
+    opts = [tenant: tenant.id, actor: ctx.actor]
+    updated = Procurement.get_canonical_vendor_credit!(credit.id, opts)
+    first = Procurement.get_canonical_vendor_bill!(ctx.first, opts)
+    second = Procurement.get_canonical_vendor_bill!(ctx.second, opts)
+    assert Decimal.equal?(updated.amount_remaining, 10)
+    assert Decimal.equal?(first.amount_remaining, 35)
+    assert Decimal.equal?(second.amount_remaining, 45)
+  end
+
   describe "apply_credit" do
     @describetag skip: @application_skip
     setup [:create_credit_with_bills]
+
+    test "a stale allocation cannot replace credit applied from another tab", %{
+      conn: conn,
+      tenant: tenant,
+      vendor_credit: credit,
+      bill: bill
+    } do
+      {:ok, view, _} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+      view |> element(~s(input[name="allocation_#{bill.id}"])) |> render_blur(%{"value" => "5"})
+
+      actor = conn.assigns.actor
+      command = SettlementFixtures.command(actor, :apply, Date.utc_today(), credit.id)
+
+      {:ok, applied} =
+        VendorCreditWorkflow.apply_credit(tenant, credit, %{bill.id => "20"}, command)
+
+      html = view |> element("button[phx-click=apply_credit]") |> render_click()
+      assert html =~ "This credit changed"
+
+      updated =
+        Procurement.get_canonical_vendor_credit!(credit.id, tenant: tenant.id, actor: actor)
+
+      assert Decimal.equal?(updated.amount_remaining, applied.amount_remaining)
+    end
+
+    test "explains an excessive bill allocation without exposing a workflow error or ID", %{
+      conn: conn,
+      vendor_credit: credit,
+      bill: bill
+    } do
+      {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+      view |> element(~s(input[name="allocation_#{bill.id}"])) |> render_blur(%{"value" => "350"})
+      view |> element("button[phx-click=apply_credit]") |> render_click()
+      assert has_element?(view, "#flash-error", "balance due")
+      refute has_element?(view, "#flash-error", bill.id)
+    end
 
     test "applies credit to selected bills", %{
       conn: conn,
@@ -351,6 +473,33 @@ defmodule BackfillWeb.Canonical.ApplyVendorCreditLiveTest do
       # Apply the credit - handler redirects on success
       view |> render_hook("apply_credit", %{})
       assert_redirect(view)
+
+      {:ok, applied, _html} = live(conn, ~p"/vendor-credits/#{credit.id}/apply")
+
+      assert has_element?(
+               applied,
+               ~s(#current-applications a[href="/vendor-bills/#{bill.id}"][target="_blank"]),
+               bill.document_number
+             )
+
+      refute has_element?(applied, ~s(#open-documents a[href="/vendor-bills/#{bill.id}"]))
+
+      {:ok, detail, _html} = live(conn, ~p"/vendor-credits/#{credit.id}")
+
+      assert has_element?(
+               detail,
+               ~s(#vendor-credit-show a[href="/vendor-bills/#{bill.id}"]),
+               bill.document_number
+             )
+
+      applied |> element("#current-applications button[phx-click=unapply]") |> render_click()
+      refute has_element?(applied, "#current-applications")
+
+      assert has_element?(
+               applied,
+               ~s(#open-documents a[href="/vendor-bills/#{bill.id}"]),
+               bill.document_number
+             )
     end
   end
 

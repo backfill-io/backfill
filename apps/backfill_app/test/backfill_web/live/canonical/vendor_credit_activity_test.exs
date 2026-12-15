@@ -25,6 +25,7 @@ defmodule BackfillWeb.Canonical.VendorCreditActivityTest do
        ctx do
     {:ok, credit, _} = live(ctx.conn, ~p"/vendor-credits/#{ctx.split.id}")
     bill_link = "#detail-pane a[href='/vendor-bills/#{ctx.first}']"
+    assert [_one_application] = row_texts(credit, bill_link)
     assert has_element?(credit, bill_link, "Credit applied to")
     assert has_element?(credit, bill_link, "BILL-3")
     assert has_element?(credit, bill_link, "$10.00 applied")

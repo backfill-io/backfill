@@ -14,11 +14,9 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Views do
   alias BackfillWeb.Components.ListPage.Layout, as: ListPageLayout
   alias BackfillWeb.Components.ListPage.TableFilters
   alias BackfillWeb.Components.PartyCreatorPane
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.ListConfigs.VendorCreditListConfig
   alias BackfillWeb.ListViewConfig
-
-  import BackfillWeb.Helpers.Formatting,
-    only: [truncate_id: 1]
 
   embed_templates("page.html")
 
@@ -32,6 +30,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Views do
   defdelegate get_vendor_name(record, vendors), to: BackfillWeb.Live.Canonical.DocumentFormHelpers
 
   defp credit_display(credit) do
-    credit.document_number || truncate_id(credit.id)
+    DocumentReference.label(credit, :vendor_credit)
   end
 end

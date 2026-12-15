@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.ApplyCreditLiveTest do
   alias Backfill.Documents.Versioning
   alias Backfill.Domains.{Finance, Procurement}
   alias Backfill.Inbound.Finance.CreditMemoWorkflow
+  alias BackfillWeb.Test.SettlementFixtures
 
   setup [:register_and_log_in_user]
 
@@ -108,10 +109,18 @@ defmodule BackfillWeb.Canonical.ApplyCreditLiveTest do
       assert html =~ "Auto-Apply"
     end
 
-    test "displays open invoices for the customer", %{conn: conn, credit_memo: memo} do
-      {:ok, _view, html} = live(conn, ~p"/credit-memos/#{memo.id}/apply")
+    test "links open invoices for review in a separate tab", %{
+      conn: conn,
+      credit_memo: memo,
+      invoice: invoice
+    } do
+      {:ok, view, _html} = live(conn, ~p"/credit-memos/#{memo.id}/apply")
 
-      assert html =~ "INV-CM-001"
+      assert has_element?(
+               view,
+               ~s(#open-documents a[href="/invoices/#{invoice.id}"][target="_blank"]),
+               invoice.document_number
+             )
     end
 
     test "shows back link to credit memo", %{conn: conn, credit_memo: memo} do
@@ -142,7 +151,9 @@ defmodule BackfillWeb.Canonical.ApplyCreditLiveTest do
 
       html =
         view
-        |> element(~s(td[phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"]))
+        |> element(
+          ~s(input[type="checkbox"][phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"])
+        )
         |> render_click()
 
       # Should show allocation and apply button
@@ -155,13 +166,17 @@ defmodule BackfillWeb.Canonical.ApplyCreditLiveTest do
 
       # Toggle on
       view
-      |> element(~s(td[phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"]))
+      |> element(
+        ~s(input[type="checkbox"][phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"])
+      )
       |> render_click()
 
       # Toggle off
       html =
         view
-        |> element(~s(td[phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"]))
+        |> element(
+          ~s(input[type="checkbox"][phx-click="toggle_invoice"][phx-value-invoice-id="#{invoice.id}"])
+        )
         |> render_click()
 
       # Apply button should not appear when no allocation
@@ -264,6 +279,41 @@ defmodule BackfillWeb.Canonical.ApplyCreditLiveTest do
       # Apply the credit - handler redirects on success
       view |> render_hook("apply_credit", %{})
       assert_redirect(view)
+
+      {:ok, applied, _html} = live(conn, ~p"/credit-memos/#{memo.id}/apply")
+
+      assert has_element?(
+               applied,
+               ~s(#current-applications a[href="/invoices/#{invoice.id}"][target="_blank"]),
+               invoice.document_number
+             )
+
+      refute has_element?(applied, ~s(#open-documents a[href="/invoices/#{invoice.id}"]))
+    end
+
+    test "adding credit to a partially credited invoice increases its total application", %{
+      conn: conn,
+      tenant: tenant,
+      credit_memo: memo,
+      invoice: invoice
+    } do
+      actor = conn.assigns.actor
+      opts = SettlementFixtures.command(actor, :apply, Date.utc_today(), memo.id)
+
+      {:ok, _applied} =
+        CreditMemoWorkflow.apply_credit(tenant, memo, %{invoice.id => "125"}, opts)
+
+      {:ok, view, _html} = live(conn, ~p"/credit-memos/#{memo.id}/apply")
+
+      view
+      |> element(~s(input[name="allocation_#{invoice.id}"]))
+      |> render_blur(%{"value" => "25"})
+
+      view |> element("button[phx-click=apply_credit]") |> render_click()
+      assert_redirect(view, ~p"/credit-memos/#{memo.id}")
+
+      updated = Finance.get_canonical_invoice!(invoice.id, tenant: tenant.id, actor: actor)
+      assert Decimal.equal?(updated.balance_due, 150)
     end
 
     test "unapplies through the reciprocal authenticated companion", %{

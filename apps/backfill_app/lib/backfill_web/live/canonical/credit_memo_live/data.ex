@@ -11,13 +11,12 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
   alias Backfill.Domains.Procurement
   alias Backfill.Finance.CreditList
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [load_customer: 3, get_customer_name: 2]
-
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -55,14 +54,11 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Data do
           socket.assigns.actor
         )
 
-      applications = CreditList.applications_from_edges(memo, detail.related_documents)
-
       socket
       |> DocumentDetail.assign_detail(detail, :selected_credit_memo, memo)
-      |> assign(:page_title, "Credit Memo • #{memo.document_number || truncate_id(memo.id)}")
+      |> assign(:page_title, DocumentReference.title(memo, :credit_memo))
       |> assign(:memo_customer, customer)
       |> DocumentDetail.assign_lines(detail, :memo_line_items, :memo_detail_calculation)
-      |> assign(:credit_applications, applications)
     else
       {:error, _} ->
         socket

@@ -33,7 +33,10 @@ defmodule BackfillWeb.Components.RelatedTab do
   attr(:document_type, :string, required: true, doc: "Current document type (e.g., 'invoice')")
 
   def render(assigns) do
-    related = Enum.reject(assigns.related, &withdrawn_settlement?/1)
+    related =
+      assigns.related
+      |> Enum.map(&display_edge/1)
+      |> Enum.reject(&withdrawn_settlement?/1)
 
     assigns =
       assigns
@@ -123,6 +126,18 @@ defmodule BackfillWeb.Components.RelatedTab do
 
   defp count_label([_one]), do: "1 record"
   defp count_label(related), do: "#{length(related)} records"
+
+  # Older vendor credits recorded applications as refunds.
+  defp display_edge(
+         %{
+           edge_type: :refunds,
+           source_document_type: "vendor_credit",
+           target_document_type: "vendor_bill"
+         } = edge
+       ),
+       do: %{edge | edge_type: :settles}
+
+  defp display_edge(edge), do: edge
 
   defp withdrawn_settlement?(%{edge_type: edge_type, metadata: metadata}) do
     to_string(edge_type) == "settles" and

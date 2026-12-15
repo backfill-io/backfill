@@ -14,14 +14,12 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Views do
   alias BackfillWeb.Components.ListPage.Layout, as: ListPageLayout
   alias BackfillWeb.Components.ListPage.TableFilters
   alias BackfillWeb.Components.PartyCreatorPane
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.ListConfigs.CreditMemoListConfig
   alias BackfillWeb.ListViewConfig
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [get_customer_name: 2]
-
-  import BackfillWeb.Helpers.Formatting,
-    only: [truncate_id: 1]
 
   embed_templates("page.html")
 
@@ -30,6 +28,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLive.Views do
   end
 
   defp memo_display(memo) do
-    memo.document_number || truncate_id(memo.id)
+    DocumentReference.label(memo, :credit_memo)
   end
 end

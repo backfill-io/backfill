@@ -10,11 +10,11 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
   alias Backfill.Finance.CreditList
   alias BackfillWeb.Canonical.VendorCreditLive.Views
   alias BackfillWeb.Helpers.DocumentDetail
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentLineItems
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -46,21 +46,16 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Data do
            ),
          {:ok, detail} <- DocumentDetail.load(credit.id, tenant.id, actor: socket.assigns.actor) do
       vendor = load_vendor(credit.vendor_id, tenant.id, socket.assigns[:actor])
-      applications = CreditList.applications_from_edges(credit, detail.related_documents)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_vendor_credit, credit)
-      |> assign(
-        :page_title,
-        "Vendor Credit • #{credit.document_number || truncate_id(credit.id)}"
-      )
+      |> assign(:page_title, DocumentReference.title(credit, :vendor_credit))
       |> assign(:credit_vendor, vendor)
       |> DocumentDetail.assign_lines(
         detail,
         :credit_line_items,
         :credit_detail_calculation
       )
-      |> assign(:credit_applications, applications)
     else
       {:error, _} ->
         socket

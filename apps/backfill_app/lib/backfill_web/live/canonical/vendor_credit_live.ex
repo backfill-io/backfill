@@ -69,7 +69,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
       |> assign(:related_documents, [])
       |> assign(:credit_vendor, nil)
       |> assign(:credit_line_items, [])
-      |> assign(:credit_applications, [])
       |> assign(:vendor_filter, nil)
       |> assign(:account_options, [])
       |> assign(:vendor_credit_action_command_key, Ecto.UUID.generate())

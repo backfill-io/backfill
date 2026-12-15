@@ -42,6 +42,29 @@ defmodule BackfillWeb.Components.RelatedTabTest do
       refute html =~ "payment-withdrawn"
     end
 
+    test "legacy vendor credit applications distinguish the applied amount from the bill total" do
+      edge = %{
+        source_document_id: "credit",
+        source_document_type: "vendor_credit",
+        target_document_id: "bill",
+        target_document_type: "vendor_bill",
+        edge_type: :refunds,
+        metadata: %{"amount" => "15"},
+        summary: %{document_number: "BILL-1", currency: "USD", total_amount: Decimal.new(100)}
+      }
+
+      html =
+        render_component(&RelatedTab.render/1,
+          related: [edge],
+          document_id: "credit",
+          document_type: "vendor_credit"
+        )
+
+      assert html =~ "Credit applied to"
+      assert html =~ "$15.00 applied"
+      assert html =~ "$100.00 total"
+    end
+
     test "renders related payment from invoice" do
       edges = [
         %{

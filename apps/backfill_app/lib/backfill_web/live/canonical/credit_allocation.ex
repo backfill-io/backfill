@@ -9,6 +9,7 @@ defmodule BackfillWeb.Live.Canonical.CreditAllocation do
 
   alias Backfill.Finance.CreditList
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
+  alias BackfillWeb.SettlementErrors
 
   def mount(socket, kind, id, title, path) do
     tenant = socket.assigns.selected_tenant
@@ -62,8 +63,12 @@ defmodule BackfillWeb.Live.Canonical.CreditAllocation do
      |> put_flash(:success, "Credit application removed")}
   end
 
-  def removed(socket, {:error, reason}),
-    do: {:noreply, put_flash(socket, :error, "Failed to remove application: #{inspect(reason)}")}
+  def removed(socket, {:error, reason}) do
+    message =
+      SettlementErrors.message(reason, "Could not remove this credit. Refresh and try again.")
+
+    {:noreply, put_flash(socket, :error, message)}
+  end
 
   def auto_apply(socket) do
     {date, balance} =
@@ -157,10 +162,33 @@ defmodule BackfillWeb.Live.Canonical.CreditAllocation do
     allocations
   end
 
-  def submitted(allocations) do
-    allocations
+  def submitted(socket, target_key) do
+    %{credit: credit, kind: kind, actor: actor, tenant: tenant} = socket.assigns
+
+    # A total calculated from a stale form could undo another user's allocation.
+    with {:ok, current} <- CreditList.fetch(kind, credit.id, tenant: tenant.id, actor: actor),
+         true <- current.updated_at == credit.updated_at do
+      {:ok, application_totals(socket, target_key)}
+    else
+      false -> {:error, :credit_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The form collects additional amounts. The workflows replace the total for
+  # each submitted settlement and retain other targets. Legacy refunds are separate.
+  defp application_totals(socket, target_key) do
+    settled =
+      for %{^target_key => id, edge_type: :settles, amount: amount} <-
+            socket.assigns.existing_applications,
+          into: %{},
+          do: {id, amount}
+
+    socket.assigns.allocations
     |> Map.reject(fn {_id, value} -> value in ["", "0", "0.00"] end)
-    |> Map.new(fn {id, value} -> {id, Decimal.new(value)} end)
+    |> Map.new(fn {id, value} ->
+      {id, Decimal.add(Map.get(settled, id, 0), Decimal.new(value))}
+    end)
   end
 
   def finish(socket, {:ok, _credit}, path) do
@@ -174,8 +202,22 @@ defmodule BackfillWeb.Live.Canonical.CreditAllocation do
   def finish(socket, {:error, reason}, _path) do
     message =
       case reason do
-        :allocation_exceeds_remaining -> "Total allocation exceeds available credit"
-        _ -> "Failed to apply credit: #{inspect(reason)}"
+        :credit_changed ->
+          "This credit changed. Refresh the page and review the current applications before trying again."
+
+        code
+        when code in [
+               :allocation_exceeds_remaining,
+               :credit_memo_allocation_exceeds_credit_memo,
+               :vendor_credit_allocation_exceeds_vendor_credit
+             ] ->
+          "Total allocation exceeds available credit"
+
+        _ ->
+          SettlementErrors.message(
+            reason,
+            "Could not apply credit. Check the available credit and balance due, then try again."
+          )
       end
 
     {:noreply, socket |> assign(:submitting, false) |> put_flash(:error, message)}

@@ -10,13 +10,14 @@ defmodule BackfillWeb.Components.CreditDetail do
   alias BackfillWeb.Components.ListPage.DetailPane
   alias BackfillWeb.Components.RecordPage
   alias BackfillWeb.Components.TransactionTotalsPanel
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.Formatting
 
   import BackfillWeb.Components.StatusBadge
 
   import BackfillWeb.Helpers.Formatting,
-    only: [format_datetime: 1, format_source: 1, truncate_id: 1]
+    only: [format_datetime: 1, format_source: 1]
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [format_date: 1]
 
@@ -24,7 +25,6 @@ defmodule BackfillWeb.Components.CreditDetail do
   attr(:credit, :map, required: true)
   attr(:party, :any, required: true)
   attr(:line_items, :list, required: true)
-  attr(:credit_applications, :list, required: true)
   attr(:calculation, :any, required: true)
   attr(:tenant, :any, required: true)
   attr(:actor, :any, required: true)
@@ -38,7 +38,8 @@ defmodule BackfillWeb.Components.CreditDetail do
     assigns =
       assigns
       |> assign(details(assigns.kind, assigns.credit, assigns.party))
-      |> assign(:display_id, assigns.credit.document_number || truncate_id(assigns.credit.id))
+      |> assign(:display_id, DocumentReference.label(assigns.credit, assigns.kind))
+      |> assign(:source_reference, DocumentReference.visible(assigns.credit.source_id))
       |> assign(:status, CreditList.status(assigns.credit))
 
     ~H"""
@@ -63,8 +64,8 @@ defmodule BackfillWeb.Components.CreditDetail do
           activity_timeline={@activity_timeline}
         >
           <:header_subtitle>
-            <%= if @credit.source_id do %>
-              Source: {@credit.source_id}
+            <%= if @source_reference && @source_reference != @display_id do %>
+              Source: {@source_reference}
             <% end %>
           </:header_subtitle>
 
@@ -184,8 +185,6 @@ defmodule BackfillWeb.Components.CreditDetail do
       date: CreditList.date(memo),
       description: nil,
       target_label: "Invoice",
-      target_path: fn id -> ~p"/invoices/#{id}" end,
-      application_key: :invoice_id,
       delete_confirmation:
         "Remove this credit memo? It will be retained as a voided audit tombstone."
     ]
@@ -205,8 +204,6 @@ defmodule BackfillWeb.Components.CreditDetail do
       date: credit.credit_date || credit.document_date,
       description: credit.description,
       target_label: "Bill",
-      target_path: fn id -> ~p"/vendor-bills/#{id}" end,
-      application_key: :bill_id,
       delete_confirmation: "Delete this vendor credit permanently? This cannot be undone."
     ]
   end
@@ -240,7 +237,7 @@ defmodule BackfillWeb.Components.CreditDetail do
           </div>
           <div>
             <dt class="text-base-content/60">Document Number</dt>
-            <dd class="font-medium">{@credit.document_number || "-"}</dd>
+            <dd class="font-medium">{DocumentReference.visible(@credit.document_number) || "-"}</dd>
           </div>
           <div>
             <dt class="text-base-content/60">Currency</dt>
@@ -258,45 +255,6 @@ defmodule BackfillWeb.Components.CreditDetail do
       </div>
 
       <DocumentTable.line_items lines={@line_items} currency={@credit.currency} />
-
-      <%= if @credit_applications != [] do %>
-        <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
-          <h3 class="text-sm font-medium text-base-content mb-4">Applications</h3>
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="text-xs text-base-content/60 uppercase tracking-wider border-b border-neutral">
-                <th class="text-left pb-2">{@target_label}</th>
-                <th class="text-right pb-2">Amount Applied</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-neutral/50">
-              <%= for app <- @credit_applications do %>
-                <tr>
-                  <td class="py-2">
-                    <.link
-                      navigate={@target_path.(Map.fetch!(app, @application_key))}
-                      class="link link-primary text-sm"
-                    >
-                      {truncate_id(Map.fetch!(app, @application_key))}
-                    </.link>
-                  </td>
-                  <td class="py-2 text-right tabular-nums">
-                    {Formatting.format_currency(app.amount, @credit.currency)}
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-            <tfoot>
-              <tr class="border-t border-neutral font-medium">
-                <td class="pt-2">Total Applied</td>
-                <td class="pt-2 text-right tabular-nums">
-                  {Formatting.format_currency(@credit.amount_applied, @credit.currency)}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      <% end %>
     </div>
     """
   end

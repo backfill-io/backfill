@@ -75,7 +75,8 @@
 
 // Totals
 #align(right)[
-  #box(width: 200pt)[
+  #box(width: 200pt, inset: (right: 5pt))[
+    #set grid(align: (left, right), column-gutter: 12pt)
     <%= @subtotal_row %>
     <%= @tax_row %>
     <%= @discount_row %>

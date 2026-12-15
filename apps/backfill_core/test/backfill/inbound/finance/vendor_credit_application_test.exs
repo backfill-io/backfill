@@ -71,6 +71,170 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
       %{account: account, actor: actor, tenant: tenant, vendor: vendor}
     end
 
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "creating a credit on a posted bill settles exactly once and void restores the balance",
+         context do
+      bill = post_bill!(context)
+      {payload, opts} = bill_credit(context, bill, "30")
+      assert {:ok, result} = VendorCreditWorkflow.process(context.tenant, payload, opts)
+      credit = tenant_get!(context.tenant.id, VendorCredit, result.document_id)
+      assert credit.approval_status == :approved
+      assert credit.application_status == :applied
+      assert Decimal.equal?(credit.amount_applied, "30")
+      assert Decimal.equal?(credit.amount_remaining, "0")
+
+      assert_bill_balance(bill, "70")
+
+      edge = application_edge!(context.tenant.id, credit.id, bill.id)
+      assert edge.metadata["vendor_credit_mutation_id"] == result.mutation_id
+
+      child_id = edge.metadata["vendor_bill_mutation_id"]
+      child = tenant_get!(context.tenant.id, CanonicalMutation, child_id)
+
+      assert child.root_mutation_id == result.mutation_id
+      assert child.mutation_group_id == result.mutation_group_id
+
+      counts = mutation_counts(context.tenant.id)
+      assert {:ok, retry} = VendorCreditWorkflow.process(context.tenant, payload, opts)
+      assert retry.document_id == credit.id
+      assert retry.mutation_id == result.mutation_id
+
+      changed = Map.put(payload, "description", "Different reason")
+      assert {:error, _} = VendorCreditWorkflow.process(context.tenant, changed, opts)
+
+      assert mutation_counts(context.tenant.id) == counts
+
+      drain!(context)
+      check = ap_check(context, ~D[2026-08-01])
+      assert check["status"] == "passed"
+      assert Decimal.equal?(check["actual"]["aging_total"], "70")
+      assert Decimal.equal?(check["actual"]["unapplied_vendor_credits"], "0")
+
+      assert {:ok, _} =
+               VendorCreditWorkflow.perform_action(
+                 context.tenant,
+                 credit,
+                 :void,
+                 dated_opts(context, credit, :void, ~U[2026-08-02 12:00:00.000000Z])
+               )
+
+      assert_bill_balance(bill, "100")
+      withdrawn = application_edge!(context.tenant.id, credit.id, bill.id)
+      assert withdrawn.metadata["application_status"] == "withdrawn"
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "only a matching server-owned UI create can settle a vendor bill", context do
+      bill = post_bill!(context)
+      {payload, opts} = bill_credit(context, bill, "30")
+
+      for invalid <- [
+            %{"vendor_id" => Ecto.UUID.generate()},
+            %{"bill_id" => Ecto.UUID.generate()},
+            %{"currency" => "EUR"},
+            %{"approval_status" => "draft"},
+            %{"total_amount" => "NaN"},
+            %{"total_amount" => "0"},
+            %{"total_amount" => "0.001"}
+          ] do
+        assert {:error, _} =
+                 VendorCreditWorkflow.process(context.tenant, Map.merge(payload, invalid), opts)
+      end
+
+      manual = %{context.tenant | posting_mode: :require_approval}
+
+      assert {:error, :vendor_credit_approval_required} =
+               VendorCreditWorkflow.process(manual, payload, opts)
+
+      for untrusted <- [
+            Keyword.delete(opts, :actor_provenance),
+            put_in(opts, [:actor_provenance, :surface], :api),
+            Keyword.put(opts, :apply_to_bill, %{bill | tenant_id: Ecto.UUID.generate()})
+          ] do
+        assert {:error, _} = VendorCreditWorkflow.process(context.tenant, payload, untrusted)
+      end
+
+      standalone = Keyword.delete(opts, :apply_to_bill)
+      spoofed = Map.put(payload, "apply_to_bill", bill.id)
+      assert {:ok, result} = VendorCreditWorkflow.process(context.tenant, spoofed, standalone)
+      credit = tenant_get!(context.tenant.id, VendorCredit, result.document_id)
+      assert credit.application_status == :open
+      assert_bill_balance(bill, "100")
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a direct application cannot settle a bill using a draft credit", context do
+      bill = post_bill!(context)
+      {payload, opts} = bill_credit(context, bill, "30")
+      draft = Map.put(payload, "approval_status", "draft")
+      standalone = Keyword.delete(opts, :apply_to_bill)
+      assert {:ok, result} = VendorCreditWorkflow.process(context.tenant, draft, standalone)
+      credit = tenant_get!(context.tenant.id, VendorCredit, result.document_id)
+      assert credit.approval_status == :draft
+      counts = mutation_counts(context.tenant.id)
+      apply_opts = actor_opts(context.actor, credit.id, :apply, Ecto.UUID.generate())
+
+      assert {:error, {:processing_failed, %{detail: %{message: message}}}} =
+               VendorCreditWorkflow.apply_credit(
+                 context.tenant,
+                 credit,
+                 %{bill.id => "30"},
+                 apply_opts
+               )
+
+      assert message =~ "vendor_credit_approval_required"
+      assert mutation_counts(context.tenant.id) == counts
+      assert_bill_balance(bill, "100")
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a stale, overdrawn or failed settlement leaves no new credit, mutation or edge",
+         context do
+      draft = create_bill!(context, "draft", "100")
+      {draft_payload, draft_opts} = bill_credit(context, draft, "30")
+
+      assert_failed_credit(context, draft_payload, draft_opts, :vendor_credit_bill_changed)
+
+      bill = post_bill!(context)
+      {payload, opts} = bill_credit(context, bill, "30")
+      {excess, excess_opts} = bill_credit(context, bill, "101")
+      counts = mutation_counts(context.tenant.id)
+      stale = %{bill | updated_at: DateTime.add(bill.updated_at, -1, :second)}
+
+      assert_failed_credit(
+        context,
+        excess,
+        excess_opts,
+        :vendor_credit_allocation_exceeds_vendor_bill_balance
+      )
+
+      assert_failed_credit(
+        context,
+        payload,
+        Keyword.put(opts, :apply_to_bill, stale),
+        :vendor_credit_bill_changed
+      )
+
+      fault = {:after_vendor_bill, bill.id}
+
+      assert_failed_credit(
+        context,
+        payload,
+        opts ++ [vendor_credit_application_fault: fault],
+        :vendor_credit_application_fault
+      )
+
+      assert mutation_counts(context.tenant.id) == counts
+
+      refute Repo.with_tenant(context.tenant.id, fn ->
+               Repo.exists?(
+                 from(credit in VendorCredit, where: credit.tenant_id == ^context.tenant.id)
+               )
+             end)
+
+      assert_bill_balance(bill, "100")
+    end
+
     test "apply, retry, and unapply project reciprocal edges and causal VendorBill children",
          context do
       bill = create_bill!(context, "bill-a", "100")
@@ -455,8 +619,33 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
       tenant_get!(context.tenant.id, VendorBill, id)
     end
 
-    defp create_credit!(context, suffix, amount) do
-      payload = %{
+    defp assert_bill_balance(bill, expected) do
+      updated = tenant_get!(bill.tenant_id, VendorBill, bill.id)
+      assert Decimal.equal?(updated.amount_remaining, expected)
+    end
+
+    defp assert_failed_credit(context, payload, opts, reason) do
+      assert {:error, {:processing_failed, %{detail: %{message: message}}}} =
+               VendorCreditWorkflow.process(context.tenant, payload, opts)
+
+      assert message =~ to_string(reason)
+    end
+
+    defp bill_credit(context, bill, amount) do
+      payload =
+        credit_payload(context, "bill", amount)
+        |> Map.put("bill_id", bill.id)
+        |> Map.put("applied_document_currency", bill.currency)
+
+      provenance =
+        command_provenance(:vendor_credit, :create, nil, Ecto.UUID.generate())
+        |> Keyword.merge(surface: :ui, accepted_at: ~U[2026-08-01 12:00:00.000000Z])
+
+      {payload, [actor: context.actor, actor_provenance: provenance, apply_to_bill: bill]}
+    end
+
+    defp credit_payload(context, suffix, amount) do
+      %{
         "credit_id" => "VC-#{suffix}",
         "vendor_id" => context.vendor.id,
         "document_number" => "VC-#{suffix}",
@@ -470,7 +659,10 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
         "credit_date" => "2026-07-30",
         "lines" => [line("credit-#{suffix}", context.account.id, amount)]
       }
+    end
 
+    defp create_credit!(context, suffix, amount) do
+      payload = credit_payload(context, suffix, amount)
       key = Ecto.UUID.generate()
 
       assert {:ok, %{document_id: id}} =

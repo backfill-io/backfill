@@ -27,8 +27,10 @@ defmodule Backfill.Repo.Migrations.AlignBankInboxBadge do
     RETURNS TABLE(open_inbox_count bigint, unread_notification_count bigint)
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
-    SET "app.current_tenant" TO ''
     AS $$
+    DECLARE
+      -- Function-level SET on a custom parameter requires extra privileges.
+      previous_tenant text := current_setting('app.current_tenant', true);
     BEGIN
       PERFORM set_config('app.current_tenant', company::text, true);
 
@@ -47,6 +49,7 @@ defmodule Backfill.Repo.Migrations.AlignBankInboxBadge do
         (SELECT count(*) FROM public.notifications
           WHERE tenant_id = company AND recipient IS NOT NULL
             AND (user_id = recipient OR user_id IS NULL) AND read_at IS NULL);
+      PERFORM set_config('app.current_tenant', coalesce(previous_tenant, ''), true);
     END
     $$;
     """

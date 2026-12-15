@@ -794,6 +794,31 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       assert Map.has_key?(schemas["SalesReceiptRecord"]["properties"], "subtotal")
     end
 
+    test "customer and vendor updates omit tax fields accepted only on create", %{conn: conn} do
+      conn = get(conn, "/openapi.json")
+      %{"components" => %{"schemas" => schemas}} = json_response(conn, 200)
+
+      for {entity, create_only} <- [
+            {"Customer",
+             ~w(tax_exempt_status tax_exempt_reason tax_exemption_certificate tax_ids)},
+            {"Vendor", ~w(tax_ids)}
+          ] do
+        create = schemas["#{entity}Input"]["properties"]
+        update = schemas["#{entity}UpdateInput"]
+        record = schemas["#{entity}Record"]["properties"]
+
+        for field <- create_only do
+          assert Map.has_key?(create, field)
+          assert Map.has_key?(record, field)
+        end
+
+        assert update["properties"] == Map.drop(create, create_only)
+        assert update["required"] == []
+      end
+
+      assert schemas["CustomerUpdateInput"]["properties"]["tax_exempt"]["type"] == "boolean"
+    end
+
     test "CreditMemo write schemas expose only root correction authority", %{conn: conn} do
       conn = get(conn, "/openapi.json")
       %{"components" => %{"schemas" => schemas}} = json_response(conn, 200)

@@ -119,6 +119,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         SurfaceContracts.Customer,
         "/v1/customers",
         "Customers",
+        update_input_schema:
+          update_input_schema(
+            SurfaceContracts.Customer,
+            ~w(tax_exempt_status tax_exempt_reason tax_exemption_certificate tax_ids)
+          ),
         record_schema:
           Records.serialized(SurfaceContracts.Customer, ~w(customer_id name tax_exempt_status)),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
@@ -127,6 +132,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         SurfaceContracts.Vendor,
         "/v1/vendors",
         "Vendors",
+        update_input_schema: update_input_schema(SurfaceContracts.Vendor, ~w(tax_ids)),
         record_schema: Records.serialized(SurfaceContracts.Vendor, ~w(vendor_id name)),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
@@ -1368,6 +1374,12 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "items" => %{"type" => "object", "required" => ["id"], "properties" => properties}
       }
     })
+  end
+
+  defp update_input_schema(contract, create_only_fields) do
+    contract.json_schema()
+    |> Map.update!("properties", &Map.drop(&1, create_only_fields))
+    |> Map.put("required", [])
   end
 
   defp account_update_input_schema do

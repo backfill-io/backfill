@@ -677,10 +677,6 @@ export interface Components {
       sales_rep_id?: string;
       shipping_address?: Record<string, unknown>;
       tax_exempt?: boolean;
-      tax_exempt_reason?: string;
-      tax_exempt_status?: "none" | "exempt" | "pending" | "reverse_charge";
-      tax_exemption_certificate?: Record<string, unknown>;
-      tax_ids?: Array<Record<string, unknown>>;
     };
     DeletedEnvelope: {
       deleted: true;
@@ -2775,7 +2771,6 @@ export interface Components {
       metadata?: Record<string, unknown>;
       name?: string;
       phone?: string;
-      tax_ids?: Array<Record<string, unknown>>;
     };
   };
 }

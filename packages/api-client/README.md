@@ -56,7 +56,10 @@ const csv = await client.operation("queryDatasetData", {
 `downloadAttachment` returns an `ArrayBuffer` for every file type. API
 errors still throw `BackfillApiError` with the parsed JSON error in `body`.
 
-Use `idempotencyKey` to retry a mutating `POST` request safely.
+## Creating customers and vendors
+
+Use `idempotencyKey` to retry a mutating `POST` request safely. The client
+rejects empty or whitespace-only keys before sending the request.
 
 ```ts
 await client.operation("createCustomer", {
@@ -64,6 +67,10 @@ await client.operation("createCustomer", {
   idempotencyKey: "customer-import-0001",
 });
 ```
+
+Set `tax_ids` when creating a customer or vendor. The API also accepts
+`tax_exempt_status`, `tax_exempt_reason` and `tax_exemption_certificate` when
+creating a customer. The update endpoints ignore these fields.
 
 ## Journal writes
 

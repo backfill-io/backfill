@@ -175,11 +175,16 @@ export class BackfillApiClient {
           : JSON.stringify(options.body);
     }
 
-    if (options.idempotencyKey) {
+    if (options.idempotencyKey !== undefined) {
+      if (!options.idempotencyKey.trim()) {
+        throw new TypeError("idempotencyKey must not be blank");
+      }
       headers["Idempotency-Key"] = options.idempotencyKey;
     }
 
-    const response = await this.fetchImpl(url, init);
+    // Browsers reject native fetch when called with the client as its receiver.
+    const { fetchImpl } = this;
+    const response = await fetchImpl(url, init);
     const body =
       response.ok && options.binary
         ? await response.arrayBuffer()

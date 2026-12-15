@@ -50,6 +50,21 @@ client.operation("getBalanceSheet", {
 // @ts-expect-error a balance sheet requires an as-of date
 client.operation("getBalanceSheet", {});
 
+client.operation("createCustomer", {
+  body: { name: "Example", tax_exempt_status: "exempt", tax_ids: [] },
+});
+client.operation("createVendor", { body: { name: "Example", tax_ids: [] } });
+client.operation("updateCustomer", { path, body: { tax_exempt: true } });
+// @ts-expect-error exemption status is only accepted on creation
+client.operation("updateCustomer", {
+  path,
+  body: { tax_exempt_status: "exempt" },
+});
+// @ts-expect-error tax IDs cannot be updated on customers
+client.operation("updateCustomer", { path, body: { tax_ids: [] } });
+// @ts-expect-error tax IDs cannot be updated on vendors
+client.operation("updateVendor", { path, body: { tax_ids: [] } });
+
 const idempotencyKey = "example";
 client.operation("confirmJournalEntry", { path, idempotencyKey });
 client.operation("confirmJournalEntry", {

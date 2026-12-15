@@ -12,6 +12,40 @@ function clientWith(fetch) {
   });
 }
 
+test("the default fetch is called with a browser-compatible receiver", async (t) => {
+  t.mock.method(globalThis, "fetch", function (url) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Illegal invocation");
+    }
+    assert.equal(url.pathname, "/v1/accounts");
+    return Response.json({ data: [] });
+  });
+
+  const accounts = await clientWith().operation("listAccount", {});
+  assert.deepEqual(accounts, { data: [] });
+});
+
+test("blank idempotency keys reject the write before sending it", async () => {
+  const client = clientWith(() => assert.fail("unexpected request"));
+  for (const idempotencyKey of ["", " \t "]) {
+    await assert.rejects(
+      client.operation("createCustomer", {
+        body: { name: "Example" },
+        idempotencyKey,
+      }),
+      { name: "TypeError", message: "idempotencyKey must not be blank" },
+    );
+  }
+});
+
+test("writes with optional idempotency still allow the key to be omitted", async () => {
+  const client = clientWith((_url, { headers }) => {
+    assert.equal(new Headers(headers).has("Idempotency-Key"), false);
+    return Response.json({});
+  });
+  await client.operation("createCustomer", { body: { name: "Example" } });
+});
+
 test("CSV pages preserve quoted text, line breaks and paging parameters", async () => {
   const csv = 'id,name\r\n1,"A, B"\r\n';
   const client = clientWith((url, { headers }) => {

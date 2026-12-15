@@ -34,7 +34,7 @@ defmodule Backfill.Provenance.Adapters.SalesReceipt do
   @semantic_actions SalesReceiptCodec.semantic_actions()
 
   @persisted_fields ~w(
-    receipt_number subsidiary_id amount total_amount currency document_date effective_date
+    receipt_number document_number subsidiary_id amount total_amount currency document_date effective_date
     receipt_date sales_rep_id ship_method description category customer_name revenue_account_id
     revenue_account_code deposit_account_id metadata billing_address shipping_address billing_state
     billing_country_code subtotal tax_amount discount_amount
@@ -649,6 +649,8 @@ defmodule Backfill.Provenance.Adapters.SalesReceipt do
   defp persisted_field_value(document, payload, field, opts) do
     value =
       case field do
+        :receipt_number -> Map.get(payload, "receipt_number", document.receipt_number)
+        :document_number -> Map.get(payload, "document_number", document.document_number)
         :description -> Map.get(payload, "memo")
         :deposit_account_id -> Map.get(payload, "deposit_to_account_id")
         _field -> Map.get(payload, Atom.to_string(field))

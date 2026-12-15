@@ -97,7 +97,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Views do
 
   defp receipt_cell(%{column: "document_number"} = assigns) do
     ~H"""
-    <span class="font-medium">{@receipt.document_number || Formatting.truncate_id(@receipt.id)}</span>
+    <span class="font-medium">{sales_receipt_display(@receipt)}</span>
     """
   end
 
@@ -186,9 +186,9 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Views do
             {Formatting.truncate_id(@receipt.source_id)}
           </dd>
         </div>
-        <div :if={@receipt.receipt_number} class="flex justify-between">
+        <div :if={receipt_number(@receipt)} class="flex justify-between">
           <dt class="text-base-content/60">Receipt #</dt>
-          <dd>{@receipt.receipt_number}</dd>
+          <dd>{receipt_number(@receipt)}</dd>
         </div>
         <div :if={@receipt.deposit_account_id} class="flex justify-between">
           <dt class="text-base-content/60">Deposit Account</dt>
@@ -209,9 +209,10 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Views do
     """
   end
 
-  defp sales_receipt_display(receipt) do
-    receipt.customer_name || Formatting.truncate_id(receipt.id)
-  end
+  def sales_receipt_display(receipt),
+    do: receipt_number(receipt) || receipt.customer_name || Formatting.truncate_id(receipt.id)
+
+  defp receipt_number(receipt), do: receipt.document_number || receipt.receipt_number
 
   def format_category(nil), do: "—"
   def format_category("services"), do: "Services"

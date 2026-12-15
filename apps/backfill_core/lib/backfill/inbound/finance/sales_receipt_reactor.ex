@@ -64,11 +64,22 @@ defmodule Backfill.Inbound.Finance.SalesReceiptReactor do
     argument(:payload_map, result(:validate_canonical))
   end
 
-  defp validate_payload(%{payload: payload}, _ctx) do
+  defp validate_payload(%{payload: payload}, ctx) do
     case SalesReceiptPayload.validate(payload) do
-      {:ok, validated} -> {:ok, validated}
-      {:error, {:invalid_payload, _} = reason} -> {:error, reason}
-      {:error, reason} -> {:error, {:invalid_payload, reason}}
+      # Canonical serialization omits nil fields. Keep an explicit clear distinct
+      # from an omitted number until Ash normalizes the blank string to nil.
+      {:ok, %{document_number: nil} = validated}
+      when ctx.command_action == :update and is_map_key(payload, "document_number") ->
+        {:ok, %{validated | document_number: ""}}
+
+      {:ok, validated} ->
+        {:ok, validated}
+
+      {:error, {:invalid_payload, _} = reason} ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, {:invalid_payload, reason}}
     end
   end
 

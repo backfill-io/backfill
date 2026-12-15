@@ -180,6 +180,44 @@ defmodule Backfill.Inbound.Finance.SalesReceiptProvenanceTest do
     assert length(all_enqueued(worker: RunPoliciesWorker)) == 3
   end
 
+  test "draft updates preserve omitted numbers and distinguish an explicit clear", context do
+    initial = Map.put(payload(context), "receipt_number", "LEGACY-1")
+    created = process!(context, initial, :create, Ecto.UUID.generate())
+    id = created.document_id
+    tenant_id = context.tenant.id
+    version = TenantRecords.get!(tenant_id, CanonicalVersion, created.document_version_id)
+
+    update =
+      version.payload
+      |> Map.put("receipt_id", version.payload["source_id"])
+      |> Map.drop(["document_number", "receipt_number"])
+      |> Map.put("memo", "Updated without renumbering")
+
+    process!(context, update, :update, Ecto.UUID.generate(), id)
+    unchanged = TenantRecords.get!(tenant_id, SalesReceipt, id)
+    assert unchanged.document_number == "SR-PROVENANCE"
+    assert unchanged.receipt_number == "LEGACY-1"
+
+    renumbered = Map.put(update, "document_number", "SR-NEW")
+    changed = process!(context, renumbered, :update, Ecto.UUID.generate(), id)
+    current = TenantRecords.get!(tenant_id, CanonicalVersion, changed.document_version_id)
+    assert current.payload["document_number"] == "SR-NEW"
+    assert current.payload["receipt_number"] == "LEGACY-1"
+
+    clear = Map.put(update, "document_number", nil)
+    cleared = process!(context, clear, :update, Ecto.UUID.generate(), id)
+    receipt = TenantRecords.get!(tenant_id, SalesReceipt, id)
+    assert is_nil(receipt.document_number)
+    assert receipt.receipt_number == "LEGACY-1"
+
+    assert {:ok, %{version: head}} =
+             StoredIntegrity.current_head(tenant_id, id, ["finance.sales_receipt"])
+
+    assert head.id == cleared.document_version_id
+    assert is_nil(head.payload["document_number"])
+    assert head.payload["receipt_number"] == "LEGACY-1"
+  end
+
   test "stable line identity and header/line UUID account authority survive reorder and tamper",
        context do
     assert TenantRecords.get!(context.tenant.id, Account, context.revenue.id).code == nil
@@ -318,6 +356,15 @@ defmodule Backfill.Inbound.Finance.SalesReceiptProvenanceTest do
       )
 
     assert approved.approved_at == ~U[2026-07-28 09:05:00.222222Z]
+
+    renumber =
+      Ash.Changeset.for_update(approved, :update, %{document_number: "SR-RENUMBERED"},
+        tenant: context.tenant.id,
+        actor: context.actor
+      )
+
+    refute renumber.valid?
+    assert Enum.any?(renumber.errors, &match?(%{field: :approval_status}, &1))
 
     create_version =
       TenantRecords.get!(context.tenant.id, CanonicalVersion, first.document_version_id)

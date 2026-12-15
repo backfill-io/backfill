@@ -127,7 +127,7 @@ defmodule Backfill.Finance.ListFilterSpec do
   def search_fields(:refund_receipts), do: [:document_number, :reason, :source_id]
 
   def search_fields(:sales_receipts),
-    do: [:document_number, :source_id, :customer_name, :description]
+    do: [:document_number, :receipt_number, :source_id, :customer_name, :description]
 
   def search_fields(:expenses), do: [:source_id, :vendor_name, :description, :category]
   def search_fields(:transfers), do: [:source_id, :transfer_number, :memo]

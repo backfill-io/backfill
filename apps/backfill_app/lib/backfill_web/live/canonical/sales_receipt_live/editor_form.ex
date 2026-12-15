@@ -19,6 +19,20 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.EditorForm do
       <h3 class="text-sm font-medium text-base-content mb-4">Sales Receipt Details</h3>
       <div class="grid grid-cols-2 gap-4">
         <div>
+          <label for="sales-receipt-number" class="block text-sm font-medium text-base-content/70 mb-1">
+            Receipt Number
+          </label>
+          <input
+            id="sales-receipt-number"
+            type="text"
+            name="sales_receipt[document_number]"
+            value={@form[:document_number].value}
+            placeholder="e.g., SR-001"
+            class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
+          />
+        </div>
+
+        <div>
           <label class="block text-sm font-medium text-base-content/70 mb-1">
             Date <span class="text-error">*</span>
           </label>

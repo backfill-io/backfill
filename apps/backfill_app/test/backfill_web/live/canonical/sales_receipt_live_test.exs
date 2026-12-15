@@ -45,7 +45,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
 
   def track_options(_, _, _, _), do: :ok
 
-  defp create_sales_receipt(%{tenant: tenant}) do
+  defp create_sales_receipt(%{tenant: tenant} = context) do
     {:ok, receipt} =
       Backfill.FinanceFixtures.create_sales_receipt(
         %{
@@ -53,6 +53,8 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
           source_system: "manual",
           source_id: "sr-#{System.unique_integer([:positive])}",
           document_type: "finance.sales_receipt.manual",
+          document_number: context[:document_number],
+          receipt_number: context[:receipt_number],
           currency: "USD",
           total_amount: Decimal.new("150.00"),
           receipt_date: Date.utc_today(),
@@ -117,6 +119,87 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
     end
   end
 
+  describe "receipt numbers" do
+    test "saves a draft's number and allows changing it without replacing the receipt", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      revenue = account_fixture(tenant, "revenue", "sales")
+      deposit = account_fixture(tenant, "asset", "cash")
+      {:ok, view, _html} = live(conn, ~p"/sales-receipts/new")
+
+      assert has_element?(view, "#sales-receipt-form label", "Receipt Number")
+      send(view.pid, {"revenue_account_selected", %{id: revenue.id}})
+      send(view.pid, {"deposit_account_selected", %{id: deposit.id}})
+
+      view
+      |> form("#sales-receipt-form", %{
+        "sales_receipt" => %{"document_number" => "SR-101"},
+        "lines" => %{"0" => %{"description" => "Sale", "quantity" => "1", "rate" => "25.00"}}
+      })
+      |> render_submit()
+
+      assert_redirect(view, "/sales-receipts")
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      [receipt] = Finance.list_sales_receipts!(opts)
+      assert receipt.document_number == "SR-101"
+
+      {:ok, editor, _html} = live(conn, ~p"/sales-receipts/#{receipt.id}/edit")
+
+      assert has_element?(
+               editor,
+               ~s(#sales-receipt-form input[name="sales_receipt[document_number]"][value="SR-101"])
+             )
+
+      editor
+      |> form("#sales-receipt-form", %{"sales_receipt" => %{"document_number" => "SR-102"}})
+      |> render_submit()
+
+      assert_redirect(editor, "/sales-receipts")
+      [updated] = Finance.list_sales_receipts!(opts)
+      assert updated.id == receipt.id
+      assert updated.source_id == receipt.source_id
+      assert updated.document_number == "SR-102"
+      assert {:ok, version} = Document.get_latest_document_version(receipt.id, opts)
+      assert version.payload["document_number"] == "SR-102"
+
+      {:ok, editor, _html} = live(conn, ~p"/sales-receipts/#{receipt.id}/edit")
+
+      editor
+      |> form("#sales-receipt-form", %{"sales_receipt" => %{"document_number" => ""}})
+      |> render_submit()
+
+      assert_redirect(editor, "/sales-receipts")
+      assert is_nil(Finance.get_sales_receipt!(receipt.id, opts).document_number)
+    end
+
+    test "the list and detail titles prefer the document number and fall back to the legacy number",
+         %{conn: conn, tenant: tenant} do
+      {:ok, sales_receipt: current} =
+        create_sales_receipt(%{tenant: tenant, document_number: "SR-201"})
+
+      {:ok, sales_receipt: both} =
+        create_sales_receipt(%{
+          tenant: tenant,
+          document_number: "SR-202",
+          receipt_number: "OLD-202"
+        })
+
+      {:ok, sales_receipt: legacy} =
+        create_sales_receipt(%{tenant: tenant, receipt_number: "OLD-203"})
+
+      {:ok, view, _html} = live(conn, ~p"/sales-receipts")
+
+      for {receipt, number} <- [{current, "SR-201"}, {both, "SR-202"}, {legacy, "OLD-203"}] do
+        assert has_element?(view, "#sales-receipt-table-row-#{receipt.id} td", number)
+        render_patch(view, ~p"/sales-receipts/#{receipt.id}")
+        assert page_title(view) =~ number
+        assert has_element?(view, "#sales-receipt-detail-pane h2", number)
+        assert has_element?(view, "#sales-receipt-detail-pane h1", number)
+      end
+    end
+  end
+
   describe "authenticated provenance mutations" do
     test "creates a draft with UUID account authority and a stable line key", %{
       conn: conn,
@@ -158,6 +241,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       assert_redirect(view, "/sales-receipts")
 
       [receipt] = Finance.list_sales_receipts!(tenant: tenant.id, actor: conn.assigns.actor)
+      assert is_nil(receipt.document_number)
       assert receipt.description == "Authenticated LiveView receipt"
       assert receipt.revenue_account_id == revenue_account.id
       assert receipt.deposit_account_id == deposit_account.id

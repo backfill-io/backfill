@@ -131,7 +131,7 @@
           <%= if @selected_sales_receipt do %>
             <DetailPane.detail_pane
               id="sales-receipt-detail-pane"
-              title={"Sales Receipt • #{@selected_sales_receipt.receipt_number || Formatting.truncate_id(@selected_sales_receipt.id)}"}
+              title={"Sales Receipt • #{sales_receipt_display(@selected_sales_receipt)}"}
               breadcrumbs={[{"Sales Receipts", ~p"/sales-receipts"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -142,10 +142,7 @@
                 tenant={@tenant}
                 record={@selected_sales_receipt}
                 resource_type={:sales_receipt}
-                display_id={
-                  @selected_sales_receipt.receipt_number ||
-                    Formatting.truncate_id(@selected_sales_receipt.id)
-                }
+                display_id={sales_receipt_display(@selected_sales_receipt)}
                 status={@selected_sales_receipt.approval_status}
                 source={@selected_sales_receipt.source_system}
                 active_tab={@active_tab}

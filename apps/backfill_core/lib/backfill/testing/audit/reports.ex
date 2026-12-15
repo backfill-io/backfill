@@ -9,6 +9,7 @@ defmodule Backfill.Testing.Audit.Reports do
   alias Backfill.Ledger.Reports.{IncomeStatement, TrialBalance}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
+  alias Backfill.Testing.Audit.UnappliedPayments
   alias Backfill.Testing.Check
 
   @gl_statuses [:posted, :pending_reversal, :reversed]
@@ -18,18 +19,23 @@ defmodule Backfill.Testing.Audit.Reports do
     report = ArAging.generate(tenant_id, as_of)
     control = control_balance(tenant_id, "ar", as_of, :debit)
     report_total = report.functional_total_outstanding
-    passed? = report.functional_totals_complete? and Decimal.equal?(control, report_total)
+    unused = UnappliedPayments.total(tenant_id, as_of, report.functional_currency)
+    complete? = report.functional_totals_complete? and not is_nil(unused)
+    net = if complete?, do: Decimal.sub(report_total, unused)
+    passed? = complete? and Decimal.equal?(control, net)
 
     Check.result("subledger.ar_reconciles", passed?,
       expected: %{ar_control: control},
       actual: %{
         aging_total: report_total,
-        functional_totals_complete: report.functional_totals_complete?
+        unapplied_payments: unused,
+        net_receivables: net,
+        functional_totals_complete: complete?
       },
       message:
         if(passed?,
-          do: "AR aging reconciles to the account_id-backed AR control account",
-          else: "AR aging does not reconcile to the AR control account"
+          do: "Open invoices less unapplied payments reconcile to the AR control account",
+          else: "Open invoices less unapplied payments do not reconcile to the AR control account"
         )
     )
   end

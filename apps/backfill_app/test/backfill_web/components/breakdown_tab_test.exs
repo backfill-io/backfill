@@ -187,6 +187,20 @@ defmodule BackfillWeb.Components.BreakdownTabTest do
       assert html =~ "RF-13"
     end
 
+    test "refunds without a status or refund date show a dash and the insertion date" do
+      refund = refund_record(%{status: nil, refund_date: nil})
+      breakdown = %{empty_breakdown() | refund_receipts: [refund]}
+
+      row =
+        render_component(&BreakdownTab.render/1, payout: base_payout(), breakdown: breakdown)
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#breakdown-refunds tbody tr")
+
+      cells = Enum.map(LazyHTML.query(row, "td"), &String.trim(LazyHTML.text(&1)))
+      assert cells == ["re_abc", "-$50.00", "-", "Jan 16, 2025"]
+      assert Enum.empty?(LazyHTML.query(row, "a"))
+    end
+
     test "renders category with label and count" do
       breakdown = %{
         empty_breakdown()

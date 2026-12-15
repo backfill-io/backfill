@@ -17,7 +17,9 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
   alias Backfill.Domains.Procurement
   alias Backfill.Permissions
   alias Backfill.Repo
+  alias Backfill.Resources.DocumentLine
   alias BackfillWeb.Components.LineItemsEditor
+  alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
 
@@ -41,6 +43,11 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
     |> assign(:line_items, [LineItemsEditor.initial_line_item()])
     |> assign(:submitting, false)
     |> DocumentFormTotals.reset()
+  end
+
+  def prefill_duplicate(socket, order, lines) do
+    fields = %{"customer_id" => order.customer_id || "", "currency" => order.currency}
+    DocumentEditor.prefill(socket, fields, lines)
   end
 
   def handle_save(%{"sales_order" => params} = all_params, lines, socket) do
@@ -175,8 +182,9 @@ defmodule BackfillWeb.Canonical.SalesOrderLive.Form do
       DocumentFormHelpers.product_lines(
         lines,
         params["currency"] || sales_order.currency,
-        fn attrs, _line ->
-          struct!(CanonicalSalesOrder.LineItem, attrs)
+        fn attrs, line ->
+          dimensions = DocumentLine.accounting_dimensions(line["dimensions"] || %{})
+          struct!(CanonicalSalesOrder.LineItem, Map.put(attrs, :dimensions, dimensions))
         end
       )
 

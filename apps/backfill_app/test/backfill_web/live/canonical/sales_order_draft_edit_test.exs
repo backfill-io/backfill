@@ -184,7 +184,7 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     assert [_] = Document.list_document_versions!(order.id, opts)
   end
 
-  test "does not expose editing to a viewer or an unrelated tenant", %{
+  test "does not expose editing or duplication to a viewer or an unrelated tenant", %{
     tenant: tenant,
     order: order,
     opts: opts
@@ -192,6 +192,10 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     for attrs <- [%{role: :viewer, tenant: tenant}, %{}] do
       {user, company, membership} = AccountsFixtures.user_with_tenant_fixture(attrs)
       conn = log_in_user(build_conn(), user, company, membership)
+      {:ok, detail, _} = live(conn, ~p"/sales-orders/#{order.id}")
+      refute has_element?(detail, ~s(a[href*="duplicate_from="]))
+      assert_duplicate_unavailable(conn, order.id)
+
       {:ok, edit, _} = live(conn, "/sales-orders/#{order.id}/edit")
       refute has_element?(edit, "#sales-order-draft")
 
@@ -202,6 +206,19 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
 
     assert Procurement.get_canonical_sales_order!(order.id, opts).document_number == "SO-1"
     assert [_] = Document.list_document_versions!(order.id, opts)
+  end
+
+  test "invalid and missing duplicate sources return to the list", %{conn: conn} do
+    for id <- ["malformed", Ecto.UUID.generate()] do
+      assert_duplicate_unavailable(conn, id)
+    end
+  end
+
+  defp assert_duplicate_unavailable(conn, id) do
+    assert {:error, {:live_redirect, %{to: "/sales-orders", flash: flash}}} =
+             live(conn, ~p"/sales-orders/new?duplicate_from=#{id}")
+
+    assert flash["error"] == "This record is unavailable to duplicate."
   end
 
   defp submit_number(edit, number) do

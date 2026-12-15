@@ -19,7 +19,7 @@ defmodule Backfill.Testing.Audit.Reports do
     report = ArAging.generate(tenant_id, as_of)
     control = control_balance(tenant_id, "ar", as_of, :debit)
     report_total = report.functional_total_outstanding
-    unused = UnappliedPayments.total(tenant_id, as_of, report.functional_currency)
+    unused = UnappliedPayments.total(tenant_id, :payment, as_of, report.functional_currency)
     complete? = report.functional_totals_complete? and not is_nil(unused)
     net = if complete?, do: Decimal.sub(report_total, unused)
     passed? = complete? and Decimal.equal?(control, net)
@@ -45,24 +45,31 @@ defmodule Backfill.Testing.Audit.Reports do
     report = ApAging.generate(tenant_id, as_of)
     control = control_balance(tenant_id, "ap", as_of, :credit)
     report_total = report.functional_total_outstanding
-    unused = unapplied_vendor_credits(tenant_id, as_of, report.functional_currency)
-    complete? = report.functional_totals_complete? and not is_nil(unused)
-    net = if complete?, do: Decimal.sub(report_total, unused)
+    currency = report.functional_currency
+    credits = unapplied_vendor_credits(tenant_id, as_of, currency)
+    payments = UnappliedPayments.total(tenant_id, :bill_payment, as_of, currency)
+
+    complete? =
+      report.functional_totals_complete? and not is_nil(credits) and not is_nil(payments)
+
+    net = if complete?, do: Decimal.sub(report_total, Decimal.add(credits, payments))
     passed? = complete? and Decimal.equal?(control, net)
 
     Check.result("subledger.ap_reconciles", passed?,
       expected: %{ap_control: control},
       actual: %{
         aging_total: report_total,
-        unapplied_vendor_credits: unused,
+        unapplied_vendor_credits: credits,
+        unapplied_bill_payments: payments,
         net_payables: net,
         functional_totals_complete: complete?
       },
       message:
         if(passed?,
-          do: "Open bills less unapplied vendor credits reconcile to the AP control account",
+          do:
+            "Open bills less unapplied bill payments and vendor credits reconcile to the AP control account",
           else:
-            "Open bills less unapplied vendor credits do not reconcile to the AP control account"
+            "Open bills less unapplied bill payments and vendor credits do not reconcile to the AP control account"
         )
     )
   end

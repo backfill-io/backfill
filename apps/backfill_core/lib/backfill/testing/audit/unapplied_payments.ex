@@ -11,13 +11,17 @@ defmodule Backfill.Testing.Audit.UnappliedPayments do
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion}
 
   @zero Decimal.new(0)
+  @types %{
+    payment: ["payment", "finance.payment"],
+    bill_payment: ["bill_payment", "finance.bill_payment"]
+  }
 
   # Initial receipts follow their accounting date. Replacements and voids
   # take effect when accepted, as they do in the aging history. Select the
   # version first so a void cannot expose an older completed payment.
-  def total(tenant_id, as_of, currency) do
+  def total(tenant_id, kind, as_of, currency) do
     cutoff = DateTime.new!(as_of, ~T[23:59:59.999999])
-    types = ["payment", "finance.payment"]
+    types = Map.fetch!(@types, kind)
 
     from(v in CanonicalVersion,
       left_join: m in CanonicalMutation,
@@ -26,7 +30,8 @@ defmodule Backfill.Testing.Audit.UnappliedPayments do
       where: v.version_type == :initial or coalesce(m.accepted_at, v.inserted_at) <= ^cutoff,
       distinct: v.document_id,
       order_by: [asc: v.document_id, desc: v.version_sequence, desc: v.inserted_at],
-      select: map(v, [:document_date, :version_type, :currency, :total_amount, :payload])
+      select:
+        map(v, [:document_type, :document_date, :version_type, :currency, :total_amount, :payload])
     )
     |> Repo.all()
     |> sum_amounts(&unused(&1, as_of, currency))
@@ -65,9 +70,10 @@ defmodule Backfill.Testing.Audit.UnappliedPayments do
     end
   end
 
-  # A legacy single-invoice reference applies the entire receipt.
+  # A legacy single-document reference applies the entire payment.
   defp applied_amount([], version, _as_of) do
-    if version.payload["invoice_id"] in [nil, ""], do: @zero, else: version.total_amount
+    key = if version.document_type in @types.payment, do: "invoice_id", else: "bill_id"
+    if version.payload[key] in [nil, ""], do: @zero, else: version.total_amount
   end
 
   defp applied_amount(allocations, version, as_of) when is_list(allocations) do

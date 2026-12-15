@@ -6,7 +6,8 @@ defmodule BackfillWeb.Components.ActivityTab do
   versions in the record-level Activity tab.
 
   Version entries preserve the old Versions tab affordances while living in the
-  same chronological feed as audit events.
+  same chronological feed as audit events. Presenters can supply summary lines,
+  version and amount labels and extra comparison fields without changing the version.
   """
   use Phoenix.LiveComponent
 
@@ -114,10 +115,7 @@ defmodule BackfillWeb.Components.ActivityTab do
       {:error, _reason} ->
         socket
         |> assign(:expanded_version_id, version.id)
-        |> assign(:expanded_diff, %{
-          fields: [],
-          lines: %{added: [], removed: [], modified: []}
-        })
+        |> assign(:expanded_diff, %{unavailable: true})
     end
   end
 
@@ -251,7 +249,7 @@ defmodule BackfillWeb.Components.ActivityTab do
 
   defp timeline_item(%{item: %{type: :version}} = assigns) do
     version = assigns.item.data
-    change_summary = build_change_summary(version)
+    change_summary = assigns.item[:summary_lines] || build_change_summary(version)
     is_initial = is_nil(Map.get(version, :parent_version_id))
     expanded = version.id == assigns.expanded_version_id
 
@@ -261,6 +259,7 @@ defmodule BackfillWeb.Components.ActivityTab do
       |> assign(:timestamp, assigns.item.timestamp)
       |> assign(:summary, assigns.item.summary)
       |> assign(:version_number, Map.get(assigns.item, :version_number))
+      |> assign(:amount, assigns.item[:amount_label] || format_amount(version))
       |> assign(:change_summary, change_summary)
       |> assign(:is_initial, is_initial)
       |> assign(:expanded, expanded)
@@ -293,13 +292,13 @@ defmodule BackfillWeb.Components.ActivityTab do
                   v{@version_number || "?"}
                 </span>
                 <span class="text-sm text-base-content/60">
-                  · {humanize_version_type(Map.get(@version, :version_type))}
+                  · {@item[:version_label] || humanize_version_type(Map.get(@version, :version_type))}
                 </span>
                 <span
                   :if={Map.get(@version, :latest)}
                   class="px-1.5 py-0.5 text-xs font-medium rounded bg-primary/15 text-primary"
                 >
-                  Current
+                  {@item[:current_label] || "Current"}
                 </span>
               </div>
               <div class="text-xs text-base-content/50 mt-1" title={format_full_timestamp(@timestamp)}>
@@ -308,8 +307,8 @@ defmodule BackfillWeb.Components.ActivityTab do
             </div>
 
             <div class="flex items-center gap-3 shrink-0">
-              <span :if={format_amount(@version) != ""} class="text-sm font-mono text-base-content/70">
-                {format_amount(@version)}
+              <span :if={@amount != ""} class="text-sm font-mono text-base-content/70">
+                {@amount}
               </span>
               <div :if={not @is_initial} class="flex items-center gap-1 text-base-content/40">
                 <span class="text-xs">{if @expanded, do: "Hide", else: "Details"}</span>
@@ -334,7 +333,7 @@ defmodule BackfillWeb.Components.ActivityTab do
 
         <%= if @expanded && @diff do %>
           <div class="mt-1 rounded-lg border border-neutral/30 overflow-hidden">
-            <.expanded_diff_view diff={@diff} version={@version} />
+            <.expanded_diff_view diff={@diff} version={@version} extra_fields={@item[:extra_fields] || []} />
           </div>
         <% end %>
       </div>
@@ -344,7 +343,7 @@ defmodule BackfillWeb.Components.ActivityTab do
 
   defp timeline_item(assigns) do
     ~H"""
-    <div class="relative flex gap-3 pb-4">
+    <div id={@item[:id] && "activity-event-#{@item.id}"} class="relative flex gap-3 pb-4">
       <.timeline_marker
         icon_name="hero-clock"
         icon_class="text-base-content/50"
@@ -353,10 +352,14 @@ defmodule BackfillWeb.Components.ActivityTab do
         last={@last}
       />
       <div class="flex-1">
-        <p class="text-sm text-base-content/70">{@item.summary || "Event recorded"}</p>
+        <div class="flex items-baseline justify-between gap-2">
+          <p class="text-sm text-base-content/70">{@item.summary || "Event recorded"}</p>
+          <span :if={@item[:amount_label]} class="text-sm font-mono">{@item.amount_label}</span>
+        </div>
         <span class="text-xs text-base-content/40">
-          {format_relative_time(@item.timestamp)}
+          {@item[:timestamp_label] || format_relative_time(@item.timestamp)}
         </span>
+        <div :for={line <- @item[:summary_lines] || []} class="text-sm text-base-content/80">{line}</div>
       </div>
     </div>
     """
@@ -364,9 +367,11 @@ defmodule BackfillWeb.Components.ActivityTab do
 
   attr(:diff, :map, required: true)
   attr(:version, :map, required: true)
+  attr(:extra_fields, :list, required: true)
 
   defp expanded_diff_view(assigns) do
     {fields, added_lines, removed_lines, modified_lines} = diff_sections(assigns.diff)
+    fields = fields ++ assigns.extra_fields
 
     assigns =
       assigns
@@ -399,11 +404,11 @@ defmodule BackfillWeb.Components.ActivityTab do
           modified_lines={@modified_lines}
         />
 
-        <%= if not @has_changes do %>
-          <div class="text-sm text-base-content/50 italic">
-            No differences detected between versions.
-          </div>
-        <% end %>
+        <div :if={@diff[:unavailable] || not @has_changes} class="text-sm text-base-content/50 italic">
+          {if @diff[:unavailable],
+            do: "Version comparison unavailable.",
+            else: "No differences detected between versions."}
+        </div>
       <% end %>
     </div>
     """
@@ -533,13 +538,13 @@ defmodule BackfillWeb.Components.ActivityTab do
       @type == "modified" && "bg-warning/5"
     ]}>
       <td class="px-3 py-1.5 font-medium text-base-content/70">
-        {humanize_field(@field[:field] || @field["field"])}
+        {@field[:label] || humanize_field(@field[:field] || @field["field"])}
       </td>
       <td class="px-3 py-1.5 text-base-content/40">
         <%= if @type == "added" do %>
           <span class="italic">-</span>
         <% else %>
-          <span class="line-through">{format_display_value(@field[:old] || @field["old"])}</span>
+          <span class="line-through">{@field[:old_text] || format_display_value(@field[:old] || @field["old"])}</span>
         <% end %>
       </td>
       <td class="px-3 py-1.5 text-base-content/30 text-center">&rarr;</td>
@@ -547,7 +552,7 @@ defmodule BackfillWeb.Components.ActivityTab do
         <%= if @type == "removed" do %>
           <span class="italic">-</span>
         <% else %>
-          {format_display_value(@field[:new] || @field["new"])}
+          {@field[:new_text] || format_display_value(@field[:new] || @field["new"])}
         <% end %>
       </td>
     </tr>

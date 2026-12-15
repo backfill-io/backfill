@@ -14,28 +14,38 @@ defmodule Backfill.Resources.CanonicalVersion.CompareVersions do
   use Ash.Resource.Actions.Implementation
 
   alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
   alias Backfill.Documents.VersionDiff
+  alias Backfill.Permissions
   alias Backfill.Resources.CanonicalVersion
 
   @impl true
   def run(input, _opts, context) do
     base_id = input.arguments.base_version_id
     target_id = input.arguments.target_version_id
-    tenant = Map.get(context, :tenant)
 
-    with {:ok, base} <- load_version(base_id, tenant),
-         {:ok, target} <- load_version(target_id, tenant),
+    with {:ok, opts} <- read_options(context.actor, context.tenant),
+         {:ok, base} <- load_version(base_id, opts),
+         {:ok, target} <- load_version(target_id, opts),
          :ok <- validate_same_document(base, target) do
       {:ok, build_comparison(base, target)}
     end
   end
 
-  defp load_version(id, tenant) do
-    opts =
-      [authorize?: false]
-      |> maybe_add_tenant(tenant)
+  # Internal comparisons can supply just the tenant. For an authenticated
+  # comparison, both reads must use the initiating actor and tenant.
+  defp read_options(nil, tenant) when is_binary(tenant), do: {:ok, [tenant: tenant]}
 
+  defp read_options(actor, tenant) do
+    if Permissions.permitted_in_tenant?(actor, tenant, "finance:read") do
+      {:ok, [tenant: tenant, actor: actor, authorize?: true]}
+    else
+      {:error, Forbidden.exception([])}
+    end
+  end
+
+  defp load_version(id, opts) do
     case Ash.get(CanonicalVersion, id, opts) do
       {:ok, version} ->
         {:ok, version}
@@ -119,7 +129,4 @@ defmodule Backfill.Resources.CanonicalVersion.CompareVersions do
       payload_hash: version.payload_hash
     }
   end
-
-  defp maybe_add_tenant(opts, nil), do: opts
-  defp maybe_add_tenant(opts, tenant), do: Keyword.put(opts, :tenant, tenant)
 end

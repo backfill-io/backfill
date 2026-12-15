@@ -315,8 +315,9 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   defp create_quote(tenant, params, lines, actor, socket_assigns, calculation) do
     payload =
       Map.merge(DocumentFormHelpers.order_payload(params, lines, socket_assigns), %{
-        "quote_id" => "manual-#{System.system_time(:millisecond)}",
+        "quote_id" => "manual-#{Ecto.UUID.generate()}",
         "approval_status" => "draft",
+        "expires_at" => DocumentFormHelpers.midnight_utc(params["expires_at"]),
         "customer_id" => presence(params["customer_id"])
       })
 

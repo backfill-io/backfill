@@ -314,7 +314,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   defp create_po(tenant, params, lines, actor, socket_assigns) do
     payload =
       Map.merge(DocumentFormHelpers.order_payload(params, lines, socket_assigns), %{
-        "po_id" => "manual-#{System.system_time(:millisecond)}",
+        "po_id" => "manual-#{Ecto.UUID.generate()}",
         "vendor_id" => presence(params["vendor_id"])
       })
 

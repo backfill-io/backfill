@@ -49,7 +49,7 @@ defmodule BackfillCore.MixProject do
     [
       {:backfill_connector_sdk, path: "../../packages/connector-sdk", override: true},
       {:ecto_sql, "~> 3.13"},
-      {:postgrex, ">= 0.0.0"},
+      {:postgrex, "~> 0.23.1"},
       {:jason, "~> 1.2"},
       {:ash, "~> 3.42.1"},
       {:ash_postgres, "~> 2.16"},

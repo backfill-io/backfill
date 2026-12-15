@@ -669,7 +669,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
         "tax_rate" => line["tax_rate"],
         "tax_status" => line["tax_status"],
         "tax_exempt_reason" => line["tax_exempt_reason"],
-        "amount_includes_tax" => line["amount_includes_tax"],
+        "amount_includes_tax" => DocumentFormHelpers.amount_includes_tax(line),
         "tax_details" => line["tax_details"] || [],
         "dimensions" => line["dimensions"] || %{}
       }

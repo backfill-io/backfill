@@ -5,10 +5,11 @@ BEGIN
 CREATE FUNCTION public.backfill_navigation_badges(company uuid, recipient uuid) RETURNS TABLE(open_inbox_count bigint, unread_notification_count bigint)
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
-    SET "app.current_tenant" TO ''
     AS $$
+DECLARE
+  -- Function-level SET on a custom parameter requires extra privileges.
+  previous_tenant text := current_setting('app.current_tenant', true);
 BEGIN
-  -- The function's SET clause restores the caller's tenant on return or error.
   PERFORM set_config('app.current_tenant', company::text, true);
 
   RETURN QUERY SELECT
@@ -28,6 +29,7 @@ BEGIN
     (SELECT count(*) FROM public.notifications
       WHERE tenant_id = company AND recipient IS NOT NULL
         AND (user_id = recipient OR user_id IS NULL) AND read_at IS NULL);
+  PERFORM set_config('app.current_tenant', coalesce(previous_tenant, ''), true);
 END
 $$;
 

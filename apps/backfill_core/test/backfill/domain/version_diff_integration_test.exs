@@ -11,6 +11,7 @@ defmodule Backfill.Domain.VersionDiffIntegrationTest do
 
   import Backfill.TenantsFixtures, only: [tenant_fixture: 0]
 
+  alias Backfill.Actor
   alias Backfill.Domains.Document
   import Backfill.FinanceFixtures
   alias Backfill.Resources.CanonicalVersion
@@ -218,6 +219,20 @@ defmodule Backfill.Domain.VersionDiffIntegrationTest do
 
       # Should work with correct tenant
       {:ok, _comparison} = Document.compare_versions(v1.id, v2.id, tenant: tenant1.id)
+
+      reader = Actor.for_api_client(tenant1, scopes: ["finance:read"])
+      other = Actor.for_api_client(tenant2, scopes: ["finance:read"])
+      restricted = Actor.for_api_client(tenant1, scopes: ["reports:read"])
+
+      for actor <- [other, restricted] do
+        assert {:error, _} =
+                 Document.compare_versions(v1.id, v2.id, tenant: tenant1.id, actor: actor)
+      end
+
+      assert {:ok, comparison} =
+               Document.compare_versions(v1.id, v2.id, tenant: tenant1.id, actor: reader)
+
+      assert Enum.any?(comparison.detail.fields, &(&1.field == "status"))
 
       # Should fail with wrong tenant
       result = Document.compare_versions(v1.id, v2.id, tenant: tenant2.id)

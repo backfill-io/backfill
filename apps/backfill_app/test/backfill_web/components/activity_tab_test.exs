@@ -186,6 +186,17 @@ defmodule BackfillWeb.Components.ActivityTabTest do
       assert html =~ "ID: #{v2.id}"
     end
 
+    test "unavailable versions do not report a successful comparison with no differences" do
+      tenant = TenantsFixtures.tenant_fixture()
+      Backfill.Repo.put_tenant(tenant.id)
+      missing = version(%{parent_version_id: Ash.UUID.generate()})
+      timeline = ActivityTimeline.build([], [missing])
+      html = render_expanded_activity(timeline, tenant.id, missing.id)
+
+      assert html =~ "Version comparison unavailable"
+      refute html =~ "No differences detected"
+    end
+
     test "collapses expanded version diffs when the timeline changes" do
       tenant = TenantsFixtures.tenant_fixture()
       Backfill.Repo.put_tenant(tenant.id)

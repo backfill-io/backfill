@@ -44,11 +44,12 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
 
   attr(:bill, :map, required: true)
   attr(:credit?, :boolean, required: true)
+  attr(:duplicate?, :boolean, required: true)
   attr(:void?, :boolean, required: true)
 
   defp bill_menu(assigns) do
     ~H"""
-    <div :if={@credit? or @void?} class="dropdown dropdown-end">
+    <div :if={@credit? or @duplicate? or @void?} class="dropdown dropdown-end">
       <button type="button" tabindex="0" aria-label="More bill actions" class="btn btn-ghost btn-sm btn-square">
         <.icon name="hero-ellipsis-horizontal" class="size-5" />
       </button>
@@ -56,6 +57,11 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
         <li :if={@credit?}>
           <.link id="create-vendor-credit" navigate={~p"/vendor-credits/new?from_bill=#{@bill.id}"} class="no-underline text-base-content">
             <span class="hero-receipt-refund size-4" /> Create Credit
+          </.link>
+        </li>
+        <li :if={@duplicate?}>
+          <.link navigate={~p"/vendor-bills/new?duplicate_from=#{@bill.id}"} class="no-underline text-base-content">
+            <span class="hero-document-duplicate size-4" /> Duplicate
           </.link>
         </li>
         <li :if={@void?}>

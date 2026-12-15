@@ -245,6 +245,8 @@ defmodule BackfillWeb.Canonical.VendorCreditFromBillTest do
 
     {:ok, settled, _} = live(conn, ~p"/vendor-bills/#{ap.first}")
     refute has_element?(settled, "#create-vendor-credit")
+    duplicate = ~p"/vendor-bills/new?duplicate_from=#{ap.first}"
+    assert has_element?(settled, ~s(.dropdown-content a[href="#{duplicate}"]), "Duplicate")
     assert {:error, {:live_redirect, %{to: "/vendor-bills"}}} = live(conn, path)
   end
 
@@ -254,6 +256,7 @@ defmodule BackfillWeb.Canonical.VendorCreditFromBillTest do
       conn = log_in_user(build_conn(), user, company, membership)
       {:ok, bill, _} = live(conn, ~p"/vendor-bills/#{ap.first}")
       refute has_element?(bill, "#create-vendor-credit")
+      refute has_element?(bill, ~s(a[href="/vendor-bills/new?duplicate_from=#{ap.first}"]))
 
       assert {:error, {:live_redirect, %{to: "/vendor-bills"}}} =
                live(conn, ~p"/vendor-credits/new?from_bill=#{ap.first}")

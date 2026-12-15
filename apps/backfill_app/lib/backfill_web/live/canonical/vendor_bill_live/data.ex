@@ -18,6 +18,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
   alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
+  alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentLineItems
 
   # ============================================================================
@@ -133,6 +134,36 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Data do
         |> push_patch(to: ~p"/vendor-bills")
     end
   end
+
+  def prefill_duplicate(socket, bill, lines) do
+    vendor =
+      DirectoryList.selected_party(
+        :bill_vendor,
+        socket.assigns.tenant.id,
+        socket.assigns.actor,
+        bill.vendor_id
+      )
+
+    fields = %{
+      "vendor_id" => if(vendor, do: vendor.id, else: ""),
+      "currency" => bill.currency,
+      "due_date" => duplicate_due_date(bill, socket.assigns.form.params["bill_date"])
+    }
+
+    DocumentEditor.prefill(socket, fields, DocumentLineItems.identify_lines(lines))
+  end
+
+  defp duplicate_due_date(bill, new_date) do
+    with %Date{} = start <- bill.bill_date || bill.document_date,
+         %Date{} = due <- bill.due_date,
+         days when days >= 0 <- Date.diff(due, start) do
+      new_date |> Date.from_iso8601!() |> Date.add(days) |> Date.to_iso8601()
+    else
+      _ -> ""
+    end
+  end
+
+  def maybe_load_from_po(socket, %{"duplicate_from" => _}), do: socket
 
   def maybe_load_from_po(socket, %{"from_po" => po_id}) when po_id != "" do
     load_bill_from_po(socket, po_id)

@@ -73,7 +73,7 @@
     <:detail>
       <%= if @form_mode do %>
         <DetailPane.detail_pane
-          title={if @form_mode == :new, do: "New Quote", else: "Edit Quote"}
+          title={if @form_mode == :new, do: "#{@new_record_action} Quote", else: "Edit Quote"}
           breadcrumbs={[{"Quotes", ~p"/quotes"}]}
           expanded={@detail_expanded}
           on_toggle_expand="toggle_detail_expand"
@@ -218,38 +218,33 @@
                   >
                     <.icon name="hero-pencil-square" class="size-4" /> Edit
                   </.link>
-                  <div class="dropdown dropdown-end">
-                    <button type="button" tabindex="0" class="btn btn-ghost btn-sm btn-square">
-                      <.icon name="hero-ellipsis-horizontal" class="size-5" />
-                    </button>
-                    <ul
-                      tabindex="0"
-                      class="dropdown-content menu p-2 shadow-lg bg-base-100 rounded-box w-48 z-30 border border-neutral"
-                    >
-                      <li :if={@selected_quote.approval_status != :void}>
-                        <button
-                          type="button"
-                          phx-click="void_quote"
-                          phx-value-id={@selected_quote.id}
-                          data-confirm="Void this quote? This cannot be undone."
-                          class="text-warning"
-                        >
-                          <span class="hero-no-symbol size-4" /> Void
-                        </button>
-                      </li>
-                      <li>
-                        <button
-                          type="button"
-                          phx-click="delete_quote"
-                          phx-value-id={@selected_quote.id}
-                          data-confirm="Delete this quote permanently? This cannot be undone."
-                          class="text-error"
-                        >
-                          <span class="hero-trash size-4" /> Delete
-                        </button>
-                      </li>
-                    </ul>
-                  </div>
+                  <RecordPage.actions_menu
+                    actor={@actor}
+                    duplicate_to={~p"/quotes/new?duplicate_from=#{@selected_quote.id}"}
+                  >
+                    <li :if={@selected_quote.approval_status != :void}>
+                      <button
+                        type="button"
+                        phx-click="void_quote"
+                        phx-value-id={@selected_quote.id}
+                        data-confirm="Void this quote? This cannot be undone."
+                        class="text-warning"
+                      >
+                        <span class="hero-no-symbol size-4" /> Void
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        phx-click="delete_quote"
+                        phx-value-id={@selected_quote.id}
+                        data-confirm="Delete this quote permanently? This cannot be undone."
+                        class="text-error"
+                      >
+                        <span class="hero-trash size-4" /> Delete
+                      </button>
+                    </li>
+                  </RecordPage.actions_menu>
                 </:core_actions>
 
                 <:overview_content>

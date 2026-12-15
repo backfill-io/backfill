@@ -7,6 +7,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLiveTest do
 
   alias Backfill.Documents.LinesPersistence
   alias Backfill.Domains.{Document, Finance, Procurement}
+  alias BackfillWeb.Canonical.SalesOrderLive.Form
 
   setup [:register_and_log_in_user]
 
@@ -132,6 +133,65 @@ defmodule BackfillWeb.Canonical.SalesOrderLiveTest do
 
   describe "with customers" do
     setup [:create_customer]
+
+    test "duplicates an open order into a separate draft with today's date", %{
+      conn: conn,
+      tenant: tenant,
+      customer: customer
+    } do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+      params = %{
+        "document_number" => "SO-ORIGINAL",
+        "customer_id" => customer.id,
+        "status" => "open",
+        "currency" => "CAD",
+        "issued_at" => "2025-04-24"
+      }
+
+      line = %{
+        "description" => "Hosting",
+        "quantity" => "2",
+        "rate" => "45.00",
+        "dimensions" => %{"class" => "services"}
+      }
+
+      {:ok, source} = Form.create_sales_order(tenant, params, [line], conn.assigns.actor)
+      path = ~p"/sales-orders/new?duplicate_from=#{source.id}"
+      {:ok, detail, _} = live(conn, ~p"/sales-orders/#{source.id}")
+      assert has_element?(detail, ~s(.dropdown-content a[href="#{path}"]), "Duplicate")
+
+      {:ok, view, _} = live(conn, path)
+      assert [_] = Procurement.list_canonical_sales_orders!(opts)
+
+      assert has_element?(
+               view,
+               ~s(#sales-order-form input[name="sales_order[document_number]"][value=""])
+             )
+
+      assert has_element?(
+               view,
+               ~s(#sales-order-form input[name="lines[0][description]"][value="Hosting"])
+             )
+
+      refute has_element?(view, ~s(#sales-order-form input[name="lines[0][line_ref]"]))
+
+      view |> form("#sales-order-form") |> render_submit()
+      assert_redirect(view, ~p"/sales-orders")
+      [copy] = Enum.reject(Procurement.list_canonical_sales_orders!(opts), &(&1.id == source.id))
+      assert copy.source_id != source.source_id
+      assert copy.document_number == nil
+      assert copy.approval_status == :draft
+      assert copy.status == :draft
+      assert DateTime.to_date(copy.issued_at) == Date.utc_today()
+      assert copy.customer_id == customer.id
+      assert copy.currency == "CAD"
+      assert Decimal.equal?(copy.total_amount, Decimal.new("90.00"))
+      assert {:ok, [saved]} = LinesPersistence.load_lines_for_document(copy.id, tenant.id)
+      assert saved.dimensions["class"] == "services"
+      assert Procurement.get_canonical_sales_order!(source.id, opts).status == :open
+      assert [_] = Document.list_document_versions!(source.id, opts)
+    end
 
     test "renders the customer section", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/sales-orders/new")

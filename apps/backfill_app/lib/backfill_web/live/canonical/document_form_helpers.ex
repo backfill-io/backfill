@@ -80,10 +80,9 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
 
         if item do
           line_items =
-            List.update_at(socket.assigns.line_items, index, fn line ->
-              apply_item_to_line(line, item, opts)
-            end)
-            |> BackfillWeb.Components.LineItemsEditor.ensure_trailing_empty_line()
+            socket.assigns.line_items
+            |> List.update_at(index, &apply_item_to_line(&1, item, opts))
+            |> LineItemsEditor.ensure_trailing_empty_line()
 
           assign(socket, :line_items, line_items)
         else
@@ -436,6 +435,10 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
   def format_date(%NaiveDateTime{} = dt), do: Calendar.strftime(dt, "%b %d, %Y")
   def format_date(_), do: "-"
 
+  @doc "Convert the grid's hidden tax flag to a boolean, preserving an unset value."
+  def amount_includes_tax(line),
+    do: Map.get(@amount_includes_tax_values, line["amount_includes_tax"])
+
   @doc "Builds priced product line attributes for versioned quote and order forms."
   def product_lines(lines, currency, build_line) do
     lines
@@ -460,7 +463,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
         tax_amount: LineItemsEditor.parse_decimal(line["tax_amount"]),
         tax_status: line["tax_status"],
         tax_exempt_reason: line["tax_exempt_reason"],
-        amount_includes_tax: line["amount_includes_tax"] in [true, "true"],
+        amount_includes_tax: amount_includes_tax(line) || false,
         tax_details: line["tax_details"] || [],
         metadata: %{}
       }
@@ -521,8 +524,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentFormHelpers do
         "unit_amount" =>
           decimal_to_string(LineItemsEditor.parse_decimal(line["unit_amount"] || line["rate"])),
         "product_id" => Parsing.presence(line["item_id"] || line["product_id"]),
-        "amount_includes_tax" =>
-          Map.get(@amount_includes_tax_values, line["amount_includes_tax"]),
+        "amount_includes_tax" => amount_includes_tax(line),
         "tax_details" =>
           if(is_list(line["tax_details"]) and line["tax_details"] != [],
             do: line["tax_details"]

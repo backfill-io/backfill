@@ -83,7 +83,7 @@
         <%= if @form_mode do %>
           <DetailPane.detail_pane
             id="sales-receipt-form-pane"
-            title={if @form_mode == :new, do: "New Sales Receipt", else: "Edit Sales Receipt"}
+            title={if @form_mode == :new, do: "#{@new_record_action} Sales Receipt", else: "Edit Sales Receipt"}
             breadcrumbs={[{"Sales Receipts", ~p"/sales-receipts"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -202,6 +202,10 @@
                   >
                     <.icon name="hero-arrow-uturn-left" class="size-4" /> Refund
                   </.link>
+                  <RecordPage.actions_menu
+                    actor={@actor}
+                    duplicate_to={~p"/sales-receipts/new?duplicate_from=#{@selected_sales_receipt.id}"}
+                  />
                 </:core_actions>
 
                 <:overview_content>

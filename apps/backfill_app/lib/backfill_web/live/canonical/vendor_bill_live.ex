@@ -127,8 +127,15 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
           |> assign(:editing_bill, nil)
           |> assign(:selected_bill, nil)
           |> assign(:selected_id, nil)
+          |> assign(:from_po_id, nil)
           |> DocumentFormTotals.reset()
           |> Data.maybe_load_from_po(params)
+          |> DocumentEditor.duplicate(
+            params,
+            &Procurement.get_canonical_vendor_bill/2,
+            ~p"/vendor-bills",
+            &Data.prefill_duplicate/3
+          )
 
         :edit ->
           socket
@@ -211,17 +218,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
 
     case result do
       {:ok, bill} ->
-        # Link to source PO if created from PO conversion
-        if socket.assigns.form_mode == :new and socket.assigns[:from_po_id] do
-          Backfill.DocumentGraph.create_edge(
-            socket.assigns.tenant.id,
-            {socket.assigns.from_po_id, "purchase_order"},
-            {bill.id, "vendor_bill"},
-            :fulfills,
-            source_system: "manual",
-            actor: socket.assigns[:actor]
-          )
-        end
+        maybe_link_purchase_order(socket.assigns, bill)
 
         socket =
           socket
@@ -431,7 +428,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
 
   @impl true
   def handle_info({"open_party_creator", payload}, socket) do
-    BackfillWeb.Live.Canonical.DocumentFormHelpers.open_party_creator(payload, socket)
+    DocumentFormHelpers.open_party_creator(payload, socket)
   end
 
   @impl true
@@ -479,6 +476,20 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
     )
   end
 
+  defp maybe_link_purchase_order(%{form_mode: :new, from_po_id: id} = assigns, bill)
+       when is_binary(id) do
+    Backfill.DocumentGraph.create_edge(
+      assigns.tenant.id,
+      {id, "purchase_order"},
+      {bill.id, "vendor_bill"},
+      :fulfills,
+      source_system: "manual",
+      actor: assigns.actor
+    )
+  end
+
+  defp maybe_link_purchase_order(_assigns, _bill), do: :ok
+
   defp create_bill(tenant, params, lines, actor, socket_assigns) do
     total_amount = LineItemsEditor.calculate_total(lines)
     bill_date = Parsing.parse_date(params["bill_date"])
@@ -495,6 +506,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive do
       "bill_date" => bill_date_iso,
       "due_date" => if(due_date, do: Date.to_iso8601(due_date)),
       "lines" => DocumentFormHelpers.build_workflow_line_payloads(lines, :line_key),
+      "dimensions" => DocumentFormHelpers.header_dimensions(socket_assigns),
       "status" => "draft",
       "approval_status" => "draft"
     }

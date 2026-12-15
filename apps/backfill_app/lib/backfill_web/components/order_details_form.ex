@@ -6,6 +6,7 @@ defmodule BackfillWeb.Components.OrderDetailsForm do
 
   alias Backfill.Resources.Finance.{PurchaseOrder, Quote}
   alias BackfillWeb.Components.SalesDocumentForm
+  alias BackfillWeb.Live.Canonical.DocumentEditor
 
   def defaults(kind, currency) do
     today = Date.utc_today()
@@ -42,6 +43,11 @@ defmodule BackfillWeb.Components.OrderDetailsForm do
       "description" => record.description,
       "issued_at" => date_input(record.issued_at)
     })
+  end
+
+  def prefill_duplicate(socket, record, lines) do
+    copied = Map.take(fields(record), ~w(customer_id vendor_id currency description))
+    DocumentEditor.prefill(socket, copied, lines)
   end
 
   defp date_input(nil), do: ""

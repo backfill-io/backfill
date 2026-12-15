@@ -13,6 +13,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
 
   alias Ash.Query
   alias Backfill.Contracts.ProjectionSupport
+  alias Backfill.Domains.Procurement
   alias Backfill.Finance.SalesList
   alias Backfill.Resources.Finance.SalesOrder
   alias BackfillWeb.Canonical.SalesOrderLive.Form, as: SalesOrderForm
@@ -105,6 +106,12 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
           |> assign(:selected_id, nil)
           |> assign(:sales_order, nil)
           |> SalesOrderForm.prepare_new()
+          |> DocumentEditor.duplicate(
+            params,
+            &Procurement.get_canonical_sales_order/2,
+            ~p"/sales-orders",
+            &SalesOrderForm.prefill_duplicate/3
+          )
 
         :index ->
           socket
@@ -215,7 +222,7 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
           <%= if @live_action == :new do %>
             <DetailPane.detail_pane
               id="sales-order-detail-pane"
-              title="New Sales Order"
+              title={"#{@new_record_action} Sales Order"}
               breadcrumbs={[{"Sales Orders", ~p"/sales-orders"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -266,6 +273,11 @@ defmodule BackfillWeb.Canonical.SalesOrderLive do
                     >
                       <.icon name="hero-pencil-square" class="size-4" /> Edit draft
                     </.link>
+                    <RecordPage.actions_menu
+                      :if={@live_action == :show}
+                      actor={@actor}
+                      duplicate_to={~p"/sales-orders/new?duplicate_from=#{@sales_order.id}"}
+                    />
                   </:core_actions>
                   <:overview_content>
                     <.draft_form :if={@can_edit and @live_action == :edit} order={@sales_order} />

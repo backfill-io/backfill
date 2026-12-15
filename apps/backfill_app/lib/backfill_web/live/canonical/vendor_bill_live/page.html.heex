@@ -84,7 +84,7 @@
 
         <%= if @form_mode do %>
           <DetailPane.detail_pane
-            title={if @form_mode == :new, do: "New Bill", else: "Edit Bill"}
+            title={if @form_mode == :new, do: "#{@new_record_action} Bill", else: "Edit Bill"}
             breadcrumbs={[{"Vendor Bills", ~p"/vendor-bills"}]}
             wide={true}
             expanded={@detail_expanded}
@@ -198,6 +198,7 @@
                   <.bill_menu
                     bill={@selected_bill}
                     credit?={FromBill.eligible?(@selected_bill, @tenant, @actor)}
+                    duplicate?={Backfill.Permissions.permitted_in_tenant?(@actor, @tenant.id, "finance:write")}
                     void?={@selected_bill.approval_status != :void and
                       @selected_bill.payment_status not in [:paid, :partially_paid] and
                       not Decimal.positive?(@selected_bill.amount_paid || Decimal.new(0))}

@@ -333,6 +333,39 @@ defmodule BackfillWeb.Components.RecordPage do
     """
   end
 
+  attr(:actor, :map, required: true)
+  attr(:duplicate_to, :string, required: true)
+  slot(:inner_block)
+
+  def actions_menu(assigns) do
+    ~H"""
+    <div
+      :if={Backfill.Permissions.has_permission?(@actor, "finance:write")}
+      class="dropdown dropdown-end"
+    >
+      <button
+        type="button"
+        tabindex="0"
+        class="btn btn-ghost btn-sm btn-square"
+        aria-label="More actions"
+      >
+        <span class="hero-ellipsis-horizontal size-5" />
+      </button>
+      <ul
+        tabindex="0"
+        class="dropdown-content menu p-2 shadow-lg bg-base-100 rounded-box w-48 z-30 border border-neutral"
+      >
+        <li>
+          <.link navigate={@duplicate_to} class="no-underline text-base-content">
+            <span class="hero-document-duplicate size-4" /> Duplicate
+          </.link>
+        </li>
+        {render_slot(@inner_block)}
+      </ul>
+    </div>
+    """
+  end
+
   # ============================================================================
   # Tab Button Component
   # ============================================================================

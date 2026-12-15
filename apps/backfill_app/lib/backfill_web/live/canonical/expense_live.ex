@@ -15,6 +15,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
   """
   use BackfillWeb, :live_view
 
+  alias Backfill.Domains.Finance
   alias BackfillWeb.Canonical.ExpenseLive.Data
   alias BackfillWeb.Canonical.ExpenseLive.Form
   alias BackfillWeb.Canonical.ExpenseLive.Views
@@ -24,6 +25,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
   alias BackfillWeb.Helpers.ListPage.Events
   alias BackfillWeb.Helpers.ListPage.Mount
   alias BackfillWeb.ListConfigs.ExpenseListConfig
+  alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
 
@@ -120,8 +122,15 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
           |> assign(:selected_id, nil)
           |> assign(:selected_vendor_id, nil)
           |> assign(:payment_account_id, payment_account_id)
+          |> assign(:removed_line, nil)
           |> assign(:line_items, [LineItemsEditor.initial_expense_line_item()])
           |> DocumentFormTotals.reset()
+          |> DocumentEditor.duplicate(
+            params,
+            &Finance.get_expense/2,
+            ~p"/expenses",
+            &Form.prefill_duplicate/3
+          )
 
         :edit ->
           socket

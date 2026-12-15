@@ -9,7 +9,7 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Actor
-  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Inbound.Finance.ExpenseWorkflow
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, LedgerMutationGroup}
@@ -80,6 +80,109 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert Enum.any?(all_enqueued(worker: Backfill.Workers.AuditLogWorker), fn job ->
                job.args["resource_id"] == expense.id and job.args["actor_id"] == user.id
              end)
+    end
+  end
+
+  describe "duplicate expense" do
+    test "copies accounts into a new draft without the payment method or source identity",
+         %{conn: conn, tenant: tenant} = context do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      account = create_account!(context, "Supplies", "expense", "expense")
+      bank = create_account!(context, "Checking", "cash", "asset")
+
+      vendor =
+        Ledger.create_canonical_vendor!(
+          %{
+            tenant_id: tenant.id,
+            name: "Stationery store",
+            source_system: "manual",
+            source_id: Ecto.UUID.generate()
+          },
+          opts
+        )
+
+      payload = %{
+        "amount" => "65.00",
+        "currency" => "USD",
+        "expense_date" => "2025-01-30",
+        "description" => "Quarterly supplies",
+        "category" => "office",
+        "vendor_id" => vendor.id,
+        "source_system" => "manual",
+        "status" => "draft",
+        "payment_method" => "check",
+        "payment_account_id" => bank.id,
+        "line_items" => [
+          %{
+            "amount" => "50.00",
+            "description" => "Paper",
+            "expense_account_id" => account.id,
+            "amount_includes_tax" => true
+          },
+          %{"amount" => "15.00", "description" => "Pens", "expense_account_id" => account.id}
+        ]
+      }
+
+      assert {:ok, %{document_id: source_id}} =
+               ExpenseWorkflow.process(tenant, payload,
+                 actor: conn.assigns.actor,
+                 actor_provenance: provenance(:create, "expense-original")
+               )
+
+      source = Finance.get_expense!(source_id, opts)
+      assert source.payment_account_id == bank.id
+      {:ok, detail, _} = live(conn, ~p"/expenses/#{source.id}")
+      path = ~p"/expenses/new?duplicate_from=#{source.id}"
+      assert has_element?(detail, ~s(.dropdown-content a[href="#{path}"]), "Duplicate")
+
+      {:ok, view, html} = live(conn, path <> "&payment_account_id=#{Ecto.UUID.generate()}")
+      assert has_element?(view, "#payment-account-select-input[value='#{bank.name} (bank)']")
+      assert html =~ "Duplicate Expense"
+      assert has_element?(view, "#vendor-select-input[value='#{vendor.name}']")
+
+      assert has_element?(
+               view,
+               ~s(input[name="expense[expense_date]"][value="#{Date.utc_today()}"])
+             )
+
+      assert has_element?(view, ~s(input[name="lines[0][description]"][value="Paper"]))
+      assert has_element?(view, ~s(input[name="lines[1][description]"][value="Pens"]))
+      assert [_] = Finance.list_expenses!(opts)
+
+      view
+      |> form("#expense-form", %{"expense" => %{"description" => "Next quarter"}})
+      |> render_submit()
+
+      assert [copy] = Finance.list_expenses!(opts) |> Enum.reject(&(&1.id == source.id))
+      assert copy.description == "Next quarter"
+      assert copy.vendor_id == vendor.id
+      assert copy.category == "office"
+      assert copy.approval_status == :draft
+      refute copy.source_id == source.source_id
+      assert copy.payment_account_id == bank.id
+      refute copy.payment_method
+      assert Decimal.equal?(copy.amount, "65")
+
+      assert [first, second] =
+               Document.get_latest_document_version!(copy.id, opts).payload["lines"]
+
+      assert first["expense_account_id"] == account.id
+      assert second["expense_account_id"] == account.id
+      assert first["amount_includes_tax"] == true
+      assert second["amount_includes_tax"] == false
+      assert Finance.get_expense!(source.id, opts).description == "Quarterly supplies"
+    end
+
+    test "falls back to the header amount and account when no lines are stored", context do
+      source = create_covered_expense!(context, "No lines", true)
+      {:ok, view, _} = live(context.conn, ~p"/expenses/new?duplicate_from=#{source.id}")
+
+      assert has_element?(
+               view,
+               ~s(input[name="lines[0][expense_account_id]"][value="#{source.expense_account_id}"])
+             )
+
+      assert has_element?(view, ~s(input[name="lines[0][amount]"][value^="100"]))
     end
   end
 

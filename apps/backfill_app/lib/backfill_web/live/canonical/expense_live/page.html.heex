@@ -92,7 +92,7 @@
 
           <%= if @form_mode do %>
             <DetailPane.detail_pane
-              title={if @form_mode == :new, do: "New Expense", else: "Edit Expense"}
+              title={if @form_mode == :new, do: "#{@new_record_action} Expense", else: "Edit Expense"}
               breadcrumbs={[{"Expenses", ~p"/expenses"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -193,28 +193,21 @@
                         Approve
                       </button>
                     <% end %>
-                    <%= if @selected_expense.approval_status in [:pending_approval, :approved, :rejected] do %>
-                      <div class="dropdown dropdown-end">
-                        <button type="button" tabindex="0" class="btn btn-ghost btn-sm btn-square">
-                          <.icon name="hero-ellipsis-horizontal" class="size-5" />
-                        </button>
-                        <ul
-                          tabindex="0"
-                          class="dropdown-content menu p-2 shadow-lg bg-base-100 rounded-box w-48 z-30 border border-neutral"
+                    <RecordPage.actions_menu
+                      actor={@actor}
+                      duplicate_to={~p"/expenses/new?duplicate_from=#{@selected_expense.id}"}
+                    >
+                      <li :if={@selected_expense.approval_status in [:pending_approval, :approved, :rejected]}>
+                        <button
+                          type="button"
+                          phx-click="void_expense"
+                          data-confirm="Are you sure you want to void this expense?"
+                          class="text-warning"
                         >
-                          <li>
-                            <button
-                              type="button"
-                              phx-click="void_expense"
-                              data-confirm="Are you sure you want to void this expense?"
-                              class="text-warning"
-                            >
-                              <span class="hero-no-symbol size-4" /> Void
-                            </button>
-                          </li>
-                        </ul>
-                      </div>
-                    <% end %>
+                          <span class="hero-no-symbol size-4" /> Void
+                        </button>
+                      </li>
+                    </RecordPage.actions_menu>
                   </:core_actions>
 
                   <:overview_content>

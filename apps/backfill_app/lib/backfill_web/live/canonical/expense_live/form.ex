@@ -29,9 +29,12 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
   alias Backfill.Uploads
   alias BackfillWeb.Canonical.ExpenseLive.Data
   alias BackfillWeb.Components.LineItemsEditor
+  alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.ListPage.Parsing
   alias BackfillWeb.Live.Canonical.DocumentEditor
-  alias BackfillWeb.Live.Canonical.{DocumentFormHelpers, DocumentFormTotals}
+  alias BackfillWeb.Live.Canonical.DocumentFormHelpers
+  alias BackfillWeb.Live.Canonical.DocumentFormTotals
+  alias BackfillWeb.Live.Canonical.DocumentLineItems
 
   import BackfillWeb.Helpers.ListPage.Parsing, only: [presence: 1]
 
@@ -443,24 +446,43 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
     end
   end
 
+  def prefill_duplicate(socket, expense, lines) do
+    account_id =
+      AccountOptions.available_id(
+        socket.assigns.payment_account_options,
+        expense.payment_account_id
+      )
+
+    socket
+    |> DocumentEditor.prefill(expense_fields(expense), lines)
+    |> assign(:selected_vendor_id, expense.vendor_id)
+    |> assign(:payment_account_id, account_id)
+  end
+
+  defp expense_fields(expense) do
+    %{
+      "currency" => expense.currency,
+      "tax_amount" => expense.tax_amount && Decimal.to_string(expense.tax_amount),
+      "category" => expense.category,
+      "description" => expense.description
+    }
+  end
+
   def load_expense_for_edit(socket, expense_id) do
     tenant = socket.assigns.tenant
     actor = socket.assigns[:actor]
 
     case Finance.get_expense(expense_id, tenant: tenant.id, actor: actor) do
       {:ok, expense} ->
-        form_data = %{
-          "expense_date" =>
-            if(expense.expense_date || expense.document_date,
-              do: Date.to_iso8601(expense.expense_date || expense.document_date),
-              else: ""
-            ),
-          "currency" => expense.currency,
-          "tax_amount" => expense.tax_amount && Decimal.to_string(expense.tax_amount),
-          "category" => expense.category,
-          "description" => expense.description,
-          "payment_method" => expense.payment_method
-        }
+        form_data =
+          Map.merge(expense_fields(expense), %{
+            "expense_date" =>
+              if(expense.expense_date || expense.document_date,
+                do: Date.to_iso8601(expense.expense_date || expense.document_date),
+                else: ""
+              ),
+            "payment_method" => expense.payment_method
+          })
 
         line_items = load_line_items_for_edit(expense, actor)
 
@@ -520,18 +542,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
         end)
 
       _ ->
-        [
-          %{
-            "id" => Ash.UUID.generate(),
-            "line_number" => 1,
-            "amount" => expense.amount && Decimal.to_string(expense.amount),
-            "description" => expense.description || "",
-            "expense_account_id" => expense.expense_account_id,
-            "expense_account_code" => expense.expense_account_code,
-            "tax_amount" => expense.tax_amount && Decimal.to_string(expense.tax_amount),
-            "dimensions" => %{}
-          }
-        ]
+        [DocumentLineItems.header_line(expense)]
     end
   end
 
@@ -669,7 +680,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
         "tax_rate" => line["tax_rate"],
         "tax_status" => line["tax_status"],
         "tax_exempt_reason" => line["tax_exempt_reason"],
-        "amount_includes_tax" => line["amount_includes_tax"],
+        "amount_includes_tax" => DocumentFormHelpers.amount_includes_tax(line),
         "tax_details" => line["tax_details"] || [],
         "dimensions" => line["dimensions"] || %{}
       }

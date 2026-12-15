@@ -290,6 +290,113 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
     end
   end
 
+  describe "duplicate" do
+    test "duplicates an approved receipt with fresh line keys and no original identity", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      revenue = account_fixture(tenant, "revenue", "sales")
+      deposit = account_fixture(tenant, "asset", "bank")
+
+      source =
+        Backfill.FinanceFixtures.create_sales_receipt!(
+          %{
+            tenant_id: tenant.id,
+            source_id: "posted-receipt",
+            source_system: "qbo",
+            document_type: "finance.sales_receipt.qbo",
+            document_number: "SR-123",
+            description: "Quarterly support",
+            category: "services",
+            total_amount: Decimal.new("150.00"),
+            receipt_date: ~D[2025-02-03],
+            revenue_account_id: revenue.id,
+            deposit_account_id: deposit.id,
+            approval_status: :approved
+          },
+          tenant: tenant.id
+        )
+
+      key = Ecto.UUID.generate()
+
+      {:ok, original} =
+        create_version_from_payload(tenant.id, source.id, source.document_type, %{
+          "currency" => "USD",
+          "total_amount" => Decimal.new("150.00"),
+          "status" => "approved",
+          "lines" => [
+            %{
+              "line_key" => key,
+              "line_ref" => "original-ref",
+              "description" => "Service",
+              "quantity" => "2",
+              "unit_amount" => "75.00",
+              "amount" => "150.00"
+            }
+          ]
+        })
+
+      path = ~p"/sales-receipts/new?duplicate_from=#{source.id}"
+      {:ok, detail, _} = live(conn, ~p"/sales-receipts/#{source.id}")
+      assert has_element?(detail, ~s(.dropdown-content a[href="#{path}"]), "Duplicate")
+      {:ok, view, _} = live(conn, path)
+      assert has_element?(view, "#deposit-account-select-input[value='#{deposit.name} (bank)']")
+      assert [_] = Finance.list_sales_receipts!(opts)
+      assert has_element?(view, ~s(#sales-receipt-number[value=""]))
+      refute has_element?(view, ~s(#sales-receipt-form input[value="#{key}"]))
+      refute has_element?(view, ~s(#sales-receipt-form input[value="original-ref"]))
+
+      view |> form("#sales-receipt-form") |> render_submit()
+      assert_redirect(view, ~p"/sales-receipts")
+      [copy] = Enum.reject(Finance.list_sales_receipts!(opts), &(&1.id == source.id))
+      assert copy.source_id != source.source_id
+      assert is_nil(copy.document_number)
+      assert copy.approval_status == :draft
+      assert copy.receipt_date == Date.utc_today()
+      assert copy.description == source.description
+      assert copy.category == source.category
+      assert copy.revenue_account_id == revenue.id
+      assert copy.deposit_account_id == deposit.id
+      assert Decimal.equal?(copy.total_amount, source.total_amount)
+      version = Document.get_latest_document_version!(copy.id, opts)
+      assert [%{"line_key" => new_key, "description" => "Service"}] = version.payload["lines"]
+      assert {:ok, ^new_key} = Ecto.UUID.cast(new_key)
+      refute new_key == key
+      assert Document.get_latest_document_version!(source.id, opts).id == original.id
+    end
+
+    test "does not save a deposit account missing from the new form's choices", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      unavailable = account_fixture(tenant, "asset", "cash")
+
+      source =
+        Backfill.FinanceFixtures.create_sales_receipt!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: Ecto.UUID.generate(),
+            document_type: "finance.sales_receipt.manual",
+            currency: "USD",
+            receipt_date: Date.utc_today(),
+            total_amount: Decimal.new("50"),
+            deposit_account_id: unavailable.id
+          },
+          tenant: tenant.id
+        )
+
+      {:ok, view, _} = live(conn, ~p"/sales-receipts/new?duplicate_from=#{source.id}")
+      view |> form("#sales-receipt-form") |> render_submit()
+      assert_redirect(view, ~p"/sales-receipts")
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      [copy] = Enum.reject(Finance.list_sales_receipts!(opts), &(&1.id == source.id))
+      refute copy.deposit_account_id
+      assert Decimal.equal?(copy.total_amount, source.total_amount)
+    end
+  end
+
   describe "with sales receipts" do
     setup [:create_sales_receipt]
 

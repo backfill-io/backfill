@@ -31,6 +31,11 @@ defmodule BackfillWeb.Helpers.AccountOptions do
     Phoenix.Component.assign(socket, :account_options, options)
   end
 
+  @doc "Only prefill an account that the user can see and select in the new form."
+  def available_id(options, id) do
+    if Enum.any?(options, &(&1.id == id)), do: id
+  end
+
   @doc "Formats the tenant's bank and card accounts for cash document selectors."
   def cash_account_options(tenant_id, actor) do
     case Ash.read(DirectoryList.cash_accounts_query(tenant_id, actor)) do

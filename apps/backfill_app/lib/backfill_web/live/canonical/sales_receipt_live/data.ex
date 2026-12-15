@@ -3,7 +3,7 @@
 defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   @moduledoc false
 
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3]
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
   use BackfillWeb, :verified_routes
   alias Backfill.Domains.Finance
@@ -106,6 +106,24 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
         |> assign(:line_items, [])
         |> assign(:receipt_detail_calculation, nil)
     end
+  end
+
+  def prefill_duplicate(socket, receipt, lines) do
+    %{revenue_account_options: revenue, deposit_account_options: deposits} = socket.assigns
+
+    fields = %{
+      "currency" => receipt.currency,
+      "category" => receipt.category,
+      "description" => receipt.description
+    }
+
+    socket
+    |> DocumentEditor.prefill(fields, ensure_line_keys(lines))
+    |> assign(
+      customer_id: receipt.customer_id,
+      revenue_account_id: AccountOptions.available_id(revenue, receipt.revenue_account_id),
+      deposit_account_id: AccountOptions.available_id(deposits, receipt.deposit_account_id)
+    )
   end
 
   def load_sales_receipt_for_edit(socket, receipt_id) do

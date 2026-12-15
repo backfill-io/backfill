@@ -121,6 +121,12 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
           |> assign(:customer_id, nil)
           |> assign(:line_items, Data.ensure_line_keys([LineItemsEditor.initial_line_item()]))
           |> DocumentFormTotals.reset()
+          |> DocumentEditor.duplicate(
+            params,
+            &Finance.get_sales_receipt/2,
+            ~p"/sales-receipts",
+            &Data.prefill_duplicate/3
+          )
 
         :edit ->
           Data.load_sales_receipt_for_edit(socket, params["id"])

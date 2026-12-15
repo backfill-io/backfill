@@ -364,6 +364,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
 
   defp default_sales_receipt_form_data(currency) do
     %{
+      "document_number" => "",
       "receipt_date" => Date.to_iso8601(Date.utc_today()),
       "currency" => currency,
       "category" => "",
@@ -394,7 +395,9 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
     total = LineItemsEditor.calculate_total(assigns.line_items)
 
     payload =
-      Map.merge(identity, %{
+      identity
+      |> Map.merge(Map.take(params, ["document_number"]))
+      |> Map.merge(%{
         "document_date" => date,
         "effective_date" => date,
         "receipt_date" => date,
@@ -447,7 +450,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive do
       "source_id" => receipt.source_id || receipt.id,
       "source_system" => receipt.source_system || "manual",
       "connection_id" => receipt.connection_id,
-      "document_number" => receipt.document_number,
       "status" => to_string(receipt.approval_status || :draft)
     }
 

@@ -13,7 +13,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
-  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
@@ -93,7 +92,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
       |> DocumentDetail.assign_detail(detail, :selected_sales_receipt, receipt)
       |> assign(
         :page_title,
-        "Sales Receipt • #{receipt.receipt_number || Formatting.truncate_id(receipt.id)}"
+        "Sales Receipt • #{Views.sales_receipt_display(receipt)}"
       )
       |> DocumentDetail.assign_lines(detail, :line_items, :receipt_detail_calculation)
     else
@@ -118,6 +117,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
          ) do
       {:ok, receipt} ->
         form_data = %{
+          "document_number" => receipt.document_number,
           "receipt_date" =>
             if(receipt.receipt_date, do: Date.to_iso8601(receipt.receipt_date), else: ""),
           "currency" => receipt.currency,

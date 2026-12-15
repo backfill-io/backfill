@@ -234,6 +234,7 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
 
       accept([
         :receipt_number,
+        :document_number,
         :subsidiary_id,
         :amount,
         :total_amount,
@@ -260,6 +261,11 @@ defmodule Backfill.Resources.Finance.SalesReceipt do
         :billing_state,
         :billing_country_code
       ])
+
+      validate(attribute_equals(:approval_status, :draft),
+        where: [changing(:document_number)],
+        message: "Only draft sales receipts can be renumbered"
+      )
     end
 
     create :ingest do

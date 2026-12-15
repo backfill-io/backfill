@@ -27,7 +27,7 @@ defmodule BackfillWeb.Test.PayablesFixtures do
     Map.merge(ctx, %{first: first, second: second})
   end
 
-  defp issue_bill(%{actor: actor} = ctx, number) do
+  def issue_bill(%{actor: actor} = ctx, number, overrides \\ %{}) do
     attrs =
       Map.merge(document(ctx, number, "50.00", "2027-03-01"), %{
         "bill_date" => "2027-03-01",
@@ -37,7 +37,7 @@ defmodule BackfillWeb.Test.PayablesFixtures do
       })
 
     opts = command(actor, :create, ~D[2027-03-01])
-    {:ok, bill} = VendorBillWorkflow.process(actor.tenant, attrs, opts)
+    {:ok, bill} = VendorBillWorkflow.process(actor.tenant, Map.merge(attrs, overrides), opts)
 
     draft =
       Procurement.get_canonical_vendor_bill!(bill.document_id,

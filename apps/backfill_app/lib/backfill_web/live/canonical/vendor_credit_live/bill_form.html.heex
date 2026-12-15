@@ -1,0 +1,124 @@
+<%!-- Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only --%>
+<% bill = @bill_credit.bill %>
+<% bill_path = ~p"/vendor-bills/#{bill.id}" %>
+<DetailPane.detail_pane
+  title="Create Credit"
+  class="max-md:h-auto"
+  breadcrumbs={[{DocumentReference.label(bill, :vendor_bill), bill_path}]}
+  expanded={@detail_expanded}
+  wide={@detailed_credit?}
+  on_toggle_expand="toggle_detail_expand"
+  on_close="return_to_bill"
+>
+  <.form
+    for={@form}
+    id="vendor-credit-form"
+    phx-change="validate"
+    phx-submit="save"
+    phx-auto-recover="recover"
+    class="space-y-5 p-4"
+  >
+    <input type="hidden" name="_vendor_credit_form_command" value={@credit_form_command_token} />
+    <input type="hidden" name="vendor_credit[mode]" value={if @detailed_credit?, do: "detailed", else: "simple"} />
+    <div class="flex flex-wrap justify-between gap-3 rounded-lg border border-neutral bg-base-200/50 p-4">
+      <div>
+        <div class="font-semibold">{@bill_credit.vendor_name}</div>
+        <.link navigate={bill_path} class="text-sm text-primary hover:underline">
+          {DocumentReference.title(bill, :vendor_bill)}
+        </.link>
+      </div>
+      <div class="sm:text-right">
+        <div class="text-sm text-base-content/60">Balance due · {bill.currency}</div>
+        <div class="text-lg font-semibold tabular-nums">
+          {format_currency(@bill_credit.balance, bill.currency)}
+        </div>
+      </div>
+    </div>
+    <div :if={@credit_error} id="bill-credit-error" role="alert" class="alert alert-error text-sm">
+      {@credit_error}
+    </div>
+    <div :if={!@detailed_credit?}>
+      <label for="bill-credit-amount" class="mb-1 block text-sm font-medium">
+        Credit amount <span class="text-error">*</span>
+      </label>
+      <input
+        id="bill-credit-amount"
+        name="vendor_credit[amount]"
+        type="number"
+        inputmode="decimal"
+        min={FromBill.step(bill.currency)}
+        step={FromBill.step(bill.currency)}
+        max={Decimal.to_string(@bill_credit.balance, :normal)}
+        value={@form[:amount].value}
+        required
+        class="input input-bordered w-full tabular-nums"
+      />
+      <div :if={@bill_credit.account_name} class="mt-1 text-sm text-base-content/60">
+        Account · {@bill_credit.account_name}
+      </div>
+    </div>
+    <div>
+      <label for="bill-credit-reason" class="mb-1 block text-sm font-medium">
+        Reason <span class="font-normal text-base-content/60">(optional)</span>
+      </label>
+      <input
+        id="bill-credit-reason"
+        name="vendor_credit[description]"
+        type="text"
+        placeholder="e.g. Billing adjustment"
+        value={@form[:description].value}
+        class="input input-bordered w-full"
+      />
+    </div>
+    <button
+      :if={@bill_credit.simple}
+      id="credit-line-toggle"
+      type="button"
+      aria-expanded={to_string(@detailed_credit?)}
+      phx-click="toggle_credit_lines"
+      class="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+    >
+      <.icon name={if @detailed_credit?, do: "hero-chevron-up", else: "hero-chevron-down"} class="size-4" />
+      {if @detailed_credit?, do: "Use a single amount", else: "Enter detailed line items"}
+    </button>
+    <div :if={@detailed_credit?} class="space-y-3">
+      <p class="text-sm text-base-content/70">
+        <span :if={!@bill_credit.simple}>Review the accounts and allocations on this bill.</span>
+        Enter an amount for each line to credit. Leave the other amounts blank.
+      </p>
+      <LineItemsGrid.grid
+        id="vendor-credit-line-items-grid"
+        line_items={@line_items}
+        columns={LineItemsColumns.editor_columns(&LineItemsColumns.vendor_credit_columns/1, @dimensions_per_line,
+          items: @items, accounts: @account_options, classes: @classes, locations: @locations)}
+        visible_columns={@line_visible_columns}
+        optional_inputs={~w(item_id quantity rate)}
+        currency={bill.currency}
+        picker_open={@line_column_picker_open}
+        toggle_column_event="toggle_line_column"
+        toggle_column_picker_event="toggle_line_column_picker"
+        close_column_picker_event="close_line_column_picker"
+      />
+    </div>
+    <% remaining = FromBill.remaining(assigns) %>
+    <div :if={remaining} class="flex items-center justify-between gap-3 border-t border-neutral pt-4 text-sm" aria-live="polite">
+      <span>Balance after credit</span>
+      <span class="font-semibold tabular-nums">{format_currency(remaining, bill.currency)}</span>
+    </div>
+    <p class="text-sm text-base-content/70">
+      <%= if @bill_credit.draft? do %>
+        Approval is required. The bill balance will stay the same until you apply the approved credit.
+      <% else %>
+        The credit will be dated today and applied to this bill.
+      <% end %>
+    </p>
+  </.form>
+  <:footer>
+    <div class="flex justify-end gap-2">
+      <.link navigate={bill_path} class="btn btn-ghost btn-sm">Cancel</.link>
+      <button type="submit" form="vendor-credit-form" class="btn btn-primary btn-sm" phx-disable-with="Saving…">
+        {if @bill_credit.draft?, do: "Save Draft", else: "Create and Apply Credit"}
+      </button>
+    </div>
+  </:footer>
+</DetailPane.detail_pane>

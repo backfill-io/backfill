@@ -77,7 +77,9 @@
 
     <:detail>
       <%= if @form_mode do %>
+        <.bill_form :if={@bill_credit} {assigns} />
         <CreditEditorForm.editor
+          :if={!@bill_credit}
           kind={:vendor_credit}
           form_mode={@form_mode}
           expanded={@detail_expanded}

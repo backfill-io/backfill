@@ -6,7 +6,56 @@ defmodule BackfillWeb.Canonical.VendorCreditLiveLineGridTest do
   import Phoenix.Component, only: [to_form: 1]
 
   alias BackfillWeb.Canonical.VendorCreditLive
+  alias BackfillWeb.Canonical.VendorCreditLive.FromBill
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
+
+  describe "credit lines from an existing bill" do
+    test "uses the product's expense account and skips original amounts and calculation rows" do
+      accounts = [%{id: "default", slot: "expense"}, %{id: "supplies", slot: nil}]
+      item = %{id: "item", source_id: "catalog-id", expense_account_id: "supplies"}
+
+      purchase = %{
+        "product_id" => item.source_id,
+        "description" => "Supplies",
+        "amount" => "72",
+        "unit_amount" => "36",
+        "quantity" => "2",
+        "tax_amount" => "5",
+        "discount_amount" => "1",
+        "dimensions" => %{"location" => "West"}
+      }
+
+      tax = %{"line_type" => "tax", "amount" => "5"}
+      fee = %{"line_type" => "product", "metadata" => %{"calculation_owned" => true}}
+      detail = %{lines: [], payload: %{"lines" => [purchase, tax, fee]}}
+      assert [line] = FromBill.credit_lines(detail, accounts, [item])
+      assert line["item_id"] == item.id
+      assert line["account_id"] == "supplies"
+      assert line["amount"] == ""
+      assert line["rate"] == ""
+      assert line["quantity"] == "1"
+      refute line["discount_amount"]
+      refute line["tax_amount"]
+
+      assert FromBill.simple_line([line, line]) == %{
+               "account_id" => "supplies",
+               "dimensions" => %{"location" => "West"}
+             }
+
+      refute FromBill.simple_line([line, put_in(line, ["dimensions", "location"], "East")])
+    end
+
+    test "falls back for a header-only bill but requires review for missing products or accounts" do
+      accounts = [%{slot: "expense", id: "default"}]
+      header = %{lines: [], payload: %{}}
+      assert [%{"account_id" => "default"}] = FromBill.credit_lines(header, accounts, [])
+
+      for line <- [%{"product_id" => "unavailable"}, %{"account_id" => "inactive"}] do
+        detail = %{header | payload: %{"lines" => [line]}}
+        refute FromBill.simple_line(FromBill.credit_lines(detail, accounts, []))
+      end
+    end
+  end
 
   describe "line grid events" do
     test "toggles line-grid columns separately from list-page columns" do

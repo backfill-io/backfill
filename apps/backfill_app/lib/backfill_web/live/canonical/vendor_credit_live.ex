@@ -29,6 +29,7 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
   alias Backfill.Domains.Procurement
   alias Backfill.Inbound.Finance.VendorCreditWorkflow
   alias BackfillWeb.Canonical.VendorCreditLive.Data
+  alias BackfillWeb.Canonical.VendorCreditLive.FromBill
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.ActivityHelpers
@@ -38,6 +39,7 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
   alias BackfillWeb.Live.Canonical.DocumentLineItems
+  alias BackfillWeb.SettlementErrors
 
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_decimal: 1, parse_date: 1, presence: 1]
@@ -68,6 +70,7 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
       |> assign(:activity_timeline, [])
       |> assign(:related_documents, [])
       |> assign(:credit_vendor, nil)
+      |> assign(:bill_credit, nil)
       |> assign(:credit_line_items, [])
       |> assign(:vendor_filter, nil)
       |> assign(:account_options, [])
@@ -89,15 +92,20 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
   end
 
   defp load_page(params, socket) do
+    bill_id = if socket.assigns.live_action == :new, do: params["from_bill"]
+
     socket =
       socket
       |> __lp_ensure_list_loaded__(params)
       |> DocumentFormHelpers.load_editor_options(fn socket ->
-        socket
-        |> DocumentFormHelpers.load_item_and_dimension_options()
-        |> AccountOptions.load_account_options()
+        socket = DocumentFormHelpers.load_item_and_dimension_options(socket)
+        if bill_id, do: socket, else: AccountOptions.load_account_options(socket)
       end)
-      |> DocumentFormHelpers.prepare_credit_editor(params["id"], :vendor_credit_form_command)
+      |> DocumentFormHelpers.prepare_credit_editor(
+        bill_id || params["id"],
+        :vendor_credit_form_command
+      )
+      |> assign(:bill_credit, nil)
 
     socket =
       case socket.assigns.live_action do
@@ -119,9 +127,24 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
             "description" => ""
           })
           |> assign(:credit_vendor, nil)
+          |> open_bill_credit(bill_id)
       end
 
     {:noreply, socket}
+  end
+
+  defp open_bill_credit(socket, nil), do: socket
+
+  defp open_bill_credit(socket, id) do
+    case FromBill.open(socket, id) do
+      {:ok, socket} ->
+        socket
+
+      :error ->
+        socket
+        |> put_flash(:error, "Choose an approved bill with a balance due to create a credit.")
+        |> push_navigate(to: ~p"/vendor-bills")
+    end
   end
 
   @impl true
@@ -160,6 +183,19 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
       )
 
   @impl true
+  def handle_event("return_to_bill", _, %{assigns: %{bill_credit: %{bill: bill}}} = socket),
+    do: {:noreply, push_navigate(socket, to: ~p"/vendor-bills/#{bill.id}")}
+
+  def handle_event("toggle_credit_lines", _, %{assigns: %{bill_credit: %{}}} = socket),
+    do: {:noreply, FromBill.toggle(socket)}
+
+  def handle_event(
+        "validate",
+        %{"vendor_credit" => _} = params,
+        %{assigns: %{bill_credit: %{}}} = socket
+      ),
+      do: FromBill.validate(socket, params)
+
   def handle_event("validate", %{"vendor_credit" => params} = all_params, socket) do
     socket
     |> assign(:form, to_form(params))
@@ -187,6 +223,13 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
     do: DocumentFormTotals.handle_recalculate(socket, "VendorCredit", &build_calculation_draft/1)
 
   @impl true
+  def handle_event(
+        "save",
+        %{"vendor_credit" => _} = params,
+        %{assigns: %{bill_credit: %{}}} = socket
+      ),
+      do: save_bill_credit(socket, params)
+
   def handle_event("save", %{"vendor_credit" => params} = all_params, socket),
     do: DocumentEditor.require_party(socket, params, all_params, :vendor, &save_vendor_credit/3)
 
@@ -278,6 +321,53 @@ defmodule BackfillWeb.Canonical.VendorCreditLive do
       "vendor_credit:ui:lifecycle",
       "BackfillWeb.Canonical.VendorCreditLive:#{action}"
     )
+  end
+
+  defp save_bill_credit(socket, params) do
+    %{credit_form_command_key: key, bill_credit: source} = assigns = socket.assigns
+
+    provenance =
+      DocumentFormHelpers.command_provenance(
+        :create,
+        nil,
+        key,
+        "vendor_credit:ui:form",
+        "BackfillWeb.Canonical.VendorCreditLive:create"
+      )
+
+    with true <- params["_vendor_credit_form_command"] == assigns.credit_form_command_token,
+         {:prepared, {:ok, payload, opts}} <- {:prepared, FromBill.command(assigns, params)},
+         {:ok, %{document_id: id}} <-
+           VendorCreditWorkflow.process(
+             assigns.tenant,
+             payload,
+             [actor: assigns.actor, actor_provenance: provenance, quarantine?: false] ++ opts
+           ) do
+      {path, message} =
+        if source.draft? do
+          {~p"/vendor-credits/#{id}",
+           "Credit saved as a draft. Submit it for approval before applying it to the bill."}
+        else
+          {~p"/vendor-bills/#{source.bill.id}", "Vendor credit created and applied to the bill."}
+        end
+
+      {:noreply, socket |> put_flash(:success, message) |> push_navigate(to: path)}
+    else
+      false ->
+        DocumentFormHelpers.reject_form_recovery(socket, "Vendor credit")
+
+      {:prepared, {:error, message}} ->
+        {:noreply, assign(socket, :credit_error, message)}
+
+      {:error, reason} ->
+        message =
+          SettlementErrors.message(
+            reason,
+            "The credit could not be saved. Review the bill and try again."
+          )
+
+        {:noreply, assign(socket, :credit_error, message)}
+    end
   end
 
   defp save_vendor_credit(params, all_params, socket) do

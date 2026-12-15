@@ -15,6 +15,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
   """
   use BackfillWeb, :live_view
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.VendorLive.Views
   alias BackfillWeb.Live.Canonical.DocumentEditor
 
@@ -28,7 +29,6 @@ defmodule BackfillWeb.Canonical.VendorLive do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.ListConfigs.VendorListConfig
   alias BackfillWeb.Live.Canonical.DirectoryForm
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   use BackfillWeb.ListPage,
     config_module: VendorListConfig,
@@ -201,7 +201,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
       open_bill_count = VendorBalance.open_bill_count(tenant.id, vendor.id)
 
       socket
-      |> assign(:page_title, "Vendor • #{vendor.name || truncate_id(vendor.id)}")
+      |> assign(:page_title, "Vendor • #{RecordDisplay.label(vendor)}")
       |> assign(:selected_vendor, vendor)
       |> assign(:activity_timeline, [])
       |> assign(:vendor_bills, bills)
@@ -267,7 +267,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
         }
 
         socket
-        |> assign(:page_title, "Edit Vendor • #{vendor.name || truncate_id(vendor.id)}")
+        |> assign(:page_title, "Edit Vendor • #{RecordDisplay.label(vendor)}")
         |> DocumentEditor.edit_form(:selected_vendor, vendor, form_data)
 
       {:error, _} ->

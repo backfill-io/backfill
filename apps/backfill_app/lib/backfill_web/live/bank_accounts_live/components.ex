@@ -21,6 +21,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   import BackfillWeb.Components.CategorizeFormFields
   import BackfillWeb.Components.ListPage.DetailPane, only: [detail_pane: 1]
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Resources.Finance.BankReconciliation
   alias BackfillWeb.Components.DateRangePicker
   alias BackfillWeb.Components.FilterPanel
@@ -799,14 +800,6 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       |> assign(:has_matches, assigns.matching_bills != [])
 
     bill_match_panel_template(assigns)
-  end
-
-  defp payable_label(%{document_type: :vendor_bill, document: document}) do
-    document.document_number || document.source_id || "Vendor bill"
-  end
-
-  defp payable_label(%{document_type: :expense, document: document}) do
-    document.expense_number || document.description || document.source_id || "Expense"
   end
 
   defp format_date_short(nil), do: "—"

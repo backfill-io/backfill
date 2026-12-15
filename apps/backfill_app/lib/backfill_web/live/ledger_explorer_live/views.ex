@@ -9,6 +9,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   alias Phoenix.LiveView.JS
 
   alias Backfill.Cldr.Number, as: CldrNumber
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Components.DateRangePicker
   alias BackfillWeb.Components.ListPage.DetailPane
   alias BackfillWeb.Components.ListPage.DetailPaneFooter
@@ -351,11 +352,10 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                           if(txn.source_document, do: "text-base-content/70", else: "font-medium text-primary")
                         ]}
                       >
-                        Journal entry {txn.entry_number || String.slice(txn.entry_id, 0, 8)}
+                        Journal entry {RecordDisplay.label(Map.put(txn, :id, txn.entry_id))}
                       </.link>
-                      <div :if={txn.entry_memo || txn.line_memo} class="text-xs text-base-content/60">
-                        {txn.entry_memo || txn.line_memo}
-                      </div>
+                      <% memo = if RecordDisplay.reference(txn), do: txn.entry_memo || txn.line_memo, else: txn.line_memo %>
+                      <div :if={memo} class="text-xs text-base-content/60">{memo}</div>
                     </td>
                     <td class="px-3 py-2 text-right font-mono text-xs">
                       <%= if txn.debit_amount && Decimal.gt?(txn.debit_amount, 0) do %>
@@ -652,7 +652,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         <%= if @selected_entry do %>
           <DetailPane.detail_pane
             id="ledger-detail-pane"
-            title={"Entry ##{@selected_entry.entry_number || String.slice(@selected_entry.id, 0, 8)}"}
+            title={"Journal Entry • #{RecordDisplay.label(@selected_entry)}"}
             breadcrumbs={[{"Ledger", ~p"/ledger?view=entries"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -754,7 +754,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         </div>
       </td>
       <td class="px-4 py-3 text-sm text-base-content">
-        {@entry.entry_number || "-"}
+        {RecordDisplay.number(@entry) || "-"}
       </td>
       <td class="px-4 py-3 text-sm text-base-content truncate max-w-[200px]">
         {@entry.memo || "-"}
@@ -1144,7 +1144,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
           </div>
           <div>
             <dt class="text-base-content/60">Entry Number</dt>
-            <dd class="font-medium text-base-content">{@entry.entry_number || "-"}</dd>
+            <dd class="font-medium text-base-content">{RecordDisplay.number(@entry) || "-"}</dd>
           </div>
           <div>
             <dt class="text-base-content/60">Entry ID</dt>

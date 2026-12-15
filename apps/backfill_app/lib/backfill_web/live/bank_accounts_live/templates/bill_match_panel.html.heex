@@ -42,7 +42,7 @@
                 />
               </td>
               <td class="px-3 py-2">
-                <div class="font-medium">{payable_label(match)}</div>
+                <div class="font-medium">{RecordDisplay.label(match.document, include_amount: false)}</div>
                 <div class="text-xs text-base-content/50">
                   {match.vendor_name || "—"}
                   <span class="mx-1">•</span>

@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Views do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.BreakdownTab
   alias BackfillWeb.Components.JournalEntriesTab
@@ -101,7 +102,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Views do
         <:detail>
           <%= if @selected_payout do %>
             <DetailPane.detail_pane
-              title={@selected_payout.source_id || truncate_id(@selected_payout.id)}
+              title={RecordDisplay.label(@selected_payout)}
               breadcrumbs={[{"Payouts", ~p"/payouts"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -111,7 +112,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Views do
                   tenant={@tenant}
                   record={@selected_payout}
                   resource_type={:payout}
-                  display_id={truncate_id(@selected_payout.id)}
+                  display_id={RecordDisplay.label(@selected_payout)}
                   status={@selected_payout.status}
                   source={@selected_payout.source_system}
                   active_tab={@active_tab}
@@ -438,7 +439,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Views do
         <table class="w-full text-sm">
           <thead>
             <tr class="text-xs text-base-content/60 uppercase tracking-wider border-b border-neutral">
-              <th class="text-left pb-2">Source ID</th>
+              <th class="text-left pb-2">Payment</th>
               <th class="text-right pb-2">Amount</th>
               <th class="text-left pb-2">Status</th>
               <th class="text-left pb-2">Date</th>
@@ -452,7 +453,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Views do
                     navigate={~p"/payments/#{payment.id}"}
                     class="text-primary hover:underline font-mono text-xs"
                   >
-                    {payment.source_id || truncate_id(payment.id)}
+                    {RecordDisplay.label(payment)}
                   </.link>
                 </td>
                 <td class="py-2 text-right tabular-nums">

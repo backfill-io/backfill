@@ -23,6 +23,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
 
   require Ash.Query
   alias Ash.Query
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Document
   alias Backfill.Inbound.Finance.DepositWorkflow
@@ -339,7 +340,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
             label =
               [
                 Formatting.format_date(p.occurred_at),
-                p.source_id && Formatting.truncate_id(p.source_id),
+                RecordDisplay.reference(p),
                 p.payment_method,
                 Formatting.format_currency(p.amount, p.currency)
               ]
@@ -366,7 +367,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
             label =
               [
                 Formatting.format_date(r.receipt_date),
-                r.receipt_number || r.document_number,
+                RecordDisplay.reference(r),
                 r.customer_name,
                 Formatting.format_currency(r.amount || r.total_amount, r.currency)
               ]
@@ -389,7 +390,7 @@ defmodule BackfillWeb.Canonical.DepositLive do
     case Enum.find(socket.assigns.available_payments, &(&1.id == doc_id)) do
       %{record: p} ->
         description =
-          [p.payment_method, p.source_id && Formatting.truncate_id(p.source_id)]
+          [p.payment_method, RecordDisplay.reference(p)]
           |> Enum.reject(&is_nil/1)
           |> Enum.join(" - ")
 
@@ -405,13 +406,14 @@ defmodule BackfillWeb.Canonical.DepositLive do
     case Enum.find(socket.assigns.available_receipts, &(&1.id == doc_id)) do
       %{record: r} ->
         description =
-          [r.receipt_number || r.document_number, r.customer_name]
+          [RecordDisplay.reference(r), r.customer_name]
           |> Enum.reject(&is_nil/1)
           |> Enum.join(" - ")
 
         amount_val = r.amount || r.total_amount
         amount = if amount_val, do: Decimal.to_string(amount_val), else: ""
-        {description, amount, r.receipt_number || r.source_id, r.customer_id}
+        # Deposit provenance validates this value against the exact stored identifiers.
+        {description, amount, r.document_number || r.receipt_number || r.source_id, r.customer_id}
 
       nil ->
         {"", "", nil, nil}

@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.ExpenseLive.Data
   alias BackfillWeb.Canonical.ExpenseLive.EditorForm
   alias BackfillWeb.Canonical.ExpenseLive.Form
@@ -23,7 +24,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Views do
   import BackfillWeb.Components.StatusBadge
 
   import BackfillWeb.Helpers.Formatting,
-    only: [format_source: 1, format_currency: 2, format_datetime: 1, truncate_id: 1]
+    only: [format_source: 1, format_currency: 2, format_datetime: 1]
 
   embed_templates("page.html")
 
@@ -376,10 +377,6 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Views do
       </div>
     </div>
     """
-  end
-
-  defp expense_display(expense) do
-    expense.expense_number || truncate_id(expense.id)
   end
 
   defp truncate_text(nil, _), do: "-"

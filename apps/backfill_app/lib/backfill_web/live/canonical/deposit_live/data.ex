@@ -8,6 +8,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
   require Ash.Query
   alias Ash.Query
   alias Backfill.Documents.ListPage
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Banking
   alias Backfill.Finance.CashList
   alias Backfill.Finance.DirectoryList
@@ -16,7 +17,6 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
   alias BackfillWeb.Helpers.DocumentDetail
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.Helpers.ListPage.Pagination
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -142,7 +142,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_deposit, deposit)
-      |> assign(:page_title, "Deposit • #{deposit.document_number || truncate_id(deposit.id)}")
+      |> assign(:page_title, "Deposit • #{RecordDisplay.label(deposit)}")
       |> assign(:deposit_lines, deposit_lines)
       |> assign(:accounts, accounts)
       |> assign(

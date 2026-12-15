@@ -131,7 +131,7 @@
           <%= if @selected_sales_receipt do %>
             <DetailPane.detail_pane
               id="sales-receipt-detail-pane"
-              title={"Sales Receipt • #{sales_receipt_display(@selected_sales_receipt)}"}
+              title={"Sales Receipt • #{RecordDisplay.label(@selected_sales_receipt)}"}
               breadcrumbs={[{"Sales Receipts", ~p"/sales-receipts"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -142,7 +142,7 @@
                 tenant={@tenant}
                 record={@selected_sales_receipt}
                 resource_type={:sales_receipt}
-                display_id={sales_receipt_display(@selected_sales_receipt)}
+                display_id={RecordDisplay.label(@selected_sales_receipt)}
                 status={@selected_sales_receipt.approval_status}
                 source={@selected_sales_receipt.source_system}
                 active_tab={@active_tab}
@@ -236,7 +236,7 @@
       selected_records={@selected_records_for_modal}
       on_confirm="confirm_bulk_action"
       on_cancel="cancel_bulk_action"
-      record_display_fn={&sales_receipt_display/1}
+      record_display_fn={&RecordDisplay.label/1}
     />
   <% end %>
   <.live_component

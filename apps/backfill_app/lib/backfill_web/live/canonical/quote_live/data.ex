@@ -7,6 +7,7 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
   use BackfillWeb, :verified_routes
   alias Backfill.Documents.ListPage
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Procurement
   alias Backfill.Finance.SalesList
   alias BackfillWeb.Canonical.QuoteLive.Views
@@ -17,8 +18,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
 
   import BackfillWeb.Live.Canonical.DocumentFormHelpers,
     only: [load_customer: 3, get_customer_name: 2]
-
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -69,7 +68,7 @@ defmodule BackfillWeb.Canonical.QuoteLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_quote, quote)
-      |> assign(:page_title, "Quote • #{quote.document_number || truncate_id(quote.id)}")
+      |> assign(:page_title, "Quote • #{RecordDisplay.label(quote)}")
       |> assign(:quote_customer, customer)
       |> DocumentDetail.assign_lines(detail, :quote_line_items, :quote_detail_calculation)
     else

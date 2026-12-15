@@ -12,6 +12,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Data do
 
   alias Ash.Query
   alias Backfill.Documents.ListPage
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Stripe
   alias Backfill.Resources.Finance
   alias BackfillWeb.Helpers.DocumentDetail
@@ -51,10 +52,7 @@ defmodule BackfillWeb.Canonical.PayoutLive.Data do
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payout, payout)
-      |> assign(
-        :page_title,
-        "Payout • #{payout.source_id || BackfillWeb.Helpers.Formatting.truncate_id(payout.id)}"
-      )
+      |> assign(:page_title, "Payout • #{RecordDisplay.label(payout)}")
       |> assign(:linked_payments, linked_payments)
       |> assign(:payout_breakdown, nil)
       |> assign(

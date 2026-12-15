@@ -7,10 +7,10 @@ defmodule BackfillWeb.Components.BreakdownTab do
   """
   use Phoenix.Component
 
+  alias Backfill.Documents.RecordDisplay
   alias Phoenix.LiveView.JS
 
-  import BackfillWeb.Helpers.Formatting,
-    only: [format_currency: 2, truncate_id: 1]
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
 
   attr(:payout, :map, required: true)
   attr(:breakdown, :map, default: nil)
@@ -155,7 +155,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
           <table class="w-full text-sm">
             <thead>
               <tr class="text-xs text-base-content/60 uppercase tracking-wider">
-                <th class="text-left px-4 py-2">Source ID</th>
+                <th class="text-left px-4 py-2">Record</th>
                 <th class="text-right px-4 py-2">Amount</th>
                 <th class="text-left px-4 py-2">{@category.type_column_label}</th>
                 <th class="text-left px-4 py-2">Date</th>
@@ -205,7 +205,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.payments,
         fn p ->
           %{
-            display_id: p.source_id || truncate_id(p.id),
+            display_id: RecordDisplay.label(p),
             amount: p.amount,
             type_value: p.status || "-",
             date: format_date(p.occurred_at || p.inserted_at),
@@ -221,7 +221,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.refund_receipts,
         fn r ->
           %{
-            display_id: r.source_id || truncate_id(r.id),
+            display_id: RecordDisplay.label(r),
             amount: r.total_amount,
             type_value: r.status || "-",
             date: format_date(r.refund_date || r.inserted_at),
@@ -237,7 +237,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.stripe_fees,
         fn f ->
           %{
-            display_id: f.source_id || truncate_id(f.id),
+            display_id: RecordDisplay.label(f),
             amount: f.amount,
             type_value: f.fee_type || "-",
             date: format_date(f.inserted_at),
@@ -253,7 +253,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.disputes,
         fn d ->
           %{
-            display_id: d.source_id || truncate_id(d.id),
+            display_id: RecordDisplay.label(d),
             amount: d.amount,
             type_value: d.status || "-",
             date: format_date(d.created_at || d.inserted_at),
@@ -269,7 +269,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.adjustments,
         fn a ->
           %{
-            display_id: a.source_id || truncate_id(a.id),
+            display_id: RecordDisplay.label(a),
             amount: a.amount,
             type_value: a.adjustment_type || "-",
             date: format_date(a.inserted_at),
@@ -285,7 +285,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
         breakdown.transfers,
         fn t ->
           %{
-            display_id: t.source_id || truncate_id(t.id),
+            display_id: RecordDisplay.label(t),
             amount: t.amount,
             type_value: t.destination_account_id || "-",
             date: format_date(t.created_at || t.inserted_at),
@@ -305,7 +305,7 @@ defmodule BackfillWeb.Components.BreakdownTab do
           breakdown.contributions,
         fn r ->
           %{
-            display_id: Map.get(r, :source_id) || truncate_id(r.id),
+            display_id: RecordDisplay.label(r),
             amount: Map.get(r, :amount) || Map.get(r, :total_amount),
             type_value: other_type_label(r),
             date: format_date(Map.get(r, :created_at) || r.inserted_at),

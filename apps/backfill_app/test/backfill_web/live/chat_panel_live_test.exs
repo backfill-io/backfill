@@ -105,6 +105,32 @@ defmodule BackfillWeb.ChatPanelLiveTest do
     assert has_element?(panel, "#assistant-panel.hidden")
   end
 
+  test "receipt context shows the same number as the record page", context do
+    actor = Actor.new(context.user, context.tenant, context.tenant_user)
+    {:ok, _} = Tenants.update_tenant(context.tenant, %{assistant_enabled: true}, actor: actor)
+
+    receipt =
+      Backfill.FinanceFixtures.create_sales_receipt!(
+        %{
+          tenant_id: context.tenant.id,
+          source_system: "manual",
+          source_id: "register-42",
+          document_number: "SR-123",
+          description: "In-store sale",
+          total_amount: Decimal.new("40"),
+          receipt_date: ~D[2026-07-28]
+        },
+        tenant: context.tenant.id
+      )
+
+    {:ok, panel, _} =
+      live_isolated(context.conn, BackfillWeb.ChatPanelLive, session: get_session(context.conn))
+
+    render_click(panel, "open")
+    render_click(panel, "context", %{"type" => "sales_receipt", "id" => receipt.id})
+    assert has_element?(panel, "#assistant-context", "SR-123")
+  end
+
   test "history remains available after record context changes", context do
     actor = Actor.new(context.user, context.tenant, context.tenant_user)
     {:ok, _} = Tenants.update_tenant(context.tenant, %{assistant_enabled: true}, actor: actor)

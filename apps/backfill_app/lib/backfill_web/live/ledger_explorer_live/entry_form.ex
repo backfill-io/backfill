@@ -16,6 +16,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
     router: BackfillWeb.Router
 
   alias Backfill.Actor
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Ledger
   alias Backfill.Inbound.Finance.JournalEntryWorkflow
   alias Backfill.Ledger.PeriodLock
@@ -116,7 +117,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
           |> assign(:panel_mode, :edit)
           |> assign(
             :page_title,
-            "Edit Journal Entry • #{entry.entry_number || String.slice(entry.id, 0, 8)}"
+            "Edit Journal Entry • #{RecordDisplay.label(entry)}"
           )
           |> assign(:form_data, form_data)
           |> assign(:form_lines, form_lines)
@@ -172,7 +173,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
         |> assign(:panel_mode, :duplicate)
         |> assign(
           :page_title,
-          "Duplicate Journal Entry • #{entry.entry_number || String.slice(entry.id, 0, 8)}"
+          "Duplicate Journal Entry • #{RecordDisplay.label(entry)}"
         )
         |> assign(:form_data, form_data)
         |> assign(:form_lines, form_lines)

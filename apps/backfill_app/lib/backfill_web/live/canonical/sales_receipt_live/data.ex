@@ -6,6 +6,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
   use BackfillWeb, :verified_routes
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
   alias Backfill.Finance.SalesList
@@ -92,7 +93,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLive.Data do
       |> DocumentDetail.assign_detail(detail, :selected_sales_receipt, receipt)
       |> assign(
         :page_title,
-        "Sales Receipt • #{Views.sales_receipt_display(receipt)}"
+        "Sales Receipt • #{RecordDisplay.label(receipt)}"
       )
       |> DocumentDetail.assign_lines(detail, :line_items, :receipt_detail_calculation)
     else

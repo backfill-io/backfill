@@ -5,6 +5,7 @@ defmodule BackfillWeb.Components.BreakdownTabTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backfill.Resources.Finance.Payment
   alias BackfillWeb.Components.BreakdownTab
 
   defp empty_breakdown do
@@ -170,6 +171,22 @@ defmodule BackfillWeb.Components.BreakdownTabTest do
   end
 
   describe "category rendering" do
+    test "shows a payment reference and refund number while keeping the payment route" do
+      payment = struct!(Payment, payment_record(%{metadata: %{"reference_number" => "CHECK-24"}}))
+
+      breakdown = %{
+        empty_breakdown()
+        | payments: [payment],
+          refund_receipts: [refund_record(%{document_number: "RF-13"})]
+      }
+
+      html = render_component(&BreakdownTab.render/1, payout: base_payout(), breakdown: breakdown)
+
+      assert html =~ ~s(href="/payments/ch_abc")
+      assert html =~ "CHECK-24"
+      assert html =~ "RF-13"
+    end
+
     test "renders category with label and count" do
       breakdown = %{
         empty_breakdown()

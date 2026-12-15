@@ -37,6 +37,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLiveTest do
           tenant_id: tenant.id,
           source_system: "manual",
           source_id: "bp-#{System.unique_integer([:positive])}",
+          payment_number: "BP-018",
           vendor_id: vendor.source_id,
           amount: Decimal.new("250.00"),
           currency: "USD",
@@ -116,6 +117,16 @@ defmodule BackfillWeb.Canonical.BillPaymentLiveTest do
 
   describe "selection" do
     setup [:create_bill_payment]
+
+    test "the payment number identifies the bill payment in the list and detail pane", %{
+      conn: conn,
+      bill_payment: payment
+    } do
+      {:ok, view, _html} = live(conn, ~p"/bill-payments/#{payment.id}")
+      assert has_element?(view, "#payments-table-row-#{payment.id} td", "BP-018")
+      assert page_title(view) =~ "BP-018"
+      assert has_element?(view, "#detail-pane h2", "BP-018")
+    end
 
     test "row selection and closing the pane keep the filtered payment list", %{
       conn: conn,

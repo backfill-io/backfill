@@ -14,6 +14,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
   """
   use BackfillWeb, :live_view
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Helpers.ListPage.Events
 
   alias Backfill.Domains.Finance
@@ -22,7 +23,6 @@ defmodule BackfillWeb.Canonical.ItemLive do
   alias BackfillWeb.Canonical.ItemLive.Views
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.ActivityHelpers
-  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.Helpers.ListPage.Mount
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Helpers.ListPage.UrlState
@@ -113,7 +113,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
          ) do
       {:ok, item} ->
         socket
-        |> assign(:page_title, "Edit Item • #{item.name || Formatting.truncate_id(item.id)}")
+        |> assign(:page_title, "Edit Item • #{RecordDisplay.label(item)}")
         |> assign(:panel_mode, :edit)
         |> assign(:selected_id, item.id)
         |> assign(:item, item)
@@ -139,7 +139,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
          ) do
       {:ok, item} ->
         socket
-        |> assign(:page_title, "Item • #{item.name || Formatting.truncate_id(item.id)}")
+        |> assign(:page_title, "Item • #{RecordDisplay.label(item)}")
         |> assign(:panel_mode, :view)
         |> assign(:selected_id, item.id)
         |> assign(:item, item)

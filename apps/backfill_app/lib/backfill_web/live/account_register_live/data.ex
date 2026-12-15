@@ -19,6 +19,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
     router: BackfillWeb.Router
 
   alias Backfill.Connectors.Csv.Exports
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Ledger.BalanceAdjustment
   alias Backfill.Ledger.Explorer
@@ -240,7 +241,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
         |> assign(:selected_entry, entry)
         |> assign(
           :page_title,
-          "Journal Entry • #{entry.entry_number || String.slice(entry.id, 0, 8)}"
+          "Journal Entry • #{RecordDisplay.label(entry)}"
         )
     end
   end
@@ -273,7 +274,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
 
   defp account_display_name(%{name: name}) when is_binary(name) and name != "", do: name
   defp account_display_name(%{code: code}) when is_binary(code) and code != "", do: code
-  defp account_display_name(%{id: id}) when is_binary(id), do: String.slice(id, 0, 8)
+  defp account_display_name(%{id: _} = account), do: RecordDisplay.label(account)
   defp account_display_name(_account), do: "Account"
 
   defp date_to_string(%Date{} = date), do: Date.to_iso8601(date)

@@ -19,6 +19,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
 
   alias Backfill.Actor
   alias Backfill.Connectors.Csv.Exports
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.{Ledger, Platform}
   alias Backfill.Inbound.Finance.JournalEntryWorkflow
   alias Backfill.Ledger.Explorer
@@ -394,7 +395,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
         |> assign(:editing_memo, false)
         |> assign(
           :page_title,
-          "Journal Entry • #{entry.entry_number || String.slice(entry.id, 0, 8)}"
+          "Journal Entry • #{RecordDisplay.label(entry)}"
         )
     end
   end

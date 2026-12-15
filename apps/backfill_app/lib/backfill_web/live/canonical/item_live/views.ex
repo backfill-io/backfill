@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.ItemLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.ItemLive.EditorForm
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.ListPage.BulkActionModal
@@ -30,8 +31,8 @@ defmodule BackfillWeb.Canonical.ItemLive.Views do
   end
 
   defp panel_title(:new, _item), do: "New Item"
-  defp panel_title(:edit, item), do: "Edit #{item.name}"
-  defp panel_title(:view, item), do: item.name
+  defp panel_title(:edit, item), do: "Edit #{RecordDisplay.label(item)}"
+  defp panel_title(:view, item), do: RecordDisplay.label(item)
   defp panel_title(_, _), do: "Item"
 
   # ============================================================================
@@ -217,7 +218,7 @@ defmodule BackfillWeb.Canonical.ItemLive.Views do
 
   defp item_cell(%{column: "name"} = assigns) do
     ~H"""
-    <span class="font-medium text-base-content">{@item.name}</span>
+    <span class="font-medium text-base-content">{RecordDisplay.label(@item)}</span>
     <p :if={@item.description} class="text-xs text-base-content/60 truncate max-w-xs">
       {@item.description}
     </p>
@@ -343,10 +344,6 @@ defmodule BackfillWeb.Canonical.ItemLive.Views do
   defp format_group_label("source_system", key), do: key
   defp format_group_label("active", key), do: key
   defp format_group_label(_, key), do: key || "Unknown"
-
-  defp item_display(item) do
-    item.name || Formatting.truncate_id(item.id)
-  end
 
   defp group_records(records, nil), do: records
 

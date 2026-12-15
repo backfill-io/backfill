@@ -3,6 +3,7 @@
 defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
   @moduledoc false
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Components.LineItemsEditor
 
   import Phoenix.Component, only: [assign: 3, to_form: 1]
@@ -15,7 +16,6 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Live.Canonical.DocumentLineItems
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [load_customer: 3]
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   # ============================================================================
   # Data Loading
@@ -61,7 +61,7 @@ defmodule BackfillWeb.Canonical.RefundReceiptLive.Data do
       |> DocumentDetail.assign_detail(detail, :selected_refund_receipt, receipt)
       |> assign(
         :page_title,
-        "Refund Receipt • #{receipt.document_number || truncate_id(receipt.id)}"
+        "Refund Receipt • #{RecordDisplay.label(receipt)}"
       )
       |> assign(:refund_customer, customer)
       |> DocumentDetail.assign_lines(

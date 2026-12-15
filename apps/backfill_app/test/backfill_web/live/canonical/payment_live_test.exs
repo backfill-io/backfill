@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
   require Ash.Query
 
   alias Backfill.{Actor, DataCase, Repo, TenantsFixtures}
+  alias Backfill.Documents.Versioning
   alias Backfill.Domains.{Finance, Ledger, Platform}
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Resources.{CanonicalMutation, LedgerMutationGroup}
@@ -101,7 +102,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
   end
 
   # Helper to create payment for tests
-  defp create_payment(%{tenant: tenant}) do
+  defp create_payment(%{tenant: tenant} = context) do
     {:ok, payment} =
       create_canonical_payment(
         %{
@@ -110,6 +111,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
             "source_system" => "test",
             "source_id" => "pmt-#{System.unique_integer([:positive])}",
             "payment_number" => "PMT-TEST-001",
+            "metadata" => context[:payment_metadata] || %{},
             "payment_type" => "received",
             "status" => "completed",
             "currency" => "USD",
@@ -334,10 +336,41 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
       assert html =~ "Payments" or html =~ payment.payment_number
     end
 
-    test "shows payment detail pane with breadcrumbs", %{conn: conn, payment: payment} do
-      {:ok, _view, html} = live(conn, ~p"/payments?id=#{payment.id}")
+    test "uses the payment source ID when no reference was supplied", %{
+      conn: conn,
+      payment: payment
+    } do
+      {:ok, view, _html} = live(conn, ~p"/payments/#{payment.id}")
 
-      assert html =~ "Payments"
+      assert page_title(view) =~ payment.source_id
+      assert has_element?(view, "#detail-pane h2", payment.source_id)
+      assert has_element?(view, "#payment-show h1", payment.source_id)
+    end
+
+    @tag payment_metadata: %{"reference_number" => "CHECK-77"}
+    test "uses the latest reference before metadata in the payment list and headings", %{
+      conn: conn,
+      tenant: tenant,
+      payment: payment
+    } do
+      {:ok, initial, _html} = live(conn, ~p"/payments/#{payment.id}")
+      assert has_element?(initial, "#payments-table-row-#{payment.id} td", "CHECK-77")
+      assert has_element?(initial, "#payment-show h1", "CHECK-77")
+
+      assert {:ok, _} =
+               Versioning.create_version(payment, "finance.payment", tenant.id,
+                 payload_map: %{
+                   "amount" => Decimal.to_string(payment.amount),
+                   "currency" => payment.currency,
+                   "reference_number" => "CHECK-78"
+                 }
+               )
+
+      {:ok, view, _html} = live(conn, ~p"/payments/#{payment.id}")
+      assert has_element?(view, "#payments-table-row-#{payment.id} td", "CHECK-78")
+      assert page_title(view) =~ "CHECK-78"
+      assert has_element?(view, "#detail-pane h2", "CHECK-78")
+      assert has_element?(view, "#payment-show h1", "CHECK-78")
     end
 
     test "closes detail pane", %{conn: conn, payment: payment} do

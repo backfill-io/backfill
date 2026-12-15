@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.QuoteLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Components.DocumentTable
   alias BackfillWeb.Components.ListPage.BulkActionModal
   alias BackfillWeb.Components.ListPage.DataTable
@@ -27,9 +28,6 @@ defmodule BackfillWeb.Canonical.QuoteLive.Views do
   import BackfillWeb.Components.StatusBadge
 
   import BackfillWeb.Helpers.RelatedDocuments, only: [has_fulfilling_edge?: 1]
-
-  import BackfillWeb.Helpers.Formatting,
-    only: [truncate_id: 1]
 
   embed_templates("page.html")
 
@@ -101,9 +99,5 @@ defmodule BackfillWeb.Canonical.QuoteLive.Views do
     else
       quote.approval_status
     end
-  end
-
-  defp quote_display(quote) do
-    quote.document_number || truncate_id(quote.id)
   end
 end

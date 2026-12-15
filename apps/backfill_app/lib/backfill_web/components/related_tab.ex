@@ -146,12 +146,6 @@ defmodule BackfillWeb.Components.RelatedTab do
 
   defp withdrawn_settlement?(_edge), do: false
 
-  defp primary_label("expense", summary),
-    do: DocumentReference.visible(summary[:expense_number]) || "Expense"
-
-  defp primary_label("bank_transaction", summary),
-    do: summary[:merchant_name] || summary[:description] || "Bank Transaction"
-
   defp primary_label(type, summary) do
     [humanize_doc_type(type), DocumentReference.reference(summary)]
     |> Enum.reject(&is_nil/1)
@@ -189,7 +183,13 @@ defmodule BackfillWeb.Components.RelatedTab do
     do: present_metadata([format_date(summary[:occurred_at]), payment_method(summary)])
 
   defp metadata_for("expense", summary),
-    do: present_metadata([format_date(summary[:expense_date])])
+    do: present_metadata([format_date(summary[:expense_date]), summary[:vendor_name]])
+
+  defp metadata_for("sales_receipt", summary),
+    do: present_metadata([format_date(summary[:receipt_date]), summary[:customer_name]])
+
+  defp metadata_for("refund_receipt", summary),
+    do: present_metadata([format_date(summary[:refund_date])])
 
   defp metadata_for("vendor_bill", summary),
     do: present_metadata([format_date(summary[:bill_date])])
@@ -198,7 +198,11 @@ defmodule BackfillWeb.Components.RelatedTab do
     do: present_metadata([format_date(summary[:payment_date]), payment_method(summary)])
 
   defp metadata_for("bank_transaction", summary),
-    do: present_metadata([format_date(summary[:document_date])])
+    do:
+      present_metadata([
+        format_date(summary[:document_date]),
+        summary[:merchant_name] || summary[:description]
+      ])
 
   defp metadata_for("quote", summary),
     do: present_metadata([format_date(summary[:issued_at]), summary[:customer_name]])
@@ -279,6 +283,8 @@ defmodule BackfillWeb.Components.RelatedTab do
 
   # Generate link paths for supported document types
   defp doc_link_path("payment", doc_id, _summary), do: ~p"/payments/#{doc_id}"
+  defp doc_link_path("sales_receipt", doc_id, _summary), do: ~p"/sales-receipts/#{doc_id}"
+  defp doc_link_path("refund_receipt", doc_id, _summary), do: ~p"/refund-receipts/#{doc_id}"
   defp doc_link_path("invoice", doc_id, _summary), do: ~p"/invoices/#{doc_id}"
   defp doc_link_path("expense", doc_id, _summary), do: ~p"/expenses/#{doc_id}"
   defp doc_link_path("vendor_bill", doc_id, _summary), do: ~p"/vendor-bills/#{doc_id}"
@@ -298,6 +304,8 @@ defmodule BackfillWeb.Components.RelatedTab do
   defp doc_link_path(_, doc_id, _summary), do: "##{doc_id}"
 
   defp humanize_doc_type("payment"), do: "Payment"
+  defp humanize_doc_type("sales_receipt"), do: "Sales Receipt"
+  defp humanize_doc_type("refund_receipt"), do: "Refund Receipt"
   defp humanize_doc_type("invoice"), do: "Invoice"
   defp humanize_doc_type("expense"), do: "Expense"
   defp humanize_doc_type("vendor_bill"), do: "Vendor Bill"

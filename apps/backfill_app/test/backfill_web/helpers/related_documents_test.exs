@@ -29,6 +29,8 @@ defmodule BackfillWeb.Helpers.RelatedDocumentsTest do
             source_system: "manual",
             source_id: "sr-rel-#{System.unique_integer([:positive])}",
             document_type: "finance.sales_receipt.manual",
+            document_number: "SR-101",
+            receipt_number: "LEGACY-101",
             currency: "USD",
             total_amount: Decimal.new("150.00"),
             receipt_date: ~D[2026-04-01],
@@ -71,6 +73,7 @@ defmodule BackfillWeb.Helpers.RelatedDocumentsTest do
 
       assert length(related) == 1
       [doc] = related
+      assert doc.summary.document_number == "SR-101"
       assert doc.summary.currency == "USD"
       assert doc.summary.status == :approved
     end

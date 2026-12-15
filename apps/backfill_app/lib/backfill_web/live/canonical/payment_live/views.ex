@@ -68,7 +68,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   defp cell_content(%{column: "payment_number"} = assigns) do
     ~H"""
-    <span class="font-medium">{DocumentReference.reference(@payment_row) || payment_display(@payment)}</span>
+    <span class="font-medium">{payment_display(@payment, @payment_row)}</span>
     """
   end
 
@@ -588,7 +588,9 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
 
   defp humanize(key), do: to_string(key)
 
-  def payment_display(payment), do: DocumentReference.label(payment, :payment)
+  defp payment_display(payment, row) do
+    DocumentReference.label(payment, :payment, reference_number: row["reference_number"])
+  end
 
   defp customer_label(%{customer: %{name: name, email: email}}) do
     DocumentReference.visible(name) || DocumentReference.visible(email) || "Customer"

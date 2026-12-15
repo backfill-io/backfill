@@ -111,6 +111,37 @@ defmodule BackfillWeb.Components.RelatedTabTest do
       assert html =~ "invoice-1"
     end
 
+    test "uses business references as labels and canonical IDs as destinations" do
+      for {type, path, summary, expected} <- [
+            {"bill_payment", "bill-payments", %{payment_number: "BP-12"}, "BP-12"},
+            {"payment", "payments", %{reference_number: "WIRE-42"}, "WIRE-42"},
+            {"sales_receipt", "sales-receipts", %{receipt_number: "SR-12"}, "SR-12"},
+            {"refund_receipt", "refund-receipts", %{document_number: "RR-5"}, "RR-5"}
+          ] do
+        id = Ecto.UUID.generate()
+
+        edge = %{
+          source_document_id: "parent",
+          source_document_type: "invoice",
+          target_document_id: id,
+          target_document_type: type,
+          edge_type: :relates_to,
+          summary: Map.put(summary, :source_id, "provider-123")
+        }
+
+        html =
+          render_component(&RelatedTab.render/1,
+            related: [edge],
+            document_id: "parent",
+            document_type: "invoice"
+          )
+
+        assert html =~ expected
+        assert html =~ ~s(href="/#{path}/#{id}")
+        refute html =~ "provider-123"
+      end
+    end
+
     test "renders link for supported document types" do
       edges = [
         %{

@@ -57,6 +57,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
      |> assign(:journal_entries, [])
      |> assign(:activity_timeline, [])
      |> assign(:related_documents, [])
+     |> assign(:payment_label, nil)
      |> assign(:payment_allocations, [])
      |> assign(:payment_form_command_key, form_command_key)
      |> assign(

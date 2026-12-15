@@ -118,6 +118,9 @@ defmodule BackfillWeb.Canonical.BankTransferLiveTest do
     render_patch(view, ~p"/transfers/#{transfer.id}")
     refute has_element?(view, "#transfer-form")
     assert :sys.get_state(view.pid).socket.assigns.selected_transfer.id == transfer.id
+    assert page_title(view) =~ transfer.source_id
+    assert has_element?(view, "#transfers-table-row-#{transfer.id} td", transfer.source_id)
+    assert has_element?(view, "#detail-pane h1", transfer.source_id)
 
     restricted =
       Phoenix.Component.assign(

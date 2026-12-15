@@ -73,17 +73,12 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
           actor: socket.assigns[:actor]
         )
 
-      reference = %{
-        source_id: payment.source_id,
-        reference_number:
-          detail.payload["reference_number"] || payment.metadata["reference_number"],
-        occurred_at: payment.occurred_at
-      }
+      opts = [reference_number: detail.payload["reference_number"]]
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_payment, payment)
-      |> assign(:page_title, DocumentReference.title(reference, :payment))
-      |> assign(:payment_label, DocumentReference.label(reference, :payment))
+      |> assign(:page_title, DocumentReference.title(payment, :payment, opts))
+      |> assign(:payment_label, DocumentReference.label(payment, :payment, opts))
       |> assign(:payment_allocations, allocations)
       |> assign(
         :payment_detail_calculation,
@@ -94,6 +89,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
         socket
         |> assign(:page_title, "Payments")
         |> assign(:selected_payment, nil)
+        |> assign(:payment_label, nil)
         |> assign(:payment_detail_calculation, nil)
     end
   end

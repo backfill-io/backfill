@@ -5,6 +5,7 @@ defmodule BackfillWeb.Helpers.DocumentReference do
   Display references for accounting documents. Canonical IDs are for links only.
   """
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Helpers.Formatting
 
   @types %{
@@ -16,17 +17,15 @@ defmodule BackfillWeb.Helpers.DocumentReference do
     credit_memo: {"Credit memo", :issued_at}
   }
 
-  @opaque_id ~r/^(?:[a-z0-9_.-]+[-_:])?(?:[0-9a-f]{32,}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{8}(?:\.{2,3}|…))$/i
-
   @doc "Prefer document numbers and readable external references, then the type and date."
-  def label(record, type) do
-    reference(record) || dated_label(record, type)
+  def label(record, type, opts \\ []) do
+    reference(record, opts) || dated_label(record, type)
   end
 
-  def title(record, type) do
+  def title(record, type, opts \\ []) do
     {name, _} = Map.fetch!(@types, type)
 
-    case reference(record) do
+    case reference(record, opts) do
       nil -> dated_label(record, type)
       number -> "#{name} • #{number}"
     end
@@ -42,18 +41,11 @@ defmodule BackfillWeb.Helpers.DocumentReference do
     end
   end
 
-  def reference(record) do
-    Enum.find_value([:document_number, :payment_number, :reference_number, :source_id], fn key ->
-      visible(field(record, key))
-    end)
+  def reference(record, opts \\ []) do
+    if is_map(record), do: RecordDisplay.reference(record, opts)
   end
 
-  def visible(value) when is_binary(value) do
-    value = String.trim(value)
-    unless value == "" or Regex.match?(@opaque_id, value), do: value
-  end
-
-  def visible(_value), do: nil
+  defdelegate visible(value), to: RecordDisplay, as: :identifier
 
   defp field(record, key) when is_map(record),
     do: Map.get(record, key) || Map.get(record, Atom.to_string(key))

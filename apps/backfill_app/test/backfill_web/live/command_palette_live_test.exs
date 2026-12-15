@@ -7,6 +7,7 @@ defmodule BackfillWeb.CommandPaletteLiveTest do
 
   alias Backfill.Accounts.Authentication
   alias Backfill.AccountsFixtures
+  alias Backfill.FinanceFixtures
   alias Backfill.Policies.AccountingPolicy
   alias Backfill.Repo
   alias Backfill.Resources.Finance.Invoice
@@ -135,6 +136,103 @@ defmodule BackfillWeb.CommandPaletteLiveTest do
         render_hook(view, "search", %{"query" => query})
         refute has_element?(view, "[role=option]", number)
       end
+    end
+
+    test "receipt search always shows the document number and opens the canonical record", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      receipt =
+        FinanceFixtures.create_sales_receipt!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "manual",
+            source_id: "register-sale-716",
+            document_number: "SR-716",
+            receipt_number: "alternate-716",
+            total_amount: 40,
+            receipt_date: ~D[2026-03-09]
+          },
+          tenant: tenant.id
+        )
+
+      {view, _html} = mount_command_palette(conn, tenant)
+      render_hook(view, "open", %{})
+
+      for query <- [receipt.source_id, receipt.receipt_number, receipt.id] do
+        render_hook(view, "search", %{"query" => query})
+        assert has_element?(view, "[role=option]", "SR-716")
+      end
+
+      render_hook(view, "confirm", %{})
+      path = "/sales-receipts/#{receipt.id}"
+      assert_push_event(view, "navigate", %{path: ^path})
+    end
+
+    test "search and recent invoices use the same date and amount for generated identifiers", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      generated = "ui-" <> String.duplicate("a", 64)
+
+      create_document(tenant.id, %{
+        source_id: generated,
+        document_number: generated,
+        document_date: ~D[2026-03-09],
+        total_amount: Decimal.new("123.45")
+      })
+
+      {view, _html} = mount_command_palette(conn, tenant)
+      render_hook(view, "open", %{})
+      render_hook(view, "switch_tab", %{"tab" => "invoices"})
+      assert has_element?(view, "[role=option]", "Mar 09, 2026 · USD 123.45")
+
+      render_hook(view, "search", %{"query" => generated})
+      assert has_element?(view, "[role=option]", "Mar 09, 2026 · USD 123.45")
+    end
+
+    test "payment results show the payment reference and bill payment number", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      FinanceFixtures.create_canonical_payment!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{
+            source_id: "palette-incoming-761",
+            amount: 40,
+            currency: "USD",
+            status: "completed",
+            metadata: %{"reference_number" => "CHECK-761"}
+          }
+        },
+        tenant: tenant.id
+      )
+
+      FinanceFixtures.create_canonical_bill_payment!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "manual",
+          source_id: "palette-outgoing-762",
+          payment_number: "BP-762",
+          vendor_id: "vendor-762",
+          amount: 42,
+          currency: "USD"
+        },
+        tenant: tenant.id
+      )
+
+      {view, _html} = mount_command_palette(conn, tenant)
+      render_hook(view, "open", %{})
+      render_hook(view, "search", %{"query" => "palette-"})
+      assert has_element?(view, "[role=option]", "CHECK-761")
+      assert has_element?(view, "[role=option]", "BP-762")
+
+      render_hook(view, "search", %{"query" => "CHECK-761"})
+      assert has_element?(view, "[role=option]", "CHECK-761")
+
+      render_hook(view, "search", %{"query" => "BP-762"})
+      assert has_element?(view, "[role=option]", "BP-762")
     end
 
     test "database search returns the selected tenant's policy and excludes another tenant",

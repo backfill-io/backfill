@@ -4,6 +4,7 @@ defmodule Backfill.Search do
   @moduledoc "Search and recent records for the authenticated command palette."
   import Ecto.Query
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Import
   alias Backfill.Permissions
   alias Backfill.Policies.AccountingPolicy
@@ -16,80 +17,104 @@ defmodule Backfill.Search do
     %{
       table: "finance_invoices",
       label: "Invoice",
-      fields: ~w(source_id document_number)
+      fields: ~w(source_id document_number),
+      details: ~w(document_date total_amount currency)
     },
     %{
       table: "finance_credit_memos",
       label: "Credit Memo",
-      fields: ~w(source_id document_number)
+      fields: ~w(source_id document_number),
+      details: ~w(document_date issued_at total_amount currency)
     },
     %{
       table: "finance_sales_receipts",
       label: "Sales Receipt",
-      fields: ~w(source_id document_number receipt_number)
+      fields: ~w(source_id document_number receipt_number),
+      details:
+        ~w(customer_name description receipt_date document_date total_amount amount currency)
     },
     %{
       table: "finance_vendor_bills",
       label: "Bill",
-      fields: ~w(source_id document_number)
+      fields: ~w(source_id document_number),
+      details: ~w(bill_date document_date total_amount currency)
     },
     %{
       table: "finance_bill_payments",
       label: "Bill Payment",
-      fields: ~w(source_id)
+      fields: ~w(source_id payment_number),
+      details: ~w(payment_date amount currency)
     },
     %{
       table: "finance_payments",
       label: "Payment",
-      fields: ~w(source_id)
+      fields: ~w(source_id reference_number),
+      details: ~w(occurred_at amount currency)
     },
     %{
       table: "finance_expenses",
       label: "Expense",
-      fields: ~w(source_id expense_number description)
+      fields: ~w(source_id expense_number description),
+      details: ~w(vendor_name expense_date document_date amount currency)
     },
     %{
       table: "finance_deposits",
       label: "Deposit",
-      fields: ~w(source_id document_number memo)
+      fields: ~w(source_id document_number memo),
+      details: ~w(deposit_date total_amount currency)
     },
     %{
       table: "finance_payouts",
       label: "Payout",
-      fields: ~w(source_id description)
+      fields: ~w(source_id description),
+      details: ~w(arrival_date amount currency)
     },
     %{
       table: "finance_transfers",
       label: "Transfer",
-      fields: ~w(source_id description)
+      fields: ~w(source_id description),
+      details: ~w(amount currency)
     },
     %{
       table: "finance_items",
       label: "Item",
-      fields: ~w(name sku source_id description)
+      fields: ~w(name sku source_id description),
+      details: []
     }
   ]
 
-  # Single UNION ALL SQL for all document types — built at compile time.
+  # Keep matching independent of which identifier is shown. Only project the
+  # label inputs for the limited hits, preserving decimal precision across JSON.
   # Parameters: $1 = tenant_id, $2 = ilike pattern, $3 = per-type limit
   @document_search_sql @document_types
-                       |> Enum.map_join(" UNION ALL ", fn %{
-                                                            table: table,
-                                                            label: label,
-                                                            fields: fields
-                                                          } ->
-                         field_conds = Enum.map_join(fields, " OR ", &"#{&1} ILIKE $2")
-                         where = "(#{field_conds} OR id::text ILIKE $2)"
+                       |> Enum.map_join(" UNION ALL ", fn type ->
+                         matches =
+                           Enum.map_join(type.fields, " OR ", fn
+                             "reference_number" -> "(metadata->>'reference_number') ILIKE $2"
+                             field -> "#{field} ILIKE $2"
+                           end)
 
-                         case_whens =
-                           Enum.map_join(fields, " ", &"WHEN #{&1} ILIKE $2 THEN #{&1}")
+                         columns =
+                           Enum.map_join(type.fields ++ type.details, ", ", fn
+                             "reference_number" ->
+                               "metadata->'reference_number' AS reference_number"
 
-                         fallback = "COALESCE(#{Enum.join(fields, ", ")}, LEFT(id::text, 8))"
-                         display = "CASE #{case_whens} ELSE #{fallback} END"
+                             amount when amount in ["amount", "total_amount"] ->
+                               "#{amount}::text AS #{amount}"
 
-                         "(SELECT id::text, '#{label}' AS doc_type, #{display} AS display_label " <>
-                           "FROM #{table} WHERE tenant_id = $1::uuid AND #{where} " <>
-                           "ORDER BY inserted_at DESC LIMIT $3)"
+                             field ->
+                               field
+                           end)
+
+                         """
+                         SELECT '#{type.label}' AS doc_type, to_jsonb(hit)
+                         FROM (
+                           SELECT id, #{columns}
+                           FROM #{type.table}
+                           WHERE tenant_id = $1::uuid AND (#{matches} OR id::text ILIKE $2)
+                           ORDER BY inserted_at DESC LIMIT $3
+                         ) AS hit
+                         """
                        end)
 
   # Single UNION ALL for customer + vendor search
@@ -122,7 +147,7 @@ defmodule Backfill.Search do
     long_query? = String.length(query) >= 2
 
     %{
-      documents: if(long_query?, do: Repo.query!(@document_search_sql, params).rows, else: []),
+      documents: if(long_query?, do: documents(params), else: []),
       entities: if(long_query?, do: Repo.query!(@entity_search_sql, params).rows, else: []),
       accounts: if(long_query?, do: accounts(tenant_id, pattern), else: []),
       uploads:
@@ -138,6 +163,12 @@ defmodule Backfill.Search do
       quarantine: quarantine(tenant_id, pattern),
       policies: policies(tenant_id, pattern)
     }
+  end
+
+  defp documents(params) do
+    for [type, record] <- Repo.query!(@document_search_sql, params).rows do
+      [record["id"], type, RecordDisplay.label(record)]
+    end
   end
 
   def recent(tenant_id, actor, tab) when tab in [:customers, :invoices] do
@@ -214,7 +245,10 @@ defmodule Backfill.Search do
     |> where([d], d.tenant_id == ^tenant_id)
     |> order_by([d], desc: d.updated_at)
     |> limit(@max_results)
-    |> select([d], %{id: d.id, source_id: d.source_id, document_number: d.document_number})
+    |> select(
+      [d],
+      map(d, [:id, :source_id, :document_number, :document_date, :total_amount, :currency])
+    )
     |> Repo.all()
   end
 end

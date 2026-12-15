@@ -90,7 +90,7 @@
       <% else %>
         <%= if @selected_transfer do %>
           <DetailPane.detail_pane
-            title={"Transfer ##{@selected_transfer.transfer_number || truncate_id(@selected_transfer.id)}"}
+            title={"Transfer • #{RecordDisplay.label(@selected_transfer)}"}
             breadcrumbs={[{"Transfers", ~p"/transfers"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -99,7 +99,7 @@
               tenant={@tenant}
               record={@selected_transfer}
               resource_type={:bank_transfer}
-              display_id={@selected_transfer.transfer_number || truncate_id(@selected_transfer.id)}
+              display_id={RecordDisplay.label(@selected_transfer)}
               status={@selected_transfer.status}
               source={@selected_transfer.source_system}
               active_tab={@active_tab}

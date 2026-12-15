@@ -4,6 +4,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Views do
   @moduledoc false
   use BackfillWeb, :html
 
+  alias Backfill.Documents.RecordDisplay
   alias BackfillWeb.Canonical.DepositLive.EditorForm
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.JournalEntriesTab
@@ -59,7 +60,7 @@ defmodule BackfillWeb.Canonical.DepositLive.Views do
   defp cell_content(%{column: "document_number"} = assigns) do
     ~H"""
     <span class="font-medium">
-      {@deposit.document_number || @deposit.source_id || truncate_id(@deposit.id)}
+      {RecordDisplay.label(@deposit)}
     </span>
     """
   end

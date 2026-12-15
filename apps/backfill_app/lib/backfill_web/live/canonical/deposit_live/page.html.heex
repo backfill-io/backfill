@@ -97,7 +97,7 @@
       <% else %>
         <%= if @selected_deposit do %>
           <DetailPane.detail_pane
-            title={@selected_deposit.document_number || truncate_id(@selected_deposit.id)}
+            title={RecordDisplay.label(@selected_deposit)}
             breadcrumbs={[{"Deposits", ~p"/deposits"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -107,9 +107,7 @@
                 tenant={@tenant}
                 record={@selected_deposit}
                 resource_type={:deposit}
-                display_id={
-                  @selected_deposit.document_number || truncate_id(@selected_deposit.id)
-                }
+                display_id={RecordDisplay.label(@selected_deposit)}
                 status={@selected_deposit.status}
                 source={@selected_deposit.source_system}
                 active_tab={@active_tab}

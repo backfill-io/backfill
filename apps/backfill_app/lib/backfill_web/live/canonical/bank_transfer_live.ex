@@ -17,6 +17,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
 
   alias BackfillWeb.Live.Canonical.DocumentEditor
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Banking
   alias Backfill.Finance.CashList
   alias Backfill.Inbound.Finance.BankTransferWorkflow
@@ -32,7 +33,6 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.ListConfigs.BankTransferListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
-  import BackfillWeb.Helpers.Formatting, only: [truncate_id: 1]
 
   import BackfillWeb.Helpers.ListPage.Parsing,
     only: [parse_date: 1, parse_decimal: 1, presence: 1]
@@ -400,10 +400,7 @@ defmodule BackfillWeb.Canonical.BankTransferLive do
          {:ok, detail} <- DocumentDetail.load(transfer.id, tenant.id, actor: actor) do
       socket
       |> DocumentDetail.assign_detail(detail, :selected_transfer, transfer)
-      |> assign(
-        :page_title,
-        "Bank Transfer • #{transfer.transfer_number || truncate_id(transfer.id)}"
-      )
+      |> assign(:page_title, "Bank Transfer • #{RecordDisplay.label(transfer)}")
       |> assign(
         :transfer_detail_calculation,
         DocumentTotalsSource.persisted_calculation(detail.payload)

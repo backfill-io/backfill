@@ -28,14 +28,14 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Form.Lines do
       "line_type" => "line_item",
       "description" => presence(line["description"]) || "Line item",
       "amount" => amount || "0",
-      "quantity" => line["quantity"],
-      "unit_amount" => line["rate"],
-      "unit_price" => line["rate"],
       "item_id" => line["item_id"]
     }
 
     base =
       base
+      |> put_present("quantity", line["quantity"])
+      |> put_present("unit_amount", line["rate"])
+      |> put_present("unit_price", line["rate"])
       |> put_present("line_ref", line["line_ref"])
       |> put_present("account_id", line["account_id"])
       |> put_present("account_code", line["account_code"])

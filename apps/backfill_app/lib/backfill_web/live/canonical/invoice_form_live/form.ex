@@ -576,16 +576,10 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Form do
   def line_input_errors(lines) do
     for {line, index} <- Enum.with_index(lines),
         not LineItemsEditor.line_blank?(line),
+        line["amount"] in [nil, ""],
         line["rate"] in [nil, ""],
         into: %{} do
-      message =
-        if line["item_id"] in [nil, ""] do
-          "Line #{index + 1} needs a rate. Select a product or service with a price, or enter a rate manually."
-        else
-          "Enter a rate for the product or service on line #{index + 1}."
-        end
-
-      {index, %{"rate" => message}}
+      {index, %{"amount" => "Enter an amount or a rate on line #{index + 1}."}}
     end
   end
 

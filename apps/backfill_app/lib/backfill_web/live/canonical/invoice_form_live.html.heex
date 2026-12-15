@@ -199,7 +199,7 @@
       <LineItemsGrid.grid
         :if={!@read_only?}
         id="invoice-lines-grid"
-        optional_inputs={["item_id"]}
+        optional_inputs={~w(item_id quantity rate)}
         line_errors={line_errors(@errors, @line_items)}
         line_items={@line_items}
         columns={

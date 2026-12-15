@@ -7,7 +7,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveProvenanceTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
 
-  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, LedgerMutationGroup}
   alias Backfill.Test.TenantRecords
@@ -333,6 +333,52 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveProvenanceTest do
     refute forged_assigns.form_data["document_number"] == "FORGED-INVOICE"
   end
 
+  test "editing the header preserves the amount and identity of a line with no rate", context do
+    line_key = Ecto.UUID.generate()
+
+    invoice = %{
+      "currency" => "USD",
+      "total_amount" => "100.00",
+      "customer_id" => context.customer.id,
+      "issued_at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "lines" => [
+        %{
+          "line_key" => line_key,
+          "description" => "Service",
+          "quantity" => "3",
+          "amount" => "100.00"
+        }
+      ]
+    }
+
+    assert {:ok, created} =
+             InvoiceWorkflow.process(context.tenant, invoice,
+               actor: context.conn.assigns.actor,
+               actor_provenance: provenance(:create, "invoice-amount-only")
+             )
+
+    {:ok, view, _} = live(context.conn, ~p"/invoices/#{created.document_id}/edit")
+
+    view
+    |> form("#invoice-form", %{
+      "invoice" => %{"document_number" => "INV-42"},
+      "lines" => %{"0" => %{"rate" => ""}}
+    })
+    |> render_submit()
+
+    assert_redirect(view, ~p"/invoices/#{created.document_id}")
+
+    {:ok, version} =
+      Document.get_latest_document_version(created.document_id, tenant: context.tenant.id)
+
+    assert version.payload["document_number"] == "INV-42"
+    assert Decimal.equal?(version.payload["total_amount"], "100")
+    assert [line] = version.payload["lines"]
+    assert line["line_key"] == line_key
+    assert Decimal.equal?(line["quantity"], "3")
+    assert Decimal.equal?(line["amount"], "100")
+  end
+
   test "editing skips calculated tax and validates the visible row after a blank spacer",
        context do
     invoice = %{
@@ -369,12 +415,12 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveProvenanceTest do
     render_hook(view, "add_line", %{})
 
     view
-    |> form("#invoice-form", %{"lines" => %{"2" => %{"amount" => "15"}}})
+    |> form("#invoice-form", %{"lines" => %{"2" => %{"description" => "Additional service"}}})
     |> render_submit()
 
-    assert has_element?(view, "#invoice-errors li", "Line 3 needs a rate")
-    assert has_element?(view, "#li-row-2 input[name='lines[2][amount]'][value='15']")
-    refute has_element?(view, "#invoice-errors li", "Line 2")
+    assert has_element?(view, "#invoice-errors li", "Enter an amount or a rate on line 3.")
+    assert has_element?(view, "#li-row-2 [title] input[name='lines[2][amount]']")
+    refute has_element?(view, "#invoice-errors li", "line 2")
 
     view
     |> form("#invoice-form", %{"lines" => %{"2" => %{"rate" => "15"}}})

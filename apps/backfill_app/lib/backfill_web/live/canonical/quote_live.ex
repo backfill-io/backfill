@@ -20,6 +20,7 @@ defmodule BackfillWeb.Canonical.QuoteLive do
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [is_dimension_selection: 1]
 
   alias Backfill.Documents.VersionedLineItems
+  alias Backfill.Domains.Procurement
   alias BackfillWeb.Canonical.QuoteLive.Views
   alias BackfillWeb.Components.OrderDetailsForm
   alias BackfillWeb.Live.Canonical.DocumentEditor
@@ -99,6 +100,12 @@ defmodule BackfillWeb.Canonical.QuoteLive do
           |> assign(:line_items, [LineItemsEditor.initial_line_item()])
           |> assign(:quote_customer, nil)
           |> DocumentFormTotals.reset()
+          |> DocumentEditor.duplicate(
+            params,
+            &Procurement.get_canonical_quote/2,
+            ~p"/quotes",
+            &OrderDetailsForm.prefill_duplicate/3
+          )
 
         :edit ->
           Data.load_quote_for_edit(socket, params["id"])

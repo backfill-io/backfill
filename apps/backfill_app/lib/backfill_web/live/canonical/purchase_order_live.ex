@@ -20,6 +20,7 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [is_dimension_selection: 1]
 
   alias Backfill.Documents.VersionedLineItems
+  alias Backfill.Domains.Procurement
   alias BackfillWeb.Canonical.PurchaseOrderLive.Views
   alias BackfillWeb.Components.OrderDetailsForm
   alias BackfillWeb.Live.Canonical.DocumentEditor
@@ -106,6 +107,12 @@ defmodule BackfillWeb.Canonical.PurchaseOrderLive do
           |> assign(:line_items, [LineItemsEditor.initial_line_item()])
           |> assign(:po_vendor, nil)
           |> DocumentFormTotals.reset()
+          |> DocumentEditor.duplicate(
+            params,
+            &Procurement.get_canonical_purchase_order/2,
+            ~p"/purchase-orders",
+            &OrderDetailsForm.prefill_duplicate/3
+          )
 
         :edit ->
           socket

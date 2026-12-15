@@ -11,6 +11,8 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
   alias Backfill.Domains.Document
   alias Backfill.Provenance.InvoiceLineIdentity
   alias Backfill.Resources.DocumentLine
+  alias Backfill.Resources.Finance.Expense
+  alias BackfillWeb.Components.LineItemsEditor
 
   @default_payload_keys ["lines", "line_items"]
   @form_passthrough_fields ~w(
@@ -51,32 +53,73 @@ defmodule BackfillWeb.Live.Canonical.DocumentLineItems do
   def for_detail(%{lines: lines}), do: Enum.map(lines, &to_detail_line_from_document_line/1)
 
   def load_for_edit(document_id, tenant_id, opts) do
-    dimension_keys = Keyword.get(opts, :dimension_keys, @line_dimension_keys)
     read_opts = [tenant: tenant_id, actor: Keyword.fetch!(opts, :actor)]
     detail = Document.load_document_detail!(document_id, %{include_related?: false}, read_opts)
 
-    lines =
-      case detail do
-        %{latest_version: nil} ->
-          []
-
-        %{lines: [], latest_version: version} ->
-          version
-          |> version_lines(document_id, read_opts, opts)
-          |> Enum.reject(&calculation_owned_payload_line?/1)
-          |> Enum.map(&to_form_line_from_payload/1)
-
-        %{lines: lines} ->
-          lines
-          |> Enum.reject(&calculation_owned_document_line?/1)
-          |> Enum.map(&to_form_line_from_document_line(&1, dimension_keys))
-      end
-
-    if lines == [] do
-      [Keyword.get(opts, :empty_line_fun, fn -> %{} end).()]
-    else
-      lines
+    case form_lines(detail, read_opts, opts) do
+      [] -> [Keyword.get(opts, :empty_line_fun, fn -> %{} end).()]
+      lines -> lines
     end
+  end
+
+  @doc "Read the same version for header dimensions and editable lines, with fresh line identities."
+  def load_for_duplicate(document_id, read_opts) do
+    with {:ok, detail} <-
+           Document.load_document_detail(document_id, %{include_related?: false}, read_opts) do
+      lines =
+        detail
+        |> form_lines(read_opts, dimension_keys: :all)
+        |> Enum.map(&duplicate_line/1)
+
+      {:ok, lines, detail.payload["dimensions"] || %{}}
+    end
+  end
+
+  defp form_lines(%{latest_version: nil}, _read_opts, _opts), do: []
+
+  defp form_lines(%{lines: [], latest_version: version}, read_opts, opts) do
+    version
+    |> version_lines(version.document_id, read_opts, opts)
+    |> Enum.reject(&calculation_owned_payload_line?/1)
+    |> Enum.map(&to_form_line_from_payload/1)
+  end
+
+  defp form_lines(%{lines: lines}, _read_opts, opts) do
+    dimension_keys = Keyword.get(opts, :dimension_keys, @line_dimension_keys)
+
+    lines
+    |> Enum.reject(&calculation_owned_document_line?/1)
+    |> Enum.map(&to_form_line_from_document_line(&1, dimension_keys))
+  end
+
+  defp duplicate_line(line) do
+    line
+    |> Map.drop(~w(line_key line_ref source_line_ref))
+    |> Map.put("id", Ecto.UUID.generate())
+    |> Map.update!("dimensions", &DocumentLine.accounting_dimensions/1)
+  end
+
+  @doc "Use an editable amount when the original only has a document total."
+  def header_line(%Expense{} = expense) do
+    %{
+      "id" => Ash.UUID.generate(),
+      "line_number" => 1,
+      "amount" => expense.amount && Decimal.to_string(expense.amount),
+      "description" => expense.description || "",
+      "expense_account_id" => expense.expense_account_id,
+      "expense_account_code" => expense.expense_account_code,
+      "tax_amount" => expense.tax_amount && Decimal.to_string(expense.tax_amount),
+      "dimensions" => %{}
+    }
+  end
+
+  def header_line(source) do
+    total = source.total_amount || Map.get(source, :amount)
+
+    LineItemsEditor.initial_line_item()
+    |> Map.put("id", Ecto.UUID.generate())
+    |> Map.put("amount", to_string(total))
+    |> Map.put("description", Map.get(source, :description) || "")
   end
 
   defp calculation_owned_payload_line?(line) do

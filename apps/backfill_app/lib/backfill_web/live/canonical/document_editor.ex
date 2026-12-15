@@ -7,6 +7,7 @@ defmodule BackfillWeb.Live.Canonical.DocumentEditor do
   import Phoenix.LiveView, only: [push_navigate: 2, put_flash: 3]
 
   alias Backfill.ApprovalSettings
+  alias Backfill.Permissions
   alias BackfillWeb.Components.LineItemsColumns
   alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
@@ -21,6 +22,55 @@ defmodule BackfillWeb.Live.Canonical.DocumentEditor do
   def new_form(socket, selected, defaults) do
     form = to_form(defaults.(socket.assigns.selected_tenant.functional_currency))
     socket |> assign(selected, nil) |> assign(selected_id: nil, form_mode: :new, form: form)
+  end
+
+  @doc """
+  Prefill a new form from an authorized source without entering edit mode.
+  Only the per-document callback selects which header fields to carry over.
+  """
+  def duplicate(socket, %{"duplicate_from" => id}, get, index_path, prefill) do
+    %{tenant: tenant, actor: actor} = socket.assigns
+    opts = [tenant: tenant.id, actor: actor]
+
+    with true <- Permissions.permitted_in_tenant?(actor, tenant.id, "finance:write"),
+         {:ok, id} <- Ecto.UUID.cast(id),
+         {:ok, %{id: ^id} = source} <- get.(id, opts),
+         {:ok, lines, dimensions} <- DocumentLineItems.load_for_duplicate(id, opts) do
+      socket
+      |> assign(
+        new_record_action: "Duplicate",
+        dimension_class: dimensions["class"],
+        dimension_location: dimensions["location"]
+      )
+      |> prefill_source(source, lines, prefill)
+    else
+      _ ->
+        socket
+        |> put_flash(:error, "This record is unavailable to duplicate.")
+        |> push_navigate(to: index_path)
+    end
+  end
+
+  def duplicate(socket, _params, _get, _index_path, _prefill) do
+    assign(socket, new_record_action: "New", dimension_class: nil, dimension_location: nil)
+  end
+
+  defp prefill_source(socket, source, [], prefill) do
+    socket
+    |> put_flash(
+      :info,
+      "The original has no line items. Review the amount and tax before saving."
+    )
+    |> prefill.(source, [DocumentLineItems.header_line(source)])
+  end
+
+  defp prefill_source(socket, source, lines, prefill), do: prefill.(socket, source, lines)
+
+  def prefill(socket, fields, lines) do
+    assign(socket,
+      form: to_form(Map.merge(socket.assigns.form.params, fields)),
+      line_items: lines
+    )
   end
 
   def edit_form(socket, selected, record, fields) do

@@ -16,12 +16,20 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
     alias Backfill.Domains.{Ledger, Procurement}
 
     alias Backfill.Inbound.Finance.{
+      BillPaymentWorkflow,
       VendorBillWorkflow,
       VendorCreditWorkflow
     }
 
     alias Backfill.Repo
-    alias Backfill.Resources.{CanonicalMutation, DocumentEdge, LedgerMutationGroup}
+
+    alias Backfill.Resources.{
+      CanonicalMutation,
+      CanonicalVersion,
+      DocumentEdge,
+      LedgerMutationGroup
+    }
+
     alias Backfill.Resources.Finance.{Account, JournalEntryLine, VendorBill, VendorCredit}
     alias Backfill.Testing.Audit.Reports
     alias Backfill.Testing.StepAdapter
@@ -269,14 +277,88 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
     end
 
     @tag sandbox_isolation: "REPEATABLE READ"
+    test "AP separates unapplied bill payments from unused vendor credit at each cutoff",
+         context do
+      bill = post_bill!(context)
+      credit = create_credit!(context, "combined", "30")
+      drain!(context)
+      apply_credit!(context, credit, bill, "12.50", ~U[2026-08-01 12:00:00.000000Z])
+
+      payload = %{
+        "payment_id" => "BP-audit",
+        "vendor_id" => context.vendor.id,
+        "payment_date" => "2026-08-02",
+        "payment_method" => "ach",
+        "status" => "completed",
+        "currency" => "USD",
+        "amount" => "20",
+        "allocations" => [
+          %{"bill_id" => bill.id, "amount" => "20", "allocated_on" => "2026-08-02"}
+        ]
+      }
+
+      payment = pay!(context, payload, ~U[2026-08-02 12:00:00.000000Z], nil)
+      version = tenant_get!(context.tenant.id, CanonicalVersion, payment.document_version_id)
+
+      edit =
+        version.payload
+        |> Map.put("payment_id", payload["payment_id"])
+        |> put_in(["allocations", Access.at(0), "amount"], "14.99")
+
+      pay!(context, edit, ~U[2026-08-04 12:00:00.000000Z], payment.document_id)
+
+      # The edit releases $5.01 from the bill without changing the cash payment.
+      for {date, gross, control, unapplied} <- [
+            {~D[2026-08-04], "72.51", "50", "5.01"},
+            {~D[2026-08-02], "67.50", "50", "0"},
+            {~D[2026-08-01], "87.50", "70", "0"}
+          ] do
+        check = ap_check(context, date)
+        assert Decimal.equal?(check["actual"]["aging_total"], gross)
+        assert Decimal.equal?(check["expected"]["ap_control"], control)
+        assert check["status"] == "passed", inspect({date, check})
+        assert Decimal.equal?(check["actual"]["unapplied_vendor_credits"], "17.50")
+        assert Decimal.equal?(check["actual"]["unapplied_bill_payments"], unapplied)
+        assert Decimal.equal?(check["actual"]["net_payables"], control)
+      end
+
+      increase_bill_posting_by_cent!(context.tenant.id)
+      check = ap_check(context, ~D[2026-08-04])
+      assert check["status"] == "failed"
+      assert Decimal.equal?(check["expected"]["ap_control"], "50.01")
+      assert Decimal.equal?(check["actual"]["net_payables"], "50")
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
     test "unused vendor credit cannot hide a one-cent AP control error", context do
       bill = post_bill!(context)
       credit = create_credit!(context, "mismatch", "30")
       drain!(context)
       apply_credit!(context, credit, bill, "12.50", ~U[2026-08-01 12:00:00.000000Z])
 
-      tenant_id = context.tenant.id
+      increase_bill_posting_by_cent!(context.tenant.id)
+      check = ap_check(context, ~D[2026-08-01])
+      assert check["status"] == "failed"
+      assert Decimal.equal?(check["expected"]["ap_control"], "70.01")
+      assert Decimal.equal?(check["actual"]["aging_total"], "87.50")
+    end
 
+    defp pay!(context, payload, accepted_at, target_id) do
+      action = if target_id, do: :update, else: :create
+      provenance = command_provenance(:bill_payment, action, target_id, Ecto.UUID.generate())
+
+      assert {:ok, result} =
+               BillPaymentWorkflow.process(context.tenant, payload,
+                 actor: context.actor,
+                 actor_provenance: Keyword.put(provenance, :accepted_at, accepted_at),
+                 quarantine?: false
+               )
+
+      drain!(context)
+      result
+    end
+
+    defp increase_bill_posting_by_cent!(tenant_id) do
       Repo.with_tenant(tenant_id, fn ->
         line_id =
           Repo.one!(
@@ -296,11 +378,6 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
                    inc: [functional_credit_amount: Decimal.new("0.01")]
                  )
       end)
-
-      check = ap_check(context, ~D[2026-08-01])
-      assert check["status"] == "failed"
-      assert Decimal.equal?(check["expected"]["ap_control"], "70.01")
-      assert Decimal.equal?(check["actual"]["aging_total"], "87.50")
     end
 
     defp post_bill!(context) do

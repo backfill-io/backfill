@@ -32,12 +32,14 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
     BillPayment,
     Invoice,
     JournalEntry,
+    JournalEntryLine,
     Payment,
     VendorBill
   }
 
   alias Backfill.TenantContext
   alias Backfill.TenantsFixtures
+  alias Backfill.Testing.Audit.Reports
   alias Backfill.Workers.{PolicyFailureRetryWorker, RunPoliciesWorker}
 
   setup do
@@ -451,6 +453,81 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
       assert_balance(c, @kind, document.id, "0", "100")
       assert get(c, document_resource(@kind), document.id).approval_status == :void
     end
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "AR deducts only the unallocated receipt at the reporting cutoff", c do
+    invoice = create_document(c, :invoice)
+    assert :ok = run_policy(head(c, invoice.id))
+    receipt_date = Enum.max([~D[2026-10-01], Date.utc_today()], Date)
+    allocation_date = Date.add(receipt_date, 1)
+
+    payload =
+      payment_payload(c, :invoice, invoice, "40")
+      |> Map.put("amount", "45.01")
+      |> Map.put("occurred_at", Date.to_iso8601(receipt_date) <> "T08:00:00Z")
+      |> put_in(
+        ["allocations", Access.at(0), "allocated_at"],
+        Date.to_iso8601(allocation_date) <> "T08:00:00Z"
+      )
+
+    assert {:ok, receipt} = PaymentWorkflow.process(c.tenant, payload, options(c, :create))
+    assert :ok = run_policy(head(c, receipt.document_id))
+
+    for {date, gross, unapplied} <- [
+          {allocation_date, "60", "5.01"},
+          {receipt_date, "100", "45.01"}
+        ] do
+      check = ar_check(c, date)
+      assert Decimal.eq?(check["actual"]["aging_total"], gross)
+      assert Decimal.eq?(check["expected"]["ar_control"], "54.99")
+      assert check["status"] == "passed", inspect({date, check})
+      assert Decimal.eq?(check["actual"]["unapplied_payments"], unapplied)
+      assert Decimal.eq?(check["actual"]["net_receivables"], "54.99")
+    end
+
+    # The unused amount comes from the payment, independently of the control line.
+    [entry] = active_payment_journals(c, receipt.document_id)
+
+    Repo.with_tenant(c.tenant.id, fn ->
+      assert {1, nil} =
+               Repo.update_all(
+                 from(line in JournalEntryLine,
+                   where: line.tenant_id == ^c.tenant.id and line.journal_entry_id == ^entry.id,
+                   where: line.functional_credit_amount > 0
+                 ),
+                 inc: [functional_credit_amount: Decimal.new("0.01")]
+               )
+    end)
+
+    check = ar_check(c, allocation_date)
+    assert check["status"] == "failed"
+    assert Decimal.eq?(check["expected"]["ar_control"], "54.98")
+    assert Decimal.eq?(check["actual"]["net_receivables"], "54.99")
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "a standalone receipt can leave negative AR until it is voided", c do
+    payload = payment_payload(c, :invoice, %{id: nil}, "25") |> Map.put("allocations", [])
+    opts = Keyword.put(options(c, :create), :atomic_payment_application?, true)
+    assert {:ok, receipt} = PaymentWorkflow.process(c.tenant, payload, opts)
+    assert :ok = run_policy(head(c, receipt.document_id))
+    cutoff = Enum.max([~D[2026-10-01], Date.utc_today()], Date)
+    check = ar_check(c, cutoff)
+    assert check["status"] == "passed", inspect(check)
+    assert Decimal.eq?(check["actual"]["net_receivables"], "-25")
+
+    payment = get(c, Payment, receipt.document_id)
+    assert {:ok, _} = remove_payment(c, :invoice, payment, :void, options(c, :void, payment.id))
+    assert :ok = run_policy(head(c, payment.id))
+    check = ar_check(c, cutoff)
+    assert check["status"] == "passed"
+    assert Decimal.eq?(check["actual"]["unapplied_payments"], "0")
+  end
+
+  defp ar_check(c, date) do
+    id = c.tenant.id
+    Repo.with_tenant(id, fn -> Reports.ar_reconciles(id, date) end)
   end
 
   defp create_document(c, kind, currency \\ "USD") do

@@ -34,6 +34,7 @@ defmodule BackfillWeb.Components.LineItemsGrid do
   attr(:columns, :list, required: true, doc: "Full column spec list (all possible columns)")
   attr(:visible_columns, :list, required: true, doc: "Ordered list of visible column keys")
   attr(:show_column_picker, :boolean, default: true)
+  attr(:optional_inputs, :list, default: [], doc: "Always-visible columns that can be left blank")
   attr(:read_only, :boolean, default: false)
   attr(:field_prefix, :string, default: "lines")
   attr(:currency, :string, default: nil)
@@ -120,7 +121,9 @@ defmodule BackfillWeb.Components.LineItemsGrid do
                         />
                         <span class="flex-1">{col.label}</span>
                         <%= if col[:required] do %>
-                          <span class="text-[10.5px] text-base-content/50">required</span>
+                          <span class="text-[10.5px] text-base-content/50">
+                            {if col.key in @optional_inputs, do: "always visible", else: "required"}
+                          </span>
                         <% end %>
                         <%= if col[:required] != true and col.key not in @visible_columns and
                                 column_has_data?(col, @line_items) do %>
@@ -189,7 +192,7 @@ defmodule BackfillWeb.Components.LineItemsGrid do
                 role="columnheader"
               >
                 {col.label}<span
-                  :if={col[:required] == true}
+                  :if={col[:required] == true and col.key not in @optional_inputs}
                   class="ml-0.5 text-error"
                   title="Required"
                 >*</span>

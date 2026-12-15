@@ -31,14 +31,14 @@
         name="_invoice_form_command"
         value={@invoice_command_token}
       />
-      <%= if @errors != %{} do %>
-        <div class="bg-error/10 border border-error/30 rounded-lg p-4">
+      <%= if messages = error_messages(@errors, @line_items) do %>
+        <div id="invoice-errors" role="alert" class="bg-error/10 border border-error/30 rounded-lg p-4">
           <div class="flex items-start gap-2">
             <span class="hero-exclamation-triangle size-5 text-error shrink-0 mt-0.5" />
             <div class="text-sm text-error">
               <p class="font-medium">Please fix the following errors:</p>
               <ul class="mt-1 list-disc list-inside">
-                <%= for {_field, message} <- @errors do %>
+                <%= for message <- messages do %>
                   <li>{message}</li>
                 <% end %>
               </ul>
@@ -199,6 +199,8 @@
       <LineItemsGrid.grid
         :if={!@read_only?}
         id="invoice-lines-grid"
+        optional_inputs={["item_id"]}
+        line_errors={line_errors(@errors, @line_items)}
         line_items={@line_items}
         columns={
           LineItemsColumns.editor_columns(&LineItemsColumns.invoice_columns/1, @dimensions_per_line,

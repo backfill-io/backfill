@@ -333,6 +333,56 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveProvenanceTest do
     refute forged_assigns.form_data["document_number"] == "FORGED-INVOICE"
   end
 
+  test "editing skips calculated tax and validates the visible row after a blank spacer",
+       context do
+    invoice = %{
+      "currency" => "USD",
+      "total_amount" => "80.00",
+      "customer_id" => context.customer.id,
+      "issued_at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "lines" => [
+        %{
+          "line_key" => Ecto.UUID.generate(),
+          "description" => "Service",
+          "unit_amount" => "80.00",
+          "amount" => "80.00"
+        },
+        %{
+          "line_key" => Ecto.UUID.generate(),
+          "line_type" => "tax",
+          "description" => "Calculated tax",
+          "amount" => "0.00",
+          "metadata" => %{"calculation_owned" => true}
+        }
+      ]
+    }
+
+    assert {:ok, created} =
+             InvoiceWorkflow.process(context.tenant, invoice,
+               actor: context.conn.assigns.actor,
+               actor_provenance: provenance(:create, "invoice-edit-tax")
+             )
+
+    {:ok, view, _} = live(context.conn, ~p"/invoices/#{created.document_id}/edit")
+    refute has_element?(view, "#li-row-1")
+    render_hook(view, "add_line", %{})
+    render_hook(view, "add_line", %{})
+
+    view
+    |> form("#invoice-form", %{"lines" => %{"2" => %{"amount" => "15"}}})
+    |> render_submit()
+
+    assert has_element?(view, "#invoice-errors li", "Line 3 needs a rate")
+    assert has_element?(view, "#li-row-2 input[name='lines[2][amount]'][value='15']")
+    refute has_element?(view, "#invoice-errors li", "Line 2")
+
+    view
+    |> form("#invoice-form", %{"lines" => %{"2" => %{"rate" => "15"}}})
+    |> render_submit()
+
+    assert_redirect(view, ~p"/invoices/#{created.document_id}")
+  end
+
   test "update binds the authorized UUID and exact canonical base with authenticated evidence",
        context do
     actor = context.conn.assigns.actor

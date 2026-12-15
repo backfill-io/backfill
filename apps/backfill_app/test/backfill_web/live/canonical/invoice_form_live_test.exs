@@ -597,6 +597,39 @@ defmodule BackfillWeb.Canonical.InvoiceFormLiveTest do
       assert html =~ "Cancel"
     end
 
+    test "explains a missing rate and saves the corrected line without requiring a catalog item",
+         %{conn: conn, customer: customer} do
+      {:ok, view, _html} = live(conn, ~p"/invoices/new")
+      render_hook(view, "select_customer", %{"invoice" => %{"customer_id" => customer.id}})
+
+      assert has_element?(view, "#invoice-lines-grid [role=columnheader]", "Product/Service")
+      refute has_element?(view, "#invoice-lines-grid [role=columnheader]", "Product/Service*")
+      assert has_element?(view, "#invoice-lines-grid [role=columnheader]", "Rate*")
+
+      view
+      |> form("#invoice-form", %{
+        "invoice" => %{"status" => "open"},
+        "lines" => %{"0" => %{"description" => "Custom service", "amount" => "85"}}
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#invoice-errors li", "Line 1 needs a rate")
+      assert has_element?(view, "#invoice-errors li", "Select a product or service")
+      assert has_element?(view, "#li-row-0 [title] input[name='lines[0][rate]']")
+      assert has_element?(view, "#li-row-0 input[name='lines[0][amount]'][value='85']")
+      assert has_element?(view, "#li-row-0 input[value='Custom service']")
+
+      view
+      |> form("#invoice-form", %{"lines" => %{"0" => %{"rate" => "85"}}})
+      |> render_change()
+
+      refute has_element?(view, "#invoice-errors")
+      refute has_element?(view, "#li-row-0 [title] input[name='lines[0][rate]']")
+
+      assert {:error, {:live_redirect, %{to: "/invoices/" <> _id}}} =
+               view |> form("#invoice-form") |> render_submit()
+    end
+
     test "saves invoice with valid data", %{conn: conn, customer: customer} do
       {:ok, view, _html} = live(conn, ~p"/invoices/new")
 

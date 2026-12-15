@@ -177,40 +177,36 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Form do
   end
 
   def handle_save(%{"invoice" => invoice_params} = params, socket) do
-    lines =
+    form_lines =
       params["lines"]
       |> Lines.parse_lines()
-      |> LineItemsEditor.strip_empty_lines()
-      |> Lines.preserve_prefilled_fields(socket.assigns[:line_items] || [], nil)
+      |> Lines.preserve_prefilled_fields(socket.assigns.line_items, nil)
       |> Lines.sync_line_amounts(nil)
-
-    # Preserve line-level dimensions set via SearchableSelect (not in form params)
-    lines =
-      lines
       |> merge_line_dimensions(socket.assigns.line_items)
       |> DocumentFormTotals.normalize_line_taxes(nil)
 
+    # Keep the grid's row numbers for validation, but omit blank rows from calculations and writes.
+    lines = LineItemsEditor.strip_empty_lines(form_lines)
     form_data = Map.merge(socket.assigns.form_data, invoice_params)
-
     socket = assign(socket, form_data: form_data, line_items: lines)
 
-    if TransactionCalculation.save_blocked_by_current_conflicts?(
-         socket,
-         &build_calculation_draft/1,
-         calculation_options()
-       ) do
-      {:noreply, put_flash(socket, :error, "Resolve calculation conflicts before saving.")}
-    else
-      case validate_form(form_data, lines) do
-        {:ok, _} ->
-          case socket.assigns.live_action do
-            :new -> create_invoice(socket, form_data, lines)
-            :edit -> edit_invoice(socket, form_data, lines)
-          end
-
-        {:error, errors} ->
-          {:noreply, assign(socket, :errors, errors)}
+    with false <-
+           TransactionCalculation.save_blocked_by_current_conflicts?(
+             socket,
+             &build_calculation_draft/1,
+             calculation_options()
+           ),
+         {:ok, _} <- validate_form(form_data, form_lines) do
+      case socket.assigns.live_action do
+        :new -> create_invoice(socket, form_data, lines)
+        :edit -> edit_invoice(socket, form_data, lines)
       end
+    else
+      true ->
+        {:noreply, put_flash(socket, :error, "Resolve calculation conflicts before saving.")}
+
+      {:error, errors} ->
+        {:noreply, assign(socket, errors: errors, line_items: form_lines)}
     end
   end
 
@@ -525,6 +521,7 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Form do
       |> put_required_error(form_data, "issued_at", :issued_at, "Invoice date is required")
       |> put_line_presence_error(lines)
       |> put_line_identity_error(lines)
+      |> put_line_input_errors(lines)
 
     if Enum.empty?(errors) do
       {:ok, nil}
@@ -564,6 +561,31 @@ defmodule BackfillWeb.Canonical.InvoiceFormLive.Form do
       )
     else
       errors
+    end
+  end
+
+  defp put_line_input_errors(%{lines: _} = errors, _lines), do: errors
+
+  defp put_line_input_errors(errors, lines) do
+    case line_input_errors(lines) do
+      inputs when map_size(inputs) == 0 -> errors
+      inputs -> Map.put(errors, :line_inputs, inputs)
+    end
+  end
+
+  def line_input_errors(lines) do
+    for {line, index} <- Enum.with_index(lines),
+        not LineItemsEditor.line_blank?(line),
+        line["rate"] in [nil, ""],
+        into: %{} do
+      message =
+        if line["item_id"] in [nil, ""] do
+          "Line #{index + 1} needs a rate. Select a product or service with a price, or enter a rate manually."
+        else
+          "Enter a rate for the product or service on line #{index + 1}."
+        end
+
+      {index, %{"rate" => message}}
     end
   end
 

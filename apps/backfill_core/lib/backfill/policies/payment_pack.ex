@@ -58,11 +58,18 @@ defmodule Backfill.Policies.PaymentPack do
      }}
   end
 
+  # Canonical payments keep the customer ID at the top level. A reviewed
+  # customer label can travel with that version in metadata for replay.
+  defp customer_label(%{"metadata" => %{"customer_name" => name}})
+       when is_binary(name) and name != "", do: name
+
+  defp customer_label(_), do: "Unknown Customer"
+
   defp build_journal_entry(canonical_version, _account_map) do
     customer_name =
       get_in(canonical_version.payload, ["customer", "name"]) ||
         get_in(canonical_version.payload, ["customer_name"]) ||
-        "Unknown Customer"
+        customer_label(canonical_version.payload)
 
     payment_method =
       get_in(canonical_version.payload, ["payment_method"]) ||

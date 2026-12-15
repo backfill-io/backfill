@@ -278,6 +278,58 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute Enum.any?(Map.keys(paths), &String.starts_with?(&1, "/v1/extensions"))
     end
 
+    test "proposals expose only submission and status for the explicitly scoped client", %{
+      conn: conn
+    } do
+      root = conn |> get("/openapi.json") |> json_response(200) |> ExJsonSchema.Schema.resolve()
+      paths = root.schema["paths"]
+      assert ["post"] == Map.keys(paths["/v1/proposals"])
+      assert ["get"] == Map.keys(paths["/v1/proposals/{id}"])
+      create = paths["/v1/proposals"]["post"]
+      show = paths["/v1/proposals/{id}"]["get"]
+      assert create["x-backfill-required-scopes"] == ["proposals:write"]
+      assert show["x-backfill-required-scopes"] == ["proposals:write"]
+      assert create["x-backfill-scope-mode"] == "exact"
+      assert show["x-backfill-scope-mode"] == "exact"
+
+      assert [%{"name" => "Idempotency-Key", "in" => "header", "required" => true}] =
+               create["parameters"]
+
+      schema = create["requestBody"]["content"]["application/json"]["schema"]
+
+      body = %{
+        "action" => "record_payment",
+        "payload" => %{
+          "deposit_account_id" => @example_uuid,
+          "invoice_id" => @example_uuid,
+          "payment_date" => "2026-06-10",
+          "amount" => "30.00",
+          "currency" => "USD"
+        },
+        "evidence" => [
+          %{
+            "filename" => "bank.jpg",
+            "content_type" => "image/jpeg",
+            "base64_content" => "/9j/2Q=="
+          }
+        ]
+      }
+
+      assert ExJsonSchema.Validator.valid_fragment?(root, schema, body)
+
+      for invalid <- [
+            put_in(body, ["payload", "invoice_proposal_id"], @example_uuid),
+            update_in(body, ["payload"], &Map.delete(&1, "invoice_id")),
+            put_in(body, ["payload", "amount"], 30),
+            put_in(body, ["evidence", Access.at(0), "content_type"], "application/pdf"),
+            Map.put(body, "evidence", []),
+            Map.put(body, "evidence", body["evidence"] ++ body["evidence"]),
+            Map.put(body, "status", "applied")
+          ] do
+        refute ExJsonSchema.Validator.valid_fragment?(root, schema, invalid)
+      end
+    end
+
     test "documents optional command identity on Expense and Invoice writes",
          %{
            conn: conn

@@ -6,6 +6,7 @@ defmodule Backfill.FinancialProposals.Payment do
   import Backfill.FinancialProposals, only: [opts: 1, digest: 1, workflow_opts: 3]
 
   alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.FinancialProposals.Submitter
   alias Backfill.Inbound.Finance.PaymentWorkflow
 
   def prepare(actor, input) do
@@ -17,6 +18,7 @@ defmodule Backfill.FinancialProposals.Payment do
          "invoice_digest" => digest(summary),
          "balance_due" => to_string(summary.balance_due),
          "invoice_number" => summary.document_number,
+         "customer_id" => invoice.customer_id,
          "customer_name" => summary.customer_name
        }}
     end
@@ -45,7 +47,11 @@ defmodule Backfill.FinancialProposals.Payment do
             "allocated_at" => occurred_at
           }
         ],
-        "metadata" => %{"allocations" => %{invoice.id => input["amount"]}}
+        "metadata" => %{
+          "allocations" => %{invoice.id => input["amount"]},
+          "financial_proposal_id" => proposal.id,
+          "customer_name" => proposal.result["customer_name"]
+        }
       }
 
       opts =
@@ -53,7 +59,13 @@ defmodule Backfill.FinancialProposals.Payment do
         |> Keyword.put(:atomic_payment_application?, true)
 
       with {:ok, %{document_id: id}} <- PaymentWorkflow.process(actor.tenant, payload, opts) do
-        {:ok, %{"document_id" => id, "state" => "recorded", "posting" => "processing"}}
+        {:ok,
+         %{
+           "document_id" => id,
+           "invoice_id" => invoice.id,
+           "state" => "recorded",
+           "posting" => "processing"
+         }}
       end
     else
       false -> {:error, :stale_proposal}
@@ -76,10 +88,10 @@ defmodule Backfill.FinancialProposals.Payment do
          {:ok, invoice} <-
            Finance.get_canonical_invoice(
              input["invoice_id"],
-             opts(actor) ++ [load: [:customer], query: query]
+             read_opts(actor) ++ [load: [:customer], query: query]
            ),
          {:ok, %{active: true, type: "asset"}} <-
-           Ledger.get_canonical_account(input["deposit_account_id"], opts(actor)),
+           Ledger.get_canonical_account(input["deposit_account_id"], read_opts(actor)),
          {:ok, _} <- Date.from_iso8601(input["payment_date"]),
          {amount, ""} <- Decimal.parse(input["amount"]),
          true <- Decimal.positive?(amount),
@@ -87,21 +99,40 @@ defmodule Backfill.FinancialProposals.Payment do
          %Decimal{} = balance <- invoice_balance(invoice),
          true <- Decimal.compare(amount, balance) in [:lt, :eq],
          true <- invoice.approval_status == :approved,
-         {:ok, payments} <-
-           Finance.list_canonical_payments(
-             Keyword.put(opts(actor), :query, filter: [customer_id: invoice.customer_id])
-           ) do
-      duplicate? =
-        Enum.any?(payments, fn payment ->
-          (payment.status not in [:void, :voided, "void", "voided"] and
-             payment.currency == invoice.currency and
-             Decimal.equal?(payment.amount, amount) and payment.occurred_at) &&
-            Date.to_iso8601(DateTime.to_date(payment.occurred_at)) == input["payment_date"]
-        end)
-
-      if duplicate?, do: {:error, :duplicate_payment}, else: {:ok, invoice}
+         :ok <- check_duplicate(actor, invoice.customer_id, input) do
+      {:ok, invoice}
     else
+      {:error, :duplicate_payment} = duplicate -> duplicate
       _ -> {:error, :invalid_payment}
+    end
+  end
+
+  # Proposal-only clients can validate the supplied IDs in their tenant. The
+  # enriched preview stays inside the review boundary, never in the API receipt.
+  defp read_opts(actor) do
+    if Submitter.authorized?(actor),
+      do: Keyword.put(opts(actor), :authorize?, false),
+      else: opts(actor)
+  end
+
+  def check_duplicate(actor, customer_id, input) do
+    amount = Decimal.new(input["amount"])
+    date = Date.from_iso8601!(input["payment_date"])
+    start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
+    finish = DateTime.new!(date, ~T[23:59:59.999999], "Etc/UTC")
+
+    filter = [
+      customer_id: customer_id,
+      currency: input["currency"],
+      amount: amount,
+      occurred_at: [greater_than_or_equal: start, less_than_or_equal: finish]
+    ]
+
+    with {:ok, payments} <-
+           Finance.list_canonical_payments(Keyword.put(read_opts(actor), :query, filter: filter)) do
+      if Enum.any?(payments, &(&1.status not in [:void, :voided, "void", "voided"])),
+        do: {:error, :duplicate_payment},
+        else: :ok
     end
   end
 

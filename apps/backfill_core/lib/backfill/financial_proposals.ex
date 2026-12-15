@@ -6,15 +6,31 @@ defmodule Backfill.FinancialProposals do
   untouched. Journal reviews point at a real, unposted entry.
 
   Manual submissions are scoped to a user and tenant. Chat owns conversation
-  access and turn recovery. Both paths save the review and its Inbox task
+  access and turn recovery. API clients can submit evidence-backed drafts.
+  All paths save the review and its Inbox task
   together, and only a current human member can approve the reviewed revision.
   """
 
   import Ecto.Query
   alias Backfill.{Accounts, Actor, Permissions, Repo, Tenants}
   alias Backfill.Domains.{Finance, Import, Inbox, Ledger}
-  alias Backfill.FinancialProposals.{Journal, Payment}
+
+  alias Backfill.FinancialProposals.{
+    Batch,
+    Deposit,
+    Evidence,
+    External,
+    InvoiceImport,
+    Journal,
+    Payment
+  }
+
   alias Backfill.Resources.Finance.Proposal
+
+  defdelegate submit_external(actor, params, key), to: External, as: :submit
+  defdelegate get_external(actor, id), to: External, as: :get
+  defdelegate preview_selected(actor, task_ids), to: Batch
+  defdelegate approve_selected(actor, pairs), to: Batch
 
   @doc "Stage a payment for review. Retries must supply the same key and payload."
   def submit(actor, :record_payment, input, options) when is_map(input) and is_list(options) do
@@ -84,7 +100,20 @@ defmodule Backfill.FinancialProposals do
     })
   end
 
-  defp task_source(%{kind: :journal_entry} = proposal) do
+  @doc "Describe the Inbox task for a saved financial review."
+  def task_source(%{kind: :invoice_import} = proposal) do
+    %{
+      task_type: :invoice_import_review,
+      source_type: "financial_proposal",
+      source_id: proposal.id,
+      title:
+        "Import invoice #{proposal.result["invoice_number"]} · #{proposal.result["customer_name"]}",
+      description:
+        "#{proposal.payload["currency"]} #{proposal.payload["total_amount"]} on #{proposal.payload["document_date"]}"
+    }
+  end
+
+  def task_source(%{kind: :journal_entry} = proposal) do
     %{
       task_type: :journal_entry_review,
       source_type: "journal_entry",
@@ -93,7 +122,7 @@ defmodule Backfill.FinancialProposals do
     }
   end
 
-  defp task_source(%{kind: :payment} = proposal) do
+  def task_source(%{kind: :payment} = proposal) do
     %{
       task_type: :payment_review,
       source_type: "financial_proposal",
@@ -143,10 +172,9 @@ defmodule Backfill.FinancialProposals do
     end
   end
 
-  # Other assistant receipts can refer to an existing document review. Only
-  # payment and journal proposals own a task and may change its status.
+  # Other assistant receipts can refer to an existing document review.
   defp review_task(actor, %{kind: kind, result: %{"task_id" => id}} = proposal)
-       when kind in [:payment, :journal_entry] and is_binary(id) do
+       when kind in [:payment, :journal_entry, :invoice_import] and is_binary(id) do
     with {:ok, task} <- Inbox.get_task(id, opts(actor)),
          true <- paired?(proposal, task) do
       {:ok, task}
@@ -158,10 +186,13 @@ defmodule Backfill.FinancialProposals do
 
   defp review_task(_, _), do: {:error, :invalid_proposal}
 
-  defp paired?(proposal, task) do
+  @doc "Confirm a task belongs to this review and matches its submission metadata."
+  def paired?(proposal, task) do
     task.id == proposal.result["task_id"] and task.metadata["proposal_id"] == proposal.id and
+      source_matches?(proposal, task) and
       case {proposal.kind, task.task_type} do
-        {:payment, :payment_review} ->
+        pair
+        when pair in [{:payment, :payment_review}, {:invoice_import, :invoice_import_review}] ->
           task.source_id == proposal.id
 
         {:journal_entry, :journal_entry_review} ->
@@ -172,6 +203,15 @@ defmodule Backfill.FinancialProposals do
       end
   end
 
+  defp source_matches?(%{origin: :api} = proposal, task) do
+    task.source_type == "financial_proposal" and
+      task.metadata["origin"] == "api" and task.metadata["batch_id"] == proposal.batch_id and
+      task.metadata["digest"] == proposal.digest and
+      task.metadata["action"] == External.action(proposal.kind)
+  end
+
+  defp source_matches?(_, _), do: true
+
   defp lock_proposal(actor, id) do
     Finance.get_proposal(id, Keyword.put(opts(actor), :query, lock: :for_update))
   end
@@ -179,7 +219,8 @@ defmodule Backfill.FinancialProposals do
   defp finish_approval(%{status: :complete} = proposal, _actor, _task), do: {:ok, proposal}
 
   defp finish_approval(proposal, actor, task) do
-    with {:ok, result} <- commit(proposal, actor),
+    with {:ok, verified} <- Evidence.verify(proposal, actor),
+         {:ok, result} <- commit(proposal, actor),
          {:ok, saved} <-
            Finance.update_proposal(
              proposal,
@@ -190,12 +231,20 @@ defmodule Backfill.FinancialProposals do
              },
              opts(actor)
            ),
-         {:ok, _} <- Inbox.resolve_task(task, %{resolved_by_id: actor.user.id}, opts(actor)) do
+         {:ok, _} <- Inbox.resolve_task(task, %{resolved_by_id: actor.user.id}, opts(actor)),
+         :ok <- Evidence.attach(saved, actor, verified) do
       {:ok, saved}
     end
   end
 
+  defp commit(%{kind: :payment, origin: :api} = proposal, actor),
+    do: Deposit.commit(proposal, actor)
+
   defp commit(%{kind: :payment} = proposal, actor), do: Payment.commit(proposal, actor)
+
+  defp commit(%{kind: :invoice_import} = proposal, actor),
+    do: InvoiceImport.commit(proposal, actor)
+
   defp commit(%{kind: :journal_entry} = proposal, actor), do: Journal.commit(proposal, actor)
 
   @doc "Dismiss through the same Inbox action used for single and bulk review."
@@ -217,7 +266,8 @@ defmodule Backfill.FinancialProposals do
          true <- actor.tenant.id == task.tenant_id,
          {:ok, proposal} <- lock_proposal(actor, task.metadata["proposal_id"]),
          true <- paired?(proposal, task),
-         true <- proposal.status in [:draft, :dismissed] do
+         true <- proposal.status in [:draft, :dismissed],
+         :ok <- External.check_reopen(proposal, status) do
       Finance.update_proposal(proposal, %{status: status}, opts(actor))
     else
       false -> {:error, :stale_proposal}
@@ -316,8 +366,14 @@ defmodule Backfill.FinancialProposals do
 
   @doc "Save proposal and task changes atomically, then refresh the Inbox and any linked chat."
   def transaction(actor, fun) do
+    outermost? = not Repo.in_transaction?()
+
     result =
       Repo.transaction(fn ->
+        # Deferred integrity checks read the canonical mutation and version
+        # under RLS at COMMIT, after with_tenant restores the previous scope.
+        if outermost?, do: Repo.put_tenant(actor.tenant.id)
+
         case Repo.with_tenant(actor.tenant.id, fun) do
           {:ok, value} -> value
           {:error, reason} -> Repo.rollback(reason)
@@ -359,6 +415,18 @@ defmodule Backfill.FinancialProposals do
 
   def error_message(:duplicate_payment),
     do: "A matching payment exists. Review existing payments before recording another."
+
+  def error_message(:duplicate_invoice), do: "An invoice with this number already exists."
+
+  def error_message(:invalid_evidence),
+    do:
+      "The source file is unavailable or has changed. Submit a new proposal with the original file."
+
+  def error_message(:invoice_not_ready),
+    do: "Import and approve the linked invoice before recording this payment."
+
+  def error_message(:invalid_selection),
+    do: "Select up to 100 open invoice and payment proposals."
 
   def error_message(:invalid_proposal), do: "This action has no financial review available."
 

@@ -51,6 +51,73 @@ client.operation("getBalanceSheet", {
 client.operation("getBalanceSheet", {});
 
 const idempotencyKey = "example";
+const importInvoice: OperationBody<"createProposal"> = {
+  action: "import_invoice",
+  payload: {
+    customer_id: "customer",
+    document_number: "INV-42",
+    document_date: "2026-06-01",
+    due_date: "2026-06-30",
+    currency: "USD",
+    total_amount: "75.00",
+    lines: [{ description: "Support", account_id: "income", amount: "75.00" }],
+  },
+  evidence: [
+    {
+      filename: "issued.pdf",
+      content_type: "application/pdf",
+      base64_content: "JVBERi0=",
+    },
+  ],
+};
+const proposal = await client.operation("createProposal", {
+  idempotencyKey,
+  body: importInvoice,
+});
+proposal.object satisfies "proposal";
+const payment = {
+  currency: "USD",
+  payment_date: "2026-06-10",
+  deposit_account_id: "cash",
+  amount: "75.00",
+};
+const recordPayment: OperationBody<"createProposal"> = {
+  action: "record_payment",
+  payload: { ...payment, invoice_proposal_id: proposal.id },
+  evidence: [
+    {
+      filename: "bank.jpg",
+      content_type: "image/jpeg",
+      base64_content: "/9j/2Q==",
+    },
+  ],
+};
+client.operation("createProposal", {
+  idempotencyKey: "payment",
+  body: recordPayment,
+});
+// @ts-expect-error every submission needs an idempotency key
+client.operation("createProposal", { body: importInvoice });
+// @ts-expect-error a payment needs an invoice or an invoice proposal
+recordPayment.payload = payment;
+// @ts-expect-error the two invoice references are mutually exclusive
+recordPayment.payload = {
+  ...payment,
+  invoice_id: "id",
+  invoice_proposal_id: proposal.id,
+};
+// @ts-expect-error a proposal requires exactly one file
+recordPayment.evidence = [];
+// @ts-expect-error an invoice requires a PDF
+importInvoice.evidence = recordPayment.evidence;
+const receipt = await client.operation("getProposal", {
+  path: { id: proposal.id },
+});
+receipt.data.status satisfies "pending_review" | "applied" | "dismissed";
+receipt.data.document_id satisfies string | null;
+// @ts-expect-error status receipts never return private evidence
+receipt.data.evidence;
+
 client.operation("confirmJournalEntry", { path, idempotencyKey });
 client.operation("confirmJournalEntry", {
   path,

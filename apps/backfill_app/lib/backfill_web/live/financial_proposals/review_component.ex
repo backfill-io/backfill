@@ -77,6 +77,9 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
             form_lines={Enum.map(@form.params["lines"], &Map.put(&1, "memo", &1["description"] || ""))}
             form_errors={%{}} accounts={@accounts} classes={@classes} locations={@locations}
             books_closed_through={@actor.tenant.books_closed_through} />
+          <div class="mx-6 mb-4">
+            <Cards.evidence proposal={@proposal} />
+          </div>
           <div :if={@inline_footer} class="border-t border-neutral bg-base-100 px-4 py-3">
             <BackfillWeb.Components.ListPage.DetailPaneFooter.detail_pane_footer
               form_id="journal-draft-editor" cancel_path="/inbox" save_label="Save Draft" save_close_label="Post Entry" />
@@ -86,13 +89,6 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
             <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
           </div>
         <% end %>
-        <section :if={(@proposal.evidence["attachments"] || []) != []} class="mx-6 mb-4 bg-base-200/30 rounded-lg border border-neutral p-4 space-y-3">
-          <h2 class="text-sm font-medium text-base-content">Source files</h2>
-          <.link :for={attachment <- @proposal.evidence["attachments"] || []}
-            href={"/assistant/evidence/#{@proposal.id}/#{attachment["id"]}"} class="flex items-center gap-2 text-sm text-primary hover:underline">
-            <.icon name="hero-paper-clip" class="size-4" />{attachment["filename"]}
-          </.link>
-        </section>
       <% else %>
         <p :if={!@error} role="status" class="px-6 py-4 text-sm text-base-content/60">Loading draft…</p>
       <% end %>
@@ -166,17 +162,26 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
     end
   end
 
-  def handle_event("approve_proposal", %{"digest" => digest}, socket) do
+  def handle_event("approve_proposal", %{"digest" => digest}, socket)
+      when digest == socket.assigns.proposal.digest do
     case FinancialProposals.approve(socket.assigns.actor, socket.assigns.proposal.id, digest) do
       {:ok, proposal} ->
         send(self(), {:financial_proposal_updated, proposal})
-        message = if proposal.kind == :payment, do: "Payment recorded", else: "Entry posted"
+        message = approval_message(proposal.kind)
         {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, message)}
 
       {:error, reason} ->
         {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
+
+  def handle_event("approve_proposal", _, socket) do
+    {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(:stale_proposal))}
+  end
+
+  defp approval_message(:payment), do: "Payment recorded"
+  defp approval_message(:invoice_import), do: "Invoice imported"
+  defp approval_message(:journal_entry), do: "Entry posted"
 
   defp notify_flash(socket, kind, message) do
     send(self(), {:put_flash, kind, message})

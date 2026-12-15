@@ -95,6 +95,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
       ingress_families: [
         :operator_demo,
         :assistant,
+        :financial_proposals,
         :live_view,
         :document_review_approval,
         :rest_api,
@@ -949,6 +950,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
       production_disposition: :enabled,
       residual_action_disposition: :disabled,
       covered_resource_actions: %{
+        invoice: [:create],
         journal_entry: [:create, :update_draft, :post],
         payment: [:apply]
       },
@@ -956,6 +958,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
         "authenticated actor, persisted proposal command key, reviewed payload digest, and locked target revision",
       reason: nil,
       path_prefixes: [
+        "apps/backfill_core/lib/backfill/financial_proposals/invoice_import.ex",
         "apps/backfill_core/lib/backfill/financial_proposals/journal.ex",
         "apps/backfill_core/lib/backfill/financial_proposals/payment.ex"
       ]

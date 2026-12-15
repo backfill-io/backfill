@@ -1,0 +1,297 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule Backfill.FinancialProposals.ExternalTest do
+  use Backfill.DataCase, async: false
+  use Oban.Testing, repo: Backfill.Repo
+
+  alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Storage, TenantsFixtures}
+  alias Backfill.Domains.{Finance, Inbox, Ledger}
+  alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
+  alias Backfill.Test.TenantRecords
+  alias Backfill.Workers.RunPoliciesWorker
+
+  @moduletag sandbox_isolation: "REPEATABLE READ", tmp_dir: true
+
+  setup %{tmp_dir: root} do
+    configure_storage(:storage_backend, :local)
+    configure_storage(:local_storage_path, root)
+    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    {_, _, _, reviewer} = AccountsFixtures.member_fixture(%{tenant: tenant})
+    opts = FinancialProposals.opts(reviewer)
+    [bank] = Ledger.get_account_by_slot!("bank", opts)
+    [income] = Ledger.get_account_by_slot!("revenue", opts)
+
+    customer =
+      Finance.create_canonical_customer!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{"source_system" => "manual", "source_id" => "studio", "name" => "Studio"}
+        },
+        opts
+      )
+
+    %{
+      opts: opts,
+      reviewer: reviewer,
+      client: client(tenant),
+      tenant: tenant,
+      customer: customer.id,
+      income: income.id,
+      bank: bank.id
+    }
+  end
+
+  test "direct retries bind the client key to the original payload, batch and file", ctx do
+    command = request(ctx, :invoice)
+    assert {:ok, receipt} = submit(ctx.client, command, "original")
+    assert {:ok, ^receipt} = submit(ctx.client, command, "original")
+
+    for changed <- [
+          Map.put(command, "batch_id", "other"),
+          put_in(command, ["payload", "due_date"], "2026-12-31"),
+          rescan(command)
+        ] do
+      assert {:error, :idempotency_conflict} = submit(ctx.client, changed, "original")
+    end
+
+    id = receipt["id"]
+    assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, id)
+
+    assert {:ok, %{"id" => ^id, "status" => "dismissed"}} =
+             submit(ctx.client, command, "original")
+
+    assert [_] = Finance.list_proposals!(ctx.opts)
+    assert [%{status: :dismissed}] = Inbox.list_tasks!(ctx.opts)
+    assert TenantRecords.count(ctx.tenant.id, Upload) == 1
+  end
+
+  test "the same issued number is blocked across scans, case, keys and credentials", ctx do
+    command = request(ctx, :invoice)
+    assert {:ok, _} = submit(ctx.client, command, "import")
+    misread = put_in(command, ["payload", "document_number"], "STUDIO-71")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, misread)
+    other = command |> rescan() |> put_in(["payload", "document_number"], "  studio-17  ")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, other)
+    assert {:error, :duplicate_invoice} = submit(client(ctx.tenant), other, "import")
+    assert [_] = Inbox.list_tasks_by_type!(:invoice_import_review, ctx.opts)
+    assert TenantRecords.count(ctx.tenant.id, Upload) == 1
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+  end
+
+  test "overlapping screenshots cannot duplicate a deposit with a changed reference", ctx do
+    command = request(ctx, :payment)
+    draft = stage!(ctx, command)
+
+    cropped =
+      command
+      |> rescan()
+      |> put_in(["payload", "amount"], "40")
+      |> put_in(["payload", "reference"], "other bank label")
+
+    assert {:error, :duplicate_payment} = submit(ctx.client, cropped)
+    assert {:error, :duplicate_payment} = submit(client(ctx.tenant), cropped)
+    assert [_] = Inbox.list_tasks_by_type!(:payment_review, ctx.opts)
+    assert {:ok, _} = approve(ctx, draft)
+    assert {:error, :duplicate_payment} = submit(ctx.client, cropped)
+    assert [_] = Finance.list_canonical_payments!(ctx.opts)
+
+    # A different amount in the same screenshot can still be reviewed.
+    assert {:ok, _} = submit(ctx.client, put_in(command, ["payload", "amount"], "15.00"))
+    assert [_] = Inbox.list_tasks_by_type!(:payment_review, ctx.opts)
+  end
+
+  test "malformed deposit amounts, dates, references and targets leave no review or source file",
+       ctx do
+    command = request(ctx, :payment)
+    [receivables] = Ledger.get_account_by_slot!("ar", ctx.opts)
+    before = financial_state(ctx)
+
+    invalid = %{
+      "amount" => [0, "0", "-1", "0.001", "NaN", "Infinity", "1e999999", "100.01"],
+      "payment_date" => [nil, "0000-01-01", "2026-02-29", "+2026-11-10", "2026-11-10T00:00:00Z"],
+      "reference" => [nil, 123, "  ", "line\nbreak", String.duplicate("x", 256)],
+      "deposit_account_id" => [receivables.id, ctx.income, "1010", Ecto.UUID.generate()],
+      "invoice_id" => [nil, "STUDIO-17", Ecto.UUID.generate()],
+      "invoice_proposal_id" => [Ecto.UUID.generate()],
+      "currency" => ["EUR"],
+      "status" => ["completed"]
+    }
+
+    for {field, values} <- invalid, value <- values do
+      changed = put_in(command, ["payload", field], value)
+      assert {:error, :invalid_payment} = submit(ctx.client, changed)
+    end
+
+    assert Inbox.list_tasks_by_type!(:payment_review, ctx.opts) == []
+    assert financial_state(ctx) == before
+  end
+
+  test "a payment made during review prevents approval and new proposals against the paid invoice",
+       ctx do
+    command = request(ctx, :payment)
+    draft = stage!(ctx, command)
+    full = Map.put(draft.payload, "amount", "100.00")
+
+    assert {:ok, manual} =
+             FinancialProposals.submit(ctx.reviewer, :record_payment, full,
+               idempotency_key: Ecto.UUID.generate()
+             )
+
+    assert {:ok, _} = approve(ctx, manual)
+    assert [%{payment_status: :paid}] = Finance.list_canonical_invoices!(ctx.opts)
+    before = financial_state(ctx)
+    assert {:error, :invalid_payment} = approve(ctx, draft)
+
+    assert {:error, :invalid_payment} =
+             submit(ctx.client, put_in(command, ["payload", "amount"], "1"))
+
+    assert_pending(ctx, draft)
+    assert financial_state(ctx) == before
+  end
+
+  for kind <- [:invoice, :payment] do
+    test "a same-length change to the stored #{kind} evidence prevents all approval effects",
+         ctx do
+      draft = stage!(ctx, request(ctx, unquote(kind)))
+      [ref] = draft.evidence["attachments"]
+      assert {:ok, upload} = FinancialProposals.evidence_upload(ctx.reviewer, draft.id, ref["id"])
+      key = upload.storage_path
+      assert {:ok, bytes} = Storage.get_upload(key)
+      changed = binary_part(bytes, 0, byte_size(bytes) - 1) <> "X"
+      refute bytes == changed
+      assert {:ok, ^key} = Storage.put_upload(ctx.tenant.id, upload.id, upload.filename, changed)
+
+      before = financial_state(ctx)
+      assert {:error, :invalid_evidence} = approve(ctx, draft)
+      assert_pending(ctx, draft)
+      assert financial_state(ctx) == before
+    end
+
+    test "a dismissed #{kind} can be reopened until another submission replaces it", ctx do
+      command = request(ctx, unquote(kind))
+      first = stage!(ctx, command)
+      task_id = first.result["task_id"]
+      assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, first.id)
+      task = Inbox.get_task!(task_id, ctx.opts)
+      assert {:ok, _} = Inbox.reopen_task(task, ctx.opts)
+      assert_pending(ctx, first)
+
+      assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, first.id)
+      replacement = stage!(ctx, rescan(command))
+      refute first.id == replacement.id
+      assert {:error, _} = Inbox.reopen_task(Inbox.get_task!(task_id, ctx.opts), ctx.opts)
+      assert Inbox.get_task!(task_id, ctx.opts).status == :dismissed
+      assert Finance.get_proposal!(first.id, ctx.opts).status == :dismissed
+      assert {:error, :stale_proposal} = approve(ctx, first)
+      assert_pending(ctx, replacement)
+      assert {:ok, _} = approve(ctx, replacement)
+      assert {:error, _} = Inbox.reopen_task(Inbox.get_task!(task_id, ctx.opts), ctx.opts)
+    end
+  end
+
+  defp client(tenant) do
+    Actor.for_api_client(tenant, api_client_id: Ecto.UUID.generate(), scopes: ["proposals:write"])
+  end
+
+  defp request(ctx, :invoice) do
+    %{
+      "action" => "import_invoice",
+      "batch_id" => "studio",
+      "evidence" => [file("studio.pdf", "application/pdf", "%PDF-1.7\nStudio invoice\n%%EOF")],
+      "payload" => %{
+        "document_number" => "STUDIO-17",
+        "customer_id" => ctx.customer,
+        "document_date" => "2026-11-01",
+        "due_date" => "2026-11-30",
+        "currency" => "USD",
+        "total_amount" => "100.00",
+        "lines" => [
+          %{"account_id" => ctx.income, "description" => "Design", "amount" => "100.00"}
+        ]
+      }
+    }
+  end
+
+  defp request(ctx, :payment) do
+    invoice_draft = stage!(ctx, request(ctx, :invoice))
+    assert {:ok, invoice} = approve(ctx, invoice_draft)
+
+    %{
+      "action" => "record_payment",
+      "evidence" => [file("bank.jpg", "image/jpeg", <<255, 216, 255, "Bank deposits">>)],
+      "payload" => %{
+        "invoice_id" => invoice.result["document_id"],
+        "deposit_account_id" => ctx.bank,
+        "payment_date" => "2026-11-10",
+        "reference" => "Bank transfer",
+        "currency" => "USD",
+        "amount" => "40.00"
+      }
+    }
+  end
+
+  defp file(name, type, bytes) do
+    %{"filename" => name, "content_type" => type, "base64_content" => Base.encode64(bytes)}
+  end
+
+  defp rescan(command) do
+    update_in(command, ["evidence", Access.at(0), "base64_content"], fn encoded ->
+      Base.encode64(Base.decode64!(encoded) <> " alternate crop")
+    end)
+  end
+
+  defp submit(client, command, key \\ Ecto.UUID.generate()) do
+    FinancialProposals.submit_external(client, command, key)
+  end
+
+  defp stage!(ctx, command) do
+    assert {:ok, %{"id" => id}} = submit(ctx.client, command)
+    Finance.get_proposal!(id, ctx.opts)
+  end
+
+  defp approve(ctx, draft) do
+    FinancialProposals.approve(ctx.reviewer, draft.id, draft.digest)
+  end
+
+  defp assert_pending(ctx, draft) do
+    assert Finance.get_proposal!(draft.id, ctx.opts).status == :draft
+    assert Inbox.get_task!(draft.result["task_id"], ctx.opts).status == :open
+  end
+
+  defp financial_state(ctx) do
+    counts =
+      for schema <- [Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload],
+          into: %{} do
+        {schema, TenantRecords.count(ctx.tenant.id, schema)}
+      end
+
+    %{
+      counts: counts,
+      proposals: Map.new(Finance.list_proposals!(ctx.opts), &{&1.id, &1.status}),
+      tasks: Map.new(Inbox.list_tasks!(ctx.opts), &{&1.id, &1.status}),
+      invoices:
+        Enum.map(Finance.list_canonical_invoices!(ctx.opts), fn invoice ->
+          {invoice.id, invoice.payment_status, invoice.balance_due, invoice.amount_paid}
+        end),
+      payments: Enum.map(Finance.list_canonical_payments!(ctx.opts), & &1.id),
+      journal: Enum.map(Ledger.list_journal_entries!(ctx.opts), & &1.id),
+      jobs:
+        Enum.map(
+          all_enqueued(worker: RunPoliciesWorker, args: %{tenant_id: ctx.tenant.id}),
+          & &1.id
+        )
+    }
+  end
+
+  defp configure_storage(key, value) do
+    old = Application.fetch_env(:backfill_core, key)
+    Application.put_env(:backfill_core, key, value)
+
+    on_exit(fn ->
+      case old do
+        {:ok, previous} -> Application.put_env(:backfill_core, key, previous)
+        :error -> Application.delete_env(:backfill_core, key)
+      end
+    end)
+  end
+end

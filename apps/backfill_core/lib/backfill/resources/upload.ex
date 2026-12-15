@@ -14,9 +14,22 @@ defmodule Backfill.Resources.Upload do
     authorizers: [Ash.Policy.Authorizer]
 
   use Backfill.ResourceRls
-  use Backfill.ResourcePolicy
+
+  use Backfill.ResourcePolicy,
+    write_actions: [
+      :create,
+      :soft_delete,
+      :mark_uploaded,
+      :mark_committed,
+      :mark_document_extraction_committed,
+      :mark_failed
+    ]
 
   policies do
+    policy action(:stage_proposal_evidence) do
+      authorize_if({Backfill.FinancialProposals.Submitter, []})
+    end
+
     policy action_type([:read, :update, :destroy]) do
       authorize_if({Backfill.Uploads.PrivateAccess, []})
     end
@@ -37,7 +50,7 @@ defmodule Backfill.Resources.Upload do
   end
 
   attributes do
-    uuid_primary_key(:id)
+    uuid_primary_key(:id, writable?: true)
     attribute(:tenant_id, :uuid, allow_nil?: false)
 
     attribute(:filename, :string, allow_nil?: false)
@@ -62,6 +75,12 @@ defmodule Backfill.Resources.Upload do
 
   actions do
     defaults([:read])
+
+    create :stage_proposal_evidence do
+      accept([:id, :tenant_id, :filename, :content_type, :storage_path, :byte_size, :sha256])
+      change(set_attribute(:status, :committed))
+      change(set_attribute(:meta, %{"purpose" => "financial_proposal"}))
+    end
 
     create :create do
       primary?(true)

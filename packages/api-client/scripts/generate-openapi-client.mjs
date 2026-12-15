@@ -245,6 +245,7 @@ function paramsToType(parameters, allRequired, indentLevel) {
 }
 
 function schemaToType(schema, indentLevel = 0) {
+  if (schema === false) return "never";
   if (!schema) return "unknown";
   if (schema.$ref) return refToType(schema.$ref);
 
@@ -255,6 +256,13 @@ function schemaToType(schema, indentLevel = 0) {
   }
 
   if (schema.oneOf || schema.anyOf) {
+    // A union alone lets callers supply both identifiers. Exclude the
+    // alternatives when oneOf is a choice between single required keys.
+    const choices = schema.oneOf?.every(
+      (part) => Object.keys(part).length === 1 && part.required?.length === 1,
+    )
+      ? schema.oneOf.map((part) => part.required[0])
+      : [];
     const variants = (schema.oneOf ?? schema.anyOf)
       .map((part) => {
         // A branch can require a property declared only on the parent.
@@ -262,6 +270,9 @@ function schemaToType(schema, indentLevel = 0) {
           const inherited = Object.fromEntries(
             part.required.map((name) => [name, schema.properties[name] ?? {}]),
           );
+          for (const key of choices) {
+            if (!part.required.includes(key)) inherited[key] = false;
+          }
           return schemaToType(
             { ...part, properties: { ...inherited, ...part.properties } },
             indentLevel,
@@ -294,6 +305,8 @@ function schemaTypeToTypeScript(schema, type, indentLevel) {
     case "null":
       return "null";
     case "array":
+      if (schema.minItems === 1 && schema.maxItems === 1)
+        return `[${schemaToType(schema.items ?? {}, indentLevel)}]`;
       return `Array<${schemaToType(schema.items ?? {}, indentLevel)}>`;
     case "boolean":
       return "boolean";

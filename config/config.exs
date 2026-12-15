@@ -301,6 +301,8 @@ config :logger, :default_formatter,
 config :phoenix, :json_library, Jason
 
 config :phoenix, :filter_parameters, [
+  "evidence",
+  "base64_content",
   "password",
   "token",
   "access_token",

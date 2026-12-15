@@ -196,6 +196,14 @@ defmodule Backfill.PermissionsTest do
       refute "finance:read" in permissions
     end
 
+    test "proposals require an independent grant and confer no financial access" do
+      actor = %{role: :member, scopes: ["proposals:write"]}
+      assert Permissions.get_effective_permissions(actor) == ["proposals:write"]
+      writer = %{role: :member, scopes: ["finance:write", "ledger:write"]}
+      refute Permissions.has_permission?(writer, "proposals:write")
+      refute Permissions.has_permission?(%{role: :member}, "proposals:write")
+    end
+
     test "retired extension deployment scope grants no permissions" do
       actor = %{role: :member, scopes: ["extensions:deploy"]}
       permissions = Permissions.get_effective_permissions(actor)

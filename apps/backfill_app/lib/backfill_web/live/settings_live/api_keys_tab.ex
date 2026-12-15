@@ -15,14 +15,10 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
      "Read invoices, customers, accounts, and other entities"},
     {"finance:write", "Financial data (write)",
      "Create and update invoices, customers, accounts, and other entities"},
+    {"proposals:write", "Proposals for review",
+     "Submit issued invoices and payments for human review and check their status. This permission cannot approve or post them."},
     {"reports:read", "Reports", "Access profit & loss, balance sheet, and other reports"}
   ]
-
-  @scope_labels %{
-    "finance:read" => "finance:read",
-    "finance:write" => "finance:write",
-    "reports:read" => "reports:read"
-  }
 
   @impl true
   def update(assigns, socket) do
@@ -31,7 +27,6 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
       |> assign(:tenant, assigns.tenant)
       |> assign(:actor, assigns[:actor])
       |> assign_new(:scope_defs, fn -> @scope_defs end)
-      |> assign_new(:scope_labels, fn -> @scope_labels end)
       |> assign_new(:editing_client, fn -> nil end)
 
     socket =
@@ -180,7 +175,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                       <% else %>
                         <%= for scope <- client.scopes do %>
                           <span class="badge badge-ghost badge-sm">
-                            {Map.get(@scope_labels, scope, scope)}
+                            {scope}
                           </span>
                         <% end %>
                       <% end %>
@@ -384,9 +379,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     tenant_id = socket.assigns.tenant.id
     name = String.trim(params["name"] || "")
 
-    scopes =
-      ["finance:read", "finance:write", "reports:read"]
-      |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
+    scopes = selected_scopes(params)
 
     with {:ok, expires_at} <- parse_expires_at(params["expires_at"]),
          %{} = client <- ApiClients.get_api_client(client_id, tenant_id) do
@@ -435,9 +428,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     tenant_id = tenant.id
     name = String.trim(params["name"] || "")
 
-    scopes =
-      ["finance:read", "finance:write", "reports:read"]
-      |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
+    scopes = selected_scopes(params)
 
     token_data = ApiClients.generate_token()
 
@@ -557,13 +548,12 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     """
   end
 
-  defp format_scope_list([]), do: "none"
-
-  defp format_scope_list(scopes) do
-    scopes
-    |> Enum.map(fn scope -> Map.get(@scope_labels, scope, scope) end)
-    |> Enum.join(", ")
+  defp selected_scopes(params) do
+    for {scope, _, _} <- @scope_defs, get_in(params, ["scopes", scope]) == "true", do: scope
   end
+
+  defp format_scope_list([]), do: "none"
+  defp format_scope_list(scopes), do: Enum.join(scopes, ", ")
 
   defp format_datetime(nil), do: "—"
 

@@ -553,6 +553,10 @@ defmodule BackfillWeb.Router do
     post("/journal_entries/:id/confirm", JournalEntries.Controller, :confirm)
     patch("/journal_entries/:id/memo", JournalEntries.Controller, :update_memo)
 
+    # Submitted documents and bank screenshots are private to the review.
+    post("/proposals", Proposals.Controller, :create, log: false)
+    get("/proposals/:id", Proposals.Controller, :show)
+
     # Invoices
     get("/invoices", Invoices.Controller, :index)
     post("/invoices", Invoices.Controller, :create)

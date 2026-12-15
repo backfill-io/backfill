@@ -8,7 +8,13 @@ defmodule Backfill.Resources.Finance.Proposal do
     authorizers: [Ash.Policy.Authorizer]
 
   use Backfill.ResourceRls
-  use Backfill.ResourcePolicy
+  use Backfill.ResourcePolicy, write_actions: [:create, :update]
+
+  policies do
+    policy action(:submit_external) do
+      authorize_if({Backfill.FinancialProposals.Submitter, []})
+    end
+  end
 
   postgres do
     # Retain existing proposal IDs, tenant policies and command identities across the move.
@@ -18,9 +24,11 @@ defmodule Backfill.Resources.Finance.Proposal do
     check_constraints do
       check_constraint(:origin, "assistant_proposals_origin_check",
         check: """
-        (origin = 'assistant' AND conversation_id IS NOT NULL AND message_id IS NOT NULL)
-        OR (origin = 'manual' AND kind = 'payment' AND proposed_by_id IS NOT NULL
+        (origin = 'assistant' AND api_client_id IS NULL AND conversation_id IS NOT NULL AND message_id IS NOT NULL)
+        OR (origin = 'manual' AND api_client_id IS NULL AND kind = 'payment' AND proposed_by_id IS NOT NULL
             AND conversation_id IS NULL AND message_id IS NULL)
+        OR (origin = 'api' AND api_client_id IS NOT NULL AND proposed_by_id IS NULL
+            AND kind IN ('invoice_import', 'payment') AND conversation_id IS NULL AND message_id IS NULL)
         """
       )
     end
@@ -38,9 +46,11 @@ defmodule Backfill.Resources.Finance.Proposal do
     attribute(:origin, :atom,
       allow_nil?: false,
       default: :assistant,
-      constraints: [one_of: [:assistant, :manual]]
+      constraints: [one_of: [:assistant, :manual, :api]]
     )
 
+    attribute(:api_client_id, :uuid)
+    attribute(:batch_id, :string, constraints: [max_length: 120])
     attribute(:proposed_by_id, :uuid)
     attribute(:approved_by_id, :uuid)
     attribute(:conversation_id, :uuid)
@@ -52,6 +62,7 @@ defmodule Backfill.Resources.Finance.Proposal do
         one_of: [
           :journal_entry,
           :invoice,
+          :invoice_import,
           :payment,
           :category,
           :invoice_extraction,
@@ -81,7 +92,24 @@ defmodule Backfill.Resources.Finance.Proposal do
   actions do
     defaults([:read])
 
+    create :submit_external do
+      accept([:tenant_id, :command_key, :kind, :payload, :digest, :result, :evidence, :batch_id])
+      change(set_attribute(:origin, :api))
+
+      change(fn changeset, context ->
+        Ash.Changeset.change_attribute(
+          changeset,
+          :api_client_id,
+          context.actor && context.actor.api_client_id
+        )
+      end)
+
+      validate(one_of(:kind, [:invoice_import, :payment]))
+    end
+
     create :create do
+      primary?(true)
+
       accept([
         :tenant_id,
         :origin,
@@ -96,6 +124,8 @@ defmodule Backfill.Resources.Finance.Proposal do
         :result,
         :evidence
       ])
+
+      validate(one_of(:origin, [:manual, :assistant]))
 
       validate(present([:conversation_id, :message_id]),
         where: attribute_equals(:origin, :assistant)

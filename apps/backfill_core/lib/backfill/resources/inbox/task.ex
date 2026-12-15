@@ -38,7 +38,26 @@ defmodule Backfill.Resources.Inbox.Task do
     authorizers: [Ash.Policy.Authorizer]
 
   use Backfill.ResourceRls
-  use Backfill.ResourcePolicy
+
+  use Backfill.ResourcePolicy,
+    write_actions: [
+      :create,
+      :update,
+      :destroy,
+      :start,
+      :resolve,
+      :auto_resolve,
+      :dismiss,
+      :snooze,
+      :unsnooze,
+      :reopen
+    ]
+
+  policies do
+    policy action(:stage_proposal) do
+      authorize_if({Backfill.FinancialProposals.Submitter, []})
+    end
+  end
 
   postgres do
     table("inbox_tasks")
@@ -51,7 +70,7 @@ defmodule Backfill.Resources.Inbox.Task do
   end
 
   attributes do
-    uuid_primary_key(:id)
+    uuid_primary_key(:id, writable?: true)
     attribute(:tenant_id, :uuid, allow_nil?: false)
 
     # Task identification
@@ -66,7 +85,8 @@ defmodule Backfill.Resources.Inbox.Task do
           :policy_failure,
           :document_review,
           :journal_entry_review,
-          :payment_review
+          :payment_review,
+          :invoice_import_review
         ]
       )
 
@@ -125,7 +145,15 @@ defmodule Backfill.Resources.Inbox.Task do
   actions do
     defaults([:read, :destroy])
 
+    create :stage_proposal do
+      accept([:id, :tenant_id, :task_type, :source_id, :title, :description, :metadata])
+      change(set_attribute(:source_type, "financial_proposal"))
+      validate(one_of(:task_type, [:invoice_import_review, :payment_review]))
+    end
+
     create :create do
+      primary?(true)
+
       accept([
         :tenant_id,
         :task_type,
@@ -157,7 +185,7 @@ defmodule Backfill.Resources.Inbox.Task do
                 actor: context.actor
               )
 
-            :payment_review ->
+            type when type in [:payment_review, :invoice_import_review] ->
               Finance.get_proposal(changeset.data.source_id,
                 tenant: changeset.data.tenant_id,
                 actor: context.actor
@@ -176,6 +204,15 @@ defmodule Backfill.Resources.Inbox.Task do
 
           {:payment_review, {:ok, %{kind: :payment, status: :complete}}} ->
             changeset
+
+          {:invoice_import_review, {:ok, %{kind: :invoice_import, status: :complete}}} ->
+            changeset
+
+          {:invoice_import_review, _} ->
+            Ash.Changeset.add_error(changeset,
+              field: :status,
+              message: "review and import the invoice before resolving this task"
+            )
 
           {type, _} ->
             message =
@@ -343,7 +380,7 @@ defmodule Backfill.Resources.Inbox.Task do
          actor,
          status
        )
-       when type in [:journal_entry_review, :payment_review] do
+       when type in [:journal_entry_review, :payment_review, :invoice_import_review] do
     changeset
     |> Ash.Changeset.before_action(fn changeset ->
       case FinancialProposals.transition_task(actor, changeset.data, status) do

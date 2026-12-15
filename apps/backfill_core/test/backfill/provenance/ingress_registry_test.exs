@@ -65,7 +65,7 @@ defmodule Backfill.Provenance.IngressRegistryTest do
     end
   end
 
-  test "assistant drafts invoices and financial proposals own journal and payment review" do
+  test "financial proposals cover invoice imports, journals and payments alongside assistant drafts" do
     assistant = IngressRegistry.fetch!(:assistant)
 
     assert assistant.production_disposition == :enabled
@@ -78,6 +78,7 @@ defmodule Backfill.Provenance.IngressRegistryTest do
     assert proposals.residual_action_disposition == :disabled
 
     assert proposals.covered_resource_actions == %{
+             invoice: [:create],
              journal_entry: [:create, :update_draft, :post],
              payment: [:apply]
            }

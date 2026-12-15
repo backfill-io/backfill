@@ -18,22 +18,6 @@ defmodule Backfill.OpenAPI.JournalEntry do
     "description" => "Period unlock password for writing to a locked accounting period."
   }
 
-  def idempotency_parameter do
-    %{
-      "name" => "Idempotency-Key",
-      "in" => "header",
-      "required" => true,
-      "schema" => %{
-        "type" => "string",
-        "minLength" => 1,
-        "maxLength" => 255,
-        "pattern" => "^[!-~]+$"
-      },
-      "description" =>
-        "Stable command key. Send the same key when retrying the same journal write."
-    }
-  end
-
   def confirm_request_body do
     %{
       "required" => false,

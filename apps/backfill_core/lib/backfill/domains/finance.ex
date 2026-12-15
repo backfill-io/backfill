@@ -62,6 +62,11 @@ defmodule Backfill.Domains.Finance do
     end
 
     resource Backfill.Resources.Finance.Proposal do
+      define(:submit_external_proposal,
+        action: :submit_external,
+        default_options: [authorize?: true]
+      )
+
       define(:create_proposal, action: :create, default_options: [authorize?: true])
       define(:update_proposal, action: :update, default_options: [authorize?: true])
       define(:get_proposal, action: :read, get_by: [:id], default_options: [authorize?: true])

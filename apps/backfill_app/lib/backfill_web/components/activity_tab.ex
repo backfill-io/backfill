@@ -14,6 +14,7 @@ defmodule BackfillWeb.Components.ActivityTab do
   import BackfillWeb.CoreComponents, only: [icon: 1]
 
   alias Backfill.Domains.Document
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.Formatting
 
   @impl true
@@ -195,7 +196,7 @@ defmodule BackfillWeb.Components.ActivityTab do
       |> assign(:metadata, metadata)
       |> assign(:actor_label, actor_label)
       |> assign(:timestamp, assigns.item.timestamp)
-      |> assign(:summary, assigns.item.summary)
+      |> assign(:summary, audit_summary(event, assigns.item.summary))
 
     ~H"""
     <div id={"activity-event-#{@event_id}"} class="relative flex gap-3 pb-4">
@@ -333,7 +334,7 @@ defmodule BackfillWeb.Components.ActivityTab do
 
         <%= if @expanded && @diff do %>
           <div class="mt-1 rounded-lg border border-neutral/30 overflow-hidden">
-            <.expanded_diff_view diff={@diff} version={@version} extra_fields={@item[:extra_fields] || []} />
+            <.expanded_diff_view diff={@diff} extra_fields={@item[:extra_fields] || []} />
           </div>
         <% end %>
       </div>
@@ -366,7 +367,6 @@ defmodule BackfillWeb.Components.ActivityTab do
   end
 
   attr(:diff, :map, required: true)
-  attr(:version, :map, required: true)
   attr(:extra_fields, :list, required: true)
 
   defp expanded_diff_view(assigns) do
@@ -387,10 +387,6 @@ defmodule BackfillWeb.Components.ActivityTab do
 
     ~H"""
     <div class="p-3 bg-base-200/20 space-y-3">
-      <div class="text-xs text-base-content/40 font-mono">
-        ID: {@version.id}
-      </div>
-
       <%= if @initial do %>
         <div class="text-sm text-base-content/50 italic">
           Initial version has no previous version to compare against.
@@ -622,6 +618,21 @@ defmodule BackfillWeb.Components.ActivityTab do
   end
 
   defp format_change_value(value), do: format_display_value(value)
+
+  # Older audit summaries end in a shortened UUID and duplicate the actor and action.
+  # Keep user-written summaries and real document numbers intact.
+  defp audit_summary(%{resource_type: type, action: action}, summary)
+       when is_binary(summary) and is_binary(type) and is_binary(action) do
+    last = summary |> String.split() |> List.last()
+
+    cond do
+      is_nil(last) or DocumentReference.visible(last) != nil -> summary
+      String.starts_with?(action, "#{type}.ingest") -> "#{humanize_field(type)} recorded"
+      true -> String.replace_suffix(summary, " " <> last, "")
+    end
+  end
+
+  defp audit_summary(_event, summary), do: summary
 
   defp build_change_summary(version) do
     changes = Map.get(version, :changes) || Map.get(version, "changes") || %{}

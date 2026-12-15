@@ -5,6 +5,8 @@ defmodule BackfillWeb.Components.DocumentTable do
   use Phoenix.Component
 
   import BackfillWeb.Components.StatusBadge
+  alias Backfill.Resources.Finance.{CreditMemo, VendorBill, VendorCredit}
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.Formatting
 
   attr(:document, :map, required: true)
@@ -14,7 +16,7 @@ defmodule BackfillWeb.Components.DocumentTable do
     ~H"""
     <%= case @column do %>
       <% "document_number" -> %>
-        <span class="font-medium">{@document.document_number || Formatting.truncate_id(@document.id)}</span>
+        <span class="font-medium">{number(@document)}</span>
       <% "total_amount" -> %>
         <span class="tabular-nums">{Formatting.format_currency(@document.total_amount, @document.currency)}</span>
       <% "currency" -> %>
@@ -30,6 +32,11 @@ defmodule BackfillWeb.Components.DocumentTable do
     <% end %>
     """
   end
+
+  defp number(%VendorBill{} = bill), do: DocumentReference.label(bill, :vendor_bill)
+  defp number(%VendorCredit{} = credit), do: DocumentReference.label(credit, :vendor_credit)
+  defp number(%CreditMemo{} = memo), do: DocumentReference.label(memo, :credit_memo)
+  defp number(record), do: record.document_number || Formatting.truncate_id(record.id)
 
   attr(:lines, :list, required: true)
   attr(:currency, :string, required: true)

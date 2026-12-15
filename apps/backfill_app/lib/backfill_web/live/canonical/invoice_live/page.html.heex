@@ -88,7 +88,7 @@
     <:detail>
       <%= if @selected_invoice do %>
         <DetailPane.detail_pane
-          title={@selected_invoice.document_number || truncate_id(@selected_invoice.id)}
+          title={invoice_display(@selected_invoice)}
           breadcrumbs={[{"Invoices", ~p"/invoices"}]}
           expanded={@detail_expanded}
           on_toggle_expand="toggle_detail_expand"
@@ -104,7 +104,7 @@
               tenant={@tenant}
               record={@selected_invoice}
               resource_type={:invoice}
-              display_id={@selected_invoice.document_number || truncate_id(@selected_invoice.id)}
+              display_id={invoice_display(@selected_invoice)}
               status={
                 if @selected_invoice.approval_status == :approved,
                   do: @selected_invoice.payment_status || :unpaid,
@@ -118,7 +118,7 @@
               activity_timeline={@activity_timeline}
             >
               <:header_subtitle>
-                <%= if @selected_invoice.source_id && @selected_invoice.source_system != "manual" do %>
+                <%= if @selected_invoice.source_system != "manual" && DocumentReference.visible(@selected_invoice.source_id) && @selected_invoice.source_id != invoice_display(@selected_invoice) do %>
                   Source: {@selected_invoice.source_id}
                 <% end %>
               </:header_subtitle>

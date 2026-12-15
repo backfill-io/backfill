@@ -45,6 +45,31 @@ defmodule BackfillWeb.Components.ActivityTabTest do
       assert html =~ "No activity recorded yet."
     end
 
+    test "generated invoice audit summaries hide the internal suffix and repeated actor" do
+      event = %{
+        id: Ecto.UUID.generate(),
+        actor_label: "user@example.invalid",
+        action: "invoice.ingest_invoice",
+        resource_type: "invoice",
+        metadata: %{}
+      }
+
+      timeline = [
+        %{
+          type: :audit,
+          timestamp: ~U[2026-05-02 00:00:00Z],
+          data: event,
+          summary: "user@example.invalid ingest invoice Invoice abcd1234.."
+        }
+      ]
+
+      html = render_activity(timeline)
+      assert html =~ "user@example.invalid"
+      assert html =~ "Invoice recorded"
+      refute html =~ "ingest invoice"
+      refute html =~ "abcd1234"
+    end
+
     test "renders audit events" do
       timeline = [
         %{
@@ -183,7 +208,7 @@ defmodule BackfillWeb.Components.ActivityTabTest do
       assert html =~ "Paid"
       assert html =~ "Line Item Changes"
       assert html =~ "Product B"
-      assert html =~ "ID: #{v2.id}"
+      refute html =~ "ID: #{v2.id}"
     end
 
     test "unavailable versions do not report a successful comparison with no differences" do

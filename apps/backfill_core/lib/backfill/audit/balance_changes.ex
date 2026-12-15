@@ -67,7 +67,9 @@ defmodule Backfill.Audit.BalanceChanges do
         currency: current["currency"],
         operation: root.operation,
         source: root.document_type,
-        number: source["document_number"] || source["payment_number"] || source["source_id"],
+        number:
+          source["document_number"] || source["payment_number"] || source["reference_number"] ||
+            source["source_id"],
         effective_at: effective_at(root, child.document_id)
       }
     else

@@ -61,11 +61,11 @@ defmodule BackfillWeb.Components.RelatedTabTest do
         )
 
       assert html =~ "Payment"
-      assert html =~ "settles"
+      assert html =~ "Applied to this invoice"
       assert html =~ "payment-4"
     end
 
-    test "renders related invoice from payment with 'settled by' relationship" do
+    test "renders the invoice a payment was applied to" do
       edges = [
         %{
           source_document_id: "invoice-123",
@@ -84,7 +84,7 @@ defmodule BackfillWeb.Components.RelatedTabTest do
         )
 
       assert html =~ "Invoice"
-      assert html =~ "settled by"
+      assert html =~ "Payment applied to"
       assert html =~ "invoice-1"
     end
 

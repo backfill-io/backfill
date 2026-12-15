@@ -349,7 +349,8 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
       payment(ctx, %{"metadata" => %{"allocations" => %{missing_id => "15", "ambiguous" => "10"}}})
 
     {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{payment.id}")
-    assert has_element?(detail, "#payment-applied-invoices", missing_id)
+    assert has_element?(detail, "#payment-applied-invoices", "Invoice unavailable")
+    refute has_element?(detail, "#payment-applied-invoices", missing_id)
     assert has_element?(detail, "#payment-applied-invoices", "ambiguous")
     refute linked?(detail, shadow)
     refute linked?(detail, first)
@@ -364,6 +365,32 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
              "[role=alert]",
              "an existing invoice allocation could not be resolved"
            )
+  end
+
+  test "related payments use the reference entered on the payment form", ctx do
+    invoice = invoice(ctx)
+    source = "ui-" <> String.duplicate("b", 64)
+
+    payment =
+      payment(ctx, %{
+        "source_system" => "ui",
+        "source_id" => source,
+        "reference_number" => "REF-123",
+        "metadata" => %{"reference_number" => "REF-123"}
+      })
+
+    edge(ctx, payment, invoice, "active", "10")
+    {:ok, view, _} = live(ctx.conn, ~p"/invoices/#{invoice.id}")
+    link = "#detail-pane a[href='/payments/#{payment.id}']"
+    assert has_element?(view, link, "Payment REF-123")
+    assert has_element?(view, link, "$10.00 applied")
+    assert has_element?(view, link, "$25.00 total")
+    refute has_element?(view, link, source)
+
+    {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{payment.id}")
+    assert has_element?(detail, "#payment-show", "REF-123")
+    assert has_element?(detail, "#payment-show", "Manual")
+    refute has_element?(detail, "#payment-show", source)
   end
 
   test "active settlements supply amounts and allocation IDs in one invoice batch", ctx do

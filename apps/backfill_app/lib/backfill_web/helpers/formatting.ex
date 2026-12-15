@@ -344,6 +344,23 @@ defmodule BackfillWeb.Helpers.Formatting do
   def format_account(%{account_code: code}) when is_binary(code), do: code
   def format_account(_), do: @default_nil_placeholder
 
+  @doc "Humanizes payment methods while preserving common banking abbreviations."
+  def format_payment_method(method) when is_binary(method) do
+    case String.split(method, ~r/[\s_-]+/, trim: true) do
+      [] -> @default_nil_placeholder
+      words -> Enum.map_join(words, " ", &payment_method_word/1)
+    end
+  end
+
+  def format_payment_method(_method), do: @default_nil_placeholder
+
+  defp payment_method_word(word) do
+    case String.upcase(word) do
+      abbreviation when abbreviation in ~w(ACH EFT SEPA US) -> abbreviation
+      _ -> String.capitalize(word)
+    end
+  end
+
   # Source Formatting
 
   @doc """
@@ -360,6 +377,8 @@ defmodule BackfillWeb.Helpers.Formatting do
       iex> format_source("csv")
       "CSV"
   """
+  def format_source("ui"), do: "Manual"
+  def format_source("quickbooks"), do: "QuickBooks"
   def format_source("qbo"), do: "QuickBooks"
   def format_source("stripe"), do: "Stripe"
   def format_source("csv"), do: "CSV"

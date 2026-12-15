@@ -19,13 +19,14 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
   alias BackfillWeb.Components.RecordPage
   alias BackfillWeb.Components.RelatedTab
   alias BackfillWeb.Components.TransactionTotalsPanel
+  alias BackfillWeb.Helpers.DocumentReference
   alias BackfillWeb.Helpers.DocumentTotalsSource
   alias BackfillWeb.ListConfigs.VendorBillListConfig
   import BackfillWeb.Live.Canonical.DocumentFormHelpers, only: [format_date: 1]
   import BackfillWeb.Components.StatusBadge
 
   import BackfillWeb.Helpers.Formatting,
-    only: [format_currency: 2, format_datetime: 1, format_source: 1, truncate_id: 1]
+    only: [format_currency: 2, format_datetime: 1, format_source: 1, format_payment_method: 1]
 
   embed_templates("page.html")
 
@@ -136,7 +137,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
           </div>
           <div>
             <dt class="text-base-content/60">Bill Number</dt>
-            <dd class="font-medium">{@bill.document_number || "-"}</dd>
+            <dd class="font-medium">{DocumentReference.visible(@bill.document_number) || "-"}</dd>
           </div>
           <div>
             <dt class="text-base-content/60">Due Date</dt>
@@ -155,39 +156,43 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
     """
   end
 
-  defp payments_tab(assigns) do
+  # Older records can have a direct bill_id without any settlement edges.
+  # An existing edge (including a withdrawn one) supersedes that pointer.
+  defp legacy_payments(assigns) do
+    linked =
+      for %{source_document_type: "bill_payment", source_document_id: id} <- assigns.related,
+          into: MapSet.new(),
+          do: id
+
+    assigns =
+      assign(
+        assigns,
+        :payments,
+        Enum.reject(assigns.bill_payments, &MapSet.member?(linked, &1.id))
+      )
+
     ~H"""
-    <div class="space-y-4">
-      <%= if Enum.empty?(@bill_payments) do %>
-        <div class="text-center py-8">
-          <p class="text-base-content/60">No payments recorded</p>
-          <.link
-            navigate={~p"/bill-payments/new?bill_id=#{@bill.id}"}
-            class="mt-2 inline-block text-primary hover:underline text-sm"
-          >
-            Record a payment
-          </.link>
+    <.link
+      :for={payment <- @payments}
+      navigate={~p"/bill-payments/#{payment.id}"}
+      class="group mt-4 flex flex-wrap items-center justify-between gap-3 bg-base-200/30 rounded-lg border border-neutral p-4 hover:bg-base-200/70"
+    >
+      <div>
+        <span class="text-primary font-medium group-hover:underline">
+          {DocumentReference.title(payment, :bill_payment)}
+        </span>
+        <div class="text-sm text-base-content/60">
+          <span :if={DocumentReference.reference(payment)}>{format_date(payment.payment_date)}</span>
+          <span :if={payment.payment_method}>via {format_payment_method(payment.payment_method)}</span>
         </div>
-      <% else %>
-        <%= for payment <- @bill_payments do %>
-          <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
-            <div class="flex items-center justify-between">
-              <div>
-                <span class="font-medium">
-                  {format_currency(payment.amount, payment.currency)}
-                </span>
-                <span class="text-sm text-base-content/60 ml-2">
-                  via {payment.payment_method || "Unknown"}
-                </span>
-              </div>
-              <span class="text-sm text-base-content/50">
-                {format_date(payment.payment_date)}
-              </span>
-            </div>
-          </div>
-        <% end %>
-      <% end %>
-    </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="font-medium tabular-nums">
+          {format_currency(payment.amount, payment.currency)}
+        </span>
+        <.status_badge status={payment.status} />
+      </div>
+    </.link>
     """
   end
 
@@ -195,8 +200,9 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
     # Vendor credits update the bill without creating bill payment rows.
     total_paid =
       assigns.bill.amount_paid ||
-        Enum.reduce(assigns.bill_payments, Decimal.new(0), fn payment, total ->
-          Decimal.add(total, payment.amount)
+        Enum.reduce(assigns.bill_payments, Decimal.new(0), fn
+          %{status: :completed, amount: amount}, total -> Decimal.add(total, amount)
+          _, total -> total
         end)
 
     balance = assigns.bill.amount_remaining || Decimal.sub(assigns.bill.total_amount, total_paid)
@@ -258,13 +264,13 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
 
   defp get_vendor_name(bill, vendors) do
     case find_vendor(bill, vendors) do
-      nil when is_binary(bill.vendor_id) -> truncate_id(bill.vendor_id)
+      nil when is_binary(bill.vendor_id) -> "Vendor unavailable"
       nil -> "-"
-      vendor -> vendor.name || truncate_id(bill.vendor_id)
+      vendor -> vendor.name || "Vendor unavailable"
     end
   end
 
   defp bill_display(bill) do
-    bill.document_number || truncate_id(bill.id)
+    DocumentReference.label(bill, :vendor_bill)
   end
 end

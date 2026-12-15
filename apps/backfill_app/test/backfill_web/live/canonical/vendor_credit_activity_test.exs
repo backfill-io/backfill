@@ -21,6 +21,23 @@ defmodule BackfillWeb.Canonical.VendorCreditActivityTest do
     Map.put(ctx, :split, split)
   end
 
+  test "related credit and bill link both ways and distinguish each application from the total",
+       ctx do
+    {:ok, credit, _} = live(ctx.conn, ~p"/vendor-credits/#{ctx.split.id}")
+    bill_link = "#detail-pane a[href='/vendor-bills/#{ctx.first}']"
+    assert has_element?(credit, bill_link, "Credit applied to")
+    assert has_element?(credit, bill_link, "BILL-3")
+    assert has_element?(credit, bill_link, "$10.00 applied")
+    assert has_element?(credit, bill_link, "$50.00 total")
+
+    {:ok, bill, _} = live(ctx.conn, ~p"/vendor-bills/#{ctx.first}")
+    credit_link = "#detail-pane a[href='/vendor-credits/#{ctx.split.id}']"
+    assert has_element?(bill, credit_link, "Applied to this bill")
+    assert has_element?(bill, credit_link, "VC-1")
+    assert has_element?(bill, credit_link, "$10.00 applied")
+    assert has_element?(bill, credit_link, "$30.00 total")
+  end
+
   test "activity shows dated bill changes and the credit left after each application", ctx do
     opts = command(ctx.actor, :unapply, ~D[2027-03-11], ctx.split.id)
     {:ok, released} = VendorCreditWorkflow.unapply_credit(ctx.tenant, ctx.split, ctx.first, opts)

@@ -12,6 +12,48 @@ defmodule BackfillWeb.Canonical.PaymentActivityTest do
 
   setup [:register_and_log_in_user]
 
+  test "a UI payment stays recognizable in related records and on reversal", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    actor = conn.assigns.actor
+    ar = receivables(actor)
+    source = "ui-" <> String.duplicate("a", 64)
+    allocations = [%{"invoice_id" => ar.first, "amount" => "40.00"}]
+    cash = payment(actor, ar, source, "40.00", allocations, ~D[2026-11-13])
+
+    {:ok, invoice, _} = live(conn, ~p"/invoices/#{ar.first}")
+    payment_link = "#detail-pane a[href='/payments/#{cash.id}']"
+    assert has_element?(invoice, payment_link, "Applied to this invoice")
+    assert has_element?(invoice, payment_link, "$40.00 applied")
+    refute has_element?(invoice, payment_link, source)
+
+    {:ok, detail, _} = live(conn, ~p"/payments/#{cash.id}")
+    assert has_element?(detail, "#payment-show", "Payment · Nov 13, 2026")
+
+    assert has_element?(
+             detail,
+             "#payment-show a[href='/customers/#{ar.customer}']",
+             "Service customer"
+           )
+
+    assert has_element?(detail, "#payment-show a[href='/invoices/#{ar.first}']", "INV-3")
+
+    for selector <- ["#payment-show", "#payments-table"] do
+      [text] = row_texts(detail, selector)
+      refute text =~ source
+      refute text =~ ar.customer
+      refute text =~ String.slice(cash.id, 0, 8)
+    end
+
+    opts = command(actor, :void, ~D[2026-11-17], cash.id)
+    {:ok, _} = PaymentWorkflow.perform_action(tenant, cash, :void, opts)
+    view = activity(conn, ~p"/invoices/#{ar.first}")
+    assert has_element?(view, "[data-version-id]", "Voided payment · $40.00 restored")
+    assert has_element?(view, "[data-version-id]", "Applied $40.00 from payment")
+    refute has_element?(view, "#detail-pane", source)
+  end
+
   test "payment activity shows the amount moved between invoices and preserves unapplied cash",
        %{conn: conn, tenant: tenant} do
     actor = conn.assigns.actor

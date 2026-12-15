@@ -115,7 +115,7 @@
         <% else %>
           <%= if @selected_bill do %>
             <DetailPane.detail_pane
-              title={"Bill • #{@selected_bill.document_number || truncate_id(@selected_bill.id)}"}
+              title={DocumentReference.title(@selected_bill, :vendor_bill)}
               breadcrumbs={[{"Vendor Bills", ~p"/vendor-bills"}]}
               expanded={@detail_expanded}
               on_toggle_expand="toggle_detail_expand"
@@ -126,7 +126,7 @@
                 tenant={@tenant}
                 record={@selected_bill}
                 resource_type={:vendor_bill}
-                display_id={@selected_bill.document_number || truncate_id(@selected_bill.id)}
+                display_id={bill_display(@selected_bill)}
                 status={@selected_bill.approval_status}
                 source={@selected_bill.source_system}
                 active_tab={@active_tab}
@@ -227,7 +227,7 @@
                     document_id={@selected_bill.id}
                     document_type="vendor_bill"
                   />
-                  <.payments_tab bill_payments={@bill_payments} bill={@selected_bill} />
+                  <.legacy_payments bill_payments={@bill_payments} related={@related_documents} />
                 </:related_content>
 
                 <:activity_content>

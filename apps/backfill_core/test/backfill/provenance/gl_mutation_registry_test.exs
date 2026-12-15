@@ -595,7 +595,7 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
                    :bulk_assign_deposit_account
                  ]
 
-        :assistant ->
+        :financial_proposals ->
           assert ingress[family].covered_resource_actions.payment == [:apply]
 
         :payment_link_webhook ->
@@ -648,7 +648,7 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
 
     refute Enum.any?(GlMutationRegistry.ingress_families(), fn family ->
              family.id not in [
-               :assistant,
+               :financial_proposals,
                :rest_api,
                :live_view,
                :opening_balance,

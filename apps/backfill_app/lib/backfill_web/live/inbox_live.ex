@@ -720,7 +720,7 @@ defmodule BackfillWeb.InboxLive do
   end
 
   @impl true
-  def handle_info({:assistant_proposal_updated, proposal}, socket) do
+  def handle_info({:financial_proposal_updated, proposal}, socket) do
     socket = TaskFiltering.load_tasks(socket)
 
     socket =

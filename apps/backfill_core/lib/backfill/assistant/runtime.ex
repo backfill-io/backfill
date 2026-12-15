@@ -81,8 +81,6 @@ defmodule Backfill.Assistant.Runtime do
   def active?(id), do: Registry.lookup(Backfill.Assistant.Registry, id) != []
   def topic(actor, id), do: "assistant:#{actor.tenant.id}:#{actor.user.id}:#{id}"
 
-  def proposal_topic(actor, id), do: "assistant_proposals:#{actor.tenant.id}:#{id}"
-
   @impl true
   def init(args) do
     Process.flag(:trap_exit, true)

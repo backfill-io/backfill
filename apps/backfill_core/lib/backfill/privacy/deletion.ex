@@ -9,7 +9,9 @@ defmodule Backfill.Privacy.Deletion do
   alias Backfill.Accounts.User
   alias Backfill.Domains.Platform
   alias Backfill.Privacy.DeletionManifest
-  alias Backfill.Resources.Assistant.{Conversation, Message, Proposal}
+  alias Backfill.Resources.Assistant.{Conversation, Message}
+  alias Backfill.Resources.Finance.Proposal
+  alias Backfill.Resources.Inbox.Task
   alias Backfill.Resources.{Tenant, TenantDestination, Upload}
   alias Backfill.Workers.TenantDeletionCleanupWorker
   alias Ecto.Changeset
@@ -149,12 +151,24 @@ defmodule Backfill.Privacy.Deletion do
         select: c.id
       )
 
-    # Completed proposals are shared accounting evidence; private text and drafts are not.
+    # Completed proposals and manual reviews belong to the company.
+    {_, removed} =
+      Repo.delete_all(
+        from(p in Proposal,
+          where:
+            p.tenant_id == ^tenant_id and p.origin == :assistant and
+              p.conversation_id in subquery(conversations) and p.status in [:draft, :dismissed],
+          select: p.id
+        )
+      )
+
+    # A document extraction receipt can refer to a separate upload review.
+    # Only remove tasks owned by the deleted proposals.
     Repo.delete_all(
-      from(p in Proposal,
+      from(t in Task,
         where:
-          p.tenant_id == ^tenant_id and p.conversation_id in subquery(conversations) and
-            p.status == :draft
+          t.tenant_id == ^tenant_id and t.task_type in [:payment_review, :journal_entry_review] and
+            fragment("?->>'proposal_id'", t.metadata) in ^removed
       )
     )
 

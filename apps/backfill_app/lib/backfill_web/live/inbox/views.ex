@@ -1305,8 +1305,8 @@ defmodule BackfillWeb.InboxLive.Views do
 
   defp proposal_review(assigns) do
     ~H"""
-    <.live_component module={BackfillWeb.Assistant.ReviewComponent}
-      id={"inbox-draft-review-#{@task.metadata["proposal_id"]}"}
+    <.live_component module={BackfillWeb.FinancialProposals.ReviewComponent}
+      id={"inbox-draft-review-#{@task.metadata["proposal_id"]}-#{@task.status}"}
       proposal_id={@task.metadata["proposal_id"]} actor={@actor} inline_footer={false} />
     """
   end

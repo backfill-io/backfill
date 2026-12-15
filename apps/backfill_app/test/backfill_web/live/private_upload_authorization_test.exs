@@ -11,7 +11,7 @@ defmodule BackfillWeb.PrivateUploadAuthorizationTest do
   alias Backfill.Assistant
   alias Backfill.Assistant.Attachments
   alias Backfill.Domains.Assistant, as: Store
-  alias Backfill.Domains.{Import, Platform}
+  alias Backfill.Domains.{Finance, Import, Platform}
   alias Backfill.TenantsFixtures
   alias Backfill.TokenSalts
   alias Backfill.Uploads
@@ -179,7 +179,7 @@ defmodule BackfillWeb.PrivateUploadAuthorizationTest do
       )
 
     proposal =
-      Store.create_proposal!(
+      Finance.create_proposal!(
         %{
           tenant_id: ctx.tenant.id,
           conversation_id: conversation.id,

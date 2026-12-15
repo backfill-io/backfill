@@ -1,13 +1,12 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule BackfillWeb.Assistant.ReviewComponent do
+defmodule BackfillWeb.FinancialProposals.ReviewComponent do
   @moduledoc "Shared draft editor and approval controls for review surfaces."
   use BackfillWeb, :live_component
-  alias Backfill.Assistant
-  alias Backfill.Assistant.Commands
-  alias Backfill.Domains.Assistant, as: Store
+
   alias Backfill.Domains.Ledger
-  alias BackfillWeb.AssistantCards
+  alias Backfill.FinancialProposals
+  alias BackfillWeb.FinancialProposals.Cards
   alias BackfillWeb.Helpers.DimensionLoader
 
   @impl true
@@ -40,9 +39,9 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
       |> assign_new(:form, fn -> to_form(%{}, as: :entry) end)
 
     if connected?(socket) and is_nil(socket.assigns.proposal) do
-      with {:ok, proposal} <-
-             Store.get_proposal(assigns.proposal_id, Assistant.opts(assigns.actor)),
-           {:ok, accounts} <- Ledger.list_canonical_accounts(Assistant.opts(assigns.actor)) do
+      with {:ok, proposal} <- FinancialProposals.get(assigns.actor, assigns.proposal_id),
+           {:ok, accounts} <-
+             Ledger.list_canonical_accounts(FinancialProposals.opts(assigns.actor)) do
         {classes, locations} =
           DimensionLoader.load_classes_and_locations(assigns.actor.tenant,
             actor: assigns.actor
@@ -84,7 +83,7 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
           </div>
         <% else %>
           <div class="px-6 py-4">
-            <AssistantCards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
+            <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
           </div>
         <% end %>
         <section :if={(@proposal.evidence["attachments"] || []) != []} class="mx-6 mb-4 bg-base-200/30 rounded-lg border border-neutral p-4 space-y-3">
@@ -102,6 +101,9 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
   end
 
   @impl true
+  def handle_event(_event, _params, %{assigns: %{proposal: proposal}} = socket)
+      when is_nil(proposal) or proposal.status != :draft, do: {:noreply, socket}
+
   def handle_event("validate_form", params, socket),
     do:
       {:noreply, assign(socket, :form, to_form(journal_form_payload(params, socket), as: :entry))}
@@ -142,7 +144,7 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
     payload = journal_form_payload(params, socket)
     post? = params["save_action"] == "save_and_close" or payload["post_mode"] == "post"
 
-    case Commands.revise_journal(
+    case FinancialProposals.revise_journal(
            socket.assigns.actor,
            proposal.id,
            proposal.digest,
@@ -153,25 +155,26 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
           socket |> assign(:proposal, saved) |> assign(:form, to_form(saved.payload, as: :entry))
 
         if post? do
-          handle_event("approve_proposal", %{"id" => saved.id, "digest" => saved.digest}, socket)
+          handle_event("approve_proposal", %{"digest" => saved.digest}, socket)
         else
-          send(self(), {:assistant_proposal_updated, saved})
+          send(self(), {:financial_proposal_updated, saved})
           {:noreply, notify_flash(socket, :info, "Draft updated")}
         end
 
       {:error, reason} ->
-        {:noreply, notify_flash(socket, :error, Assistant.error_message(reason))}
+        {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
 
-  def handle_event("approve_proposal", %{"id" => id, "digest" => digest}, socket) do
-    case Commands.approve(socket.assigns.actor, id, digest) do
+  def handle_event("approve_proposal", %{"digest" => digest}, socket) do
+    case FinancialProposals.approve(socket.assigns.actor, socket.assigns.proposal.id, digest) do
       {:ok, proposal} ->
-        send(self(), {:assistant_proposal_updated, proposal})
-        {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, "Entry posted")}
+        send(self(), {:financial_proposal_updated, proposal})
+        message = if proposal.kind == :payment, do: "Payment recorded", else: "Entry posted"
+        {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, message)}
 
       {:error, reason} ->
-        {:noreply, notify_flash(socket, :error, Assistant.error_message(reason))}
+        {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
 

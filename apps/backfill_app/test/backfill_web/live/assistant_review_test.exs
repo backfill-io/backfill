@@ -3,10 +3,19 @@
 defmodule BackfillWeb.AssistantReviewTest do
   use BackfillWeb.ConnCase, async: false
   import Phoenix.LiveViewTest
-  alias Backfill.{AccountsFixtures, Actor, Assistant, Tenants, TenantsFixtures}
+
+  alias Backfill.{
+    AccountsFixtures,
+    Actor,
+    Assistant,
+    FinancialProposals,
+    Tenants,
+    TenantsFixtures
+  }
+
   alias Backfill.Assistant.Commands
   alias Backfill.Domains.Assistant, as: Store
-  alias Backfill.Domains.{Inbox, Ledger}
+  alias Backfill.Domains.{Finance, Inbox, Ledger}
 
   setup %{conn: conn} do
     tenant =
@@ -58,7 +67,7 @@ defmodule BackfillWeb.AssistantReviewTest do
 
   test "payment drafts appear in the Drafts tab with their review control", ctx do
     proposal =
-      Store.create_proposal!(
+      Finance.create_proposal!(
         %{
           tenant_id: ctx.actor.tenant.id,
           conversation_id: ctx.conversation.id,
@@ -101,7 +110,7 @@ defmodule BackfillWeb.AssistantReviewTest do
 
   test "inbox opens, edits and posts a draft in its detail pane", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     task_id = proposal.result["task_id"]
     {:ok, view, _} = live(ctx.conn, "/inbox?id=#{task_id}")
 
@@ -132,12 +141,12 @@ defmodule BackfillWeb.AssistantReviewTest do
     |> form("#journal-draft-editor", %{"entry" => %{"memo" => "Revised contribution"}})
     |> render_submit()
 
-    updated = Store.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
+    updated = Finance.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
     assert updated.payload["memo"] == "Revised contribution"
     refute updated.digest == proposal.digest
 
     view |> form("#journal-draft-editor") |> render_submit(%{"save_action" => "save_and_close"})
-    posted = Store.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
+    posted = Finance.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
     assert posted.status == :complete
     assert Inbox.get_task!(task_id, Assistant.opts(ctx.actor)).status == :resolved
 
@@ -152,7 +161,7 @@ defmodule BackfillWeb.AssistantReviewTest do
   for source <- [:chat, :inbox] do
     test "chat card updates after approval from #{source}", ctx do
       {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-      proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+      proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
       panel = open_chat_with_proposal(ctx, proposal)
       card = "#proposal-#{proposal.id}"
       assert has_element?(panel, "#{card} button[phx-click='approve_proposal']")
@@ -179,7 +188,7 @@ defmodule BackfillWeb.AssistantReviewTest do
 
   test "chat card refreshes the saved draft and approval digest after inbox edits", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     panel = open_chat_with_proposal(ctx, proposal)
     {:ok, inbox, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
 
@@ -187,13 +196,37 @@ defmodule BackfillWeb.AssistantReviewTest do
     |> form("#journal-draft-editor", %{"entry" => %{"memo" => "Edited in inbox"}})
     |> render_submit()
 
-    updated = Store.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
+    updated = Finance.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
     assert has_element?(panel, "#proposal-#{proposal.id}", "Edited in inbox")
 
     assert has_element?(
              panel,
              "#proposal-#{proposal.id} button[phx-value-digest='#{updated.digest}']"
            )
+  end
+
+  test "dismissed drafts are read-only in chat and review until reopened from Inbox", ctx do
+    {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
+    {:ok, proposal} = FinancialProposals.get(ctx.actor, result.proposal_id)
+    panel = open_chat_with_proposal(ctx, proposal)
+    card = "#proposal-#{proposal.id}"
+    {:ok, inbox, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
+    assert has_element?(inbox, "#journal-draft-editor")
+
+    assert {:ok, %{status: :dismissed}} = FinancialProposals.dismiss(ctx.actor, proposal.id)
+    assert has_element?(panel, card, "dismissed")
+    refute has_element?(panel, "#{card} button[phx-click='approve_proposal']")
+    refute has_element?(panel, "#{card} a", "Edit")
+
+    {:ok, review, _} = live(ctx.conn, "/assistant/review/#{proposal.id}")
+    assert has_element?(review, card, "dismissed")
+    refute has_element?(review, "#journal-draft-editor")
+    refute has_element?(review, "#{card} button[phx-click='approve_proposal']")
+
+    assert has_element?(inbox, "#inbox-detail-pane #{card}", "dismissed")
+    refute has_element?(inbox, "#journal-draft-editor")
+    inbox |> element("button[phx-click='reopen']") |> render_click()
+    assert has_element?(inbox, "#journal-draft-editor")
   end
 
   defp open_chat_with_proposal(ctx, proposal) do
@@ -230,7 +263,7 @@ defmodule BackfillWeb.AssistantReviewTest do
 
   test "ledger account picker, line descriptions and balance totals work in the inbox", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     {:ok, view, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
     account = Enum.find(ctx.accounts, &(&1.id != ctx.cash.id and &1.type == "asset"))
 
@@ -259,7 +292,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     assert has_element?(view, "#journal-draft-editor", "Balanced")
     view |> form("#journal-draft-editor") |> render_submit(%{"save_action" => "save"})
 
-    updated = Store.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
+    updated = Finance.get_proposal!(proposal.id, Assistant.opts(ctx.actor))
     assert hd(updated.payload["lines"])["account_id"] == account.id
     assert hd(updated.payload["lines"])["description"] == "Updated line"
     assert hd(updated.payload["lines"])["debit_amount"] == "125"

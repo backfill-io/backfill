@@ -1,6 +1,6 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule BackfillWeb.AssistantCards do
+defmodule BackfillWeb.FinancialProposals.Cards do
   @moduledoc "Shared accounting proposal preview for chat and review."
   use BackfillWeb, :html
 
@@ -17,7 +17,7 @@ defmodule BackfillWeb.AssistantCards do
     <section id={"proposal-#{@proposal.id}"} class="rounded-xl border border-base-300 bg-base-100 p-4 my-3 space-y-3">
       <div class="flex justify-between gap-2 text-sm font-medium">
         <span>{label(@proposal.kind)}</span>
-        <span class="text-xs text-base-content/60">{@proposal.result["state"] || to_string(@proposal.status)}</span>
+        <span class="text-xs text-base-content/60">{status_label(@proposal)}</span>
       </div>
       <p :if={@proposal.payload["memo"]} class="text-sm">{@proposal.payload["memo"]}</p>
       <%= case @proposal.kind do %>
@@ -93,7 +93,7 @@ defmodule BackfillWeb.AssistantCards do
         <% :category -> %>
           <p class="text-sm font-medium">{Map.get(@accounts, @proposal.payload["account_id"], @proposal.payload["account_id"])}</p>
           <p class="text-sm">{@proposal.payload["reason"]}</p>
-          <button type="button" phx-click="use_category" phx-value-id={@proposal.id} class="btn btn-sm btn-outline">Use category</button>
+          <button :if={@proposal.status == :draft} type="button" phx-click="use_category" phx-value-id={@proposal.id} class="btn btn-sm btn-outline">Use category</button>
       <% end %>
       <div class="flex flex-wrap gap-2">
         <button :if={@proposal.status == :draft and @proposal.kind in [:journal_entry, :payment]} type="button"
@@ -109,6 +109,9 @@ defmodule BackfillWeb.AssistantCards do
     </section>
     """
   end
+
+  defp status_label(%{status: :dismissed}), do: "dismissed"
+  defp status_label(proposal), do: proposal.result["state"] || to_string(proposal.status)
 
   defp label(:journal_entry), do: "Journal entry"
   defp label(:invoice), do: "Invoice draft"

@@ -250,7 +250,7 @@ defmodule BackfillWeb.Router do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
       live("/dashboard", DashboardLive, :index)
-      live("/assistant/review/:id", Assistant.ReviewLive, :show)
+      live("/assistant/review/:id", FinancialProposals.ReviewLive, :show)
       live("/connectors", ConnectorLive, :index)
       live("/connectors/catalog", ConnectorCatalogLive, :tenant)
       live("/connectors/diagnostics/:id", ConnectorDiagnosticsLive, :show)
@@ -458,7 +458,12 @@ defmodule BackfillWeb.Router do
 
   scope "/", BackfillWeb do
     pipe_through([:browser, :require_auth])
-    get("/assistant/evidence/:proposal_id/:upload_id", AssistantEvidenceController, :show)
+
+    get(
+      "/assistant/evidence/:proposal_id/:upload_id",
+      FinancialProposals.EvidenceController,
+      :show
+    )
   end
 
   # Operational dashboards retain HTTP authorization and authenticate their

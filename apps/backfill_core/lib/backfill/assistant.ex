@@ -2,29 +2,11 @@
 
 defmodule Backfill.Assistant do
   @moduledoc "Authenticated entry points for the in-app assistant."
-  alias Backfill.{Accounts, Actor, Permissions, Tenants}
+  alias Backfill.{Actor, FinancialProposals}
   alias Backfill.Assistant.RecordContext
   alias Backfill.Domains.{Assistant, Banking, Finance, Ledger}
 
-  def refresh_actor(%Actor{user: %{id: user_id}, tenant: %{id: tenant_id}} = previous) do
-    with user when not is_nil(user) <- Accounts.get_user!(user_id),
-         nil <- user.deactivated_at,
-         {:ok, membership} <- Accounts.get_tenant_user_for_user_and_tenant(user_id, tenant_id),
-         true <- membership.invite_status == :accepted,
-         {:ok, tenant} <- Tenants.get_tenant(tenant_id) do
-      actor = %{Actor.new(user, tenant, membership) | impersonator: previous.impersonator}
-
-      if Permissions.has_permission?(actor, "finance:read"),
-        do: {:ok, actor},
-        else: {:error, :forbidden}
-    else
-      _ -> {:error, :forbidden}
-    end
-  rescue
-    _ -> {:error, :forbidden}
-  end
-
-  def refresh_actor(_), do: {:error, :forbidden}
+  defdelegate refresh_actor(actor), to: FinancialProposals
 
   def enabled_actor(actor) do
     with {:ok, actor} <- refresh_actor(actor),
@@ -198,53 +180,10 @@ defmodule Backfill.Assistant do
     end
   end
 
-  def invoice_summary(invoice) do
-    Map.take(invoice, [
-      :id,
-      :document_number,
-      :customer_id,
-      :customer_name,
-      :document_date,
-      :due_date,
-      :currency,
-      :total_amount,
-      :balance_due,
-      :approval_status,
-      :payment_status,
-      :updated_at
-    ])
-    |> Map.put(:balance_due, invoice_balance(invoice))
-    |> Map.put(
-      :customer_name,
-      case invoice.customer do
-        %{name: name} -> name
-        _ -> nil
-      end
-    )
-  end
-
-  def invoice_balance(invoice),
-    do: invoice.balance_due || Decimal.sub(invoice.total_amount, invoice.amount_paid || 0)
+  defdelegate invoice_summary(invoice), to: FinancialProposals.Payment
+  defdelegate invoice_balance(invoice), to: FinancialProposals.Payment
 
   def error_message(:assistant_disabled), do: "An administrator can enable chat in Settings → AI."
-  def error_message(:forbidden), do: "Your current access does not allow this action."
-
-  def error_message(:stale_proposal),
-    do: "This draft changed. Reload it and review the latest version."
-
   def error_message(:interrupted_stream), do: "The response was interrupted. You can retry."
-
-  def error_message(:duplicate_payment),
-    do: "A matching payment exists. Review existing payments before recording another."
-
-  def error_message(:invalid_payment),
-    do: "Check the invoice balance, payment amount, currency, date, and receiving account."
-
-  def error_message(:writes_disabled),
-    do: "Assistant accounting actions are temporarily disabled. Existing drafts remain available."
-
-  def error_message(error) when is_binary(error), do: error
-
-  def error_message(_),
-    do: "The request could not be completed. Review the details and try again."
+  def error_message(reason), do: FinancialProposals.error_message(reason)
 end

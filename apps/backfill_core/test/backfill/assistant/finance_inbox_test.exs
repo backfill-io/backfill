@@ -8,6 +8,7 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     Actor,
     Assistant,
     DocumentExtractionEvidence,
+    FinancialProposals,
     Storage,
     Tenants,
     TenantsFixtures,
@@ -255,9 +256,11 @@ defmodule Backfill.Assistant.FinanceInboxTest do
     assert "line_items" in document["corrected_fields"]
     assert hd(document["line_items"])["item_name"] == item.name
 
-    proposal = Store.get_proposal!(proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(proposal_id, Assistant.opts(ctx.actor))
     assert proposal.kind == :invoice_extraction
     assert proposal.result["task_id"] == task.id
+    assert {:error, :invalid_proposal} = FinancialProposals.dismiss(ctx.actor, proposal.id)
+    assert Inbox.get_task!(task.id, Assistant.opts(ctx.actor)).status == :open
 
     # A later correction merges with earlier ones instead of replacing them.
     assert {:ok, _} =

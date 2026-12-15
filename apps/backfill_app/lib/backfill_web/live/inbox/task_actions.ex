@@ -675,6 +675,19 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
+  # A reviewer can approve or dismiss the selected proposal from another screen.
+  # Refresh the editor when the task changes status, preserving unfinished edits otherwise.
+  def retain_readable_detail(
+        %{assigns: %{selected_id: id, detail: %{id: id, task_type: type, status: status}}} =
+          socket,
+        items
+      )
+      when type in [:journal_entry_review, :payment_review] do
+    if Enum.any?(items, &(&1.source == :inbox_task and &1.id == id and &1.status == status)),
+      do: socket,
+      else: select_task(socket, id)
+  end
+
   # A status change can move the selection off the list while it is still readable.
   def retain_readable_detail(
         %{assigns: %{selected_id: id, detail_source: source}} = socket,

@@ -1,8 +1,8 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.Resources.Inbox.Task do
-  alias Backfill.Domains.Assistant, as: AssistantStore
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.FinancialProposals
 
   @moduledoc """
   Ash resource for inbox tasks.
@@ -158,7 +158,7 @@ defmodule Backfill.Resources.Inbox.Task do
               )
 
             :payment_review ->
-              AssistantStore.get_proposal(changeset.data.source_id,
+              Finance.get_proposal(changeset.data.source_id,
                 tenant: changeset.data.tenant_id,
                 actor: context.actor
               )
@@ -226,6 +226,7 @@ defmodule Backfill.Resources.Inbox.Task do
     end
 
     update :dismiss do
+      change(fn changeset, context -> sync_proposal(changeset, context.actor, :dismissed) end)
       require_atomic?(false)
       accept([:resolution_notes])
       argument(:resolved_by_id, :uuid)
@@ -274,6 +275,8 @@ defmodule Backfill.Resources.Inbox.Task do
     end
 
     update :reopen do
+      require_atomic?(false)
+      change(fn changeset, context -> sync_proposal(changeset, context.actor, :draft) end)
       change(set_attribute(:status, :open))
       change(set_attribute(:resolved_at, nil))
       change(set_attribute(:resolved_by_id, nil))
@@ -334,4 +337,35 @@ defmodule Backfill.Resources.Inbox.Task do
       expr(status == :snoozed and snoozed_until <= ^DateTime.utc_now())
     )
   end
+
+  defp sync_proposal(
+         %{data: %{task_type: type, metadata: %{"proposal_id" => id}}} = changeset,
+         actor,
+         status
+       )
+       when type in [:journal_entry_review, :payment_review] do
+    changeset
+    |> Ash.Changeset.before_action(fn changeset ->
+      case FinancialProposals.transition_task(actor, changeset.data, status) do
+        {:ok, _} ->
+          changeset
+
+        {:error, _} ->
+          Ash.Changeset.add_error(changeset,
+            field: :status,
+            message: "proposal is no longer available for review"
+          )
+      end
+    end)
+    |> Ash.Changeset.after_transaction(fn _changeset, result ->
+      with {:ok, _} <- result,
+           {:ok, proposal} <- Finance.get_proposal(id, tenant: actor.tenant.id, actor: actor) do
+        FinancialProposals.notify(actor, proposal)
+      end
+
+      result
+    end)
+  end
+
+  defp sync_proposal(changeset, _actor, _status), do: changeset
 end

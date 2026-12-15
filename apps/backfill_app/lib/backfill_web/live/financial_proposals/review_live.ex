@@ -1,6 +1,6 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule BackfillWeb.Assistant.ReviewLive do
+defmodule BackfillWeb.FinancialProposals.ReviewLive do
   @moduledoc "Draft review for existing direct links."
   use BackfillWeb, :live_view
 
@@ -20,14 +20,14 @@ defmodule BackfillWeb.Assistant.ReviewLive do
     <div class="max-w-3xl mx-auto p-6">
       <.link navigate="/inbox" class="link text-sm">← Finance Inbox</.link>
       <h1 class="text-2xl font-semibold mt-4 mb-6">Review draft</h1>
-      <.live_component module={BackfillWeb.Assistant.ReviewComponent}
+      <.live_component module={BackfillWeb.FinancialProposals.ReviewComponent}
         id={"draft-review-#{@proposal_id}"} proposal_id={@proposal_id} actor={@actor} />
     </div>
     """
   end
 
   @impl true
-  def handle_info({:assistant_proposal_updated, _proposal}, socket), do: {:noreply, socket}
+  def handle_info({:financial_proposal_updated, _proposal}, socket), do: {:noreply, socket}
 
   def handle_info({:put_flash, kind, message}, socket),
     do: {:noreply, put_flash(socket, kind, message)}

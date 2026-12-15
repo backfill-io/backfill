@@ -13,7 +13,10 @@ defmodule Backfill.Resources.Finance.SalesOrder do
   use Backfill.ResourcePolicy
 
   alias Ash.Changeset
+  alias Backfill.Documents.Versioning
+  alias Backfill.Domains.Document
   alias Backfill.Resources.Finance.CustomerResolver
+  alias Backfill.Resources.Finance.DocumentTransition
 
   @statuses [
     :draft,
@@ -126,6 +129,14 @@ defmodule Backfill.Resources.Finance.SalesOrder do
       ])
     end
 
+    update :edit_draft do
+      description("Change a draft's number and issue date without replacing its lines")
+      require_atomic?(false)
+      accept([:document_number])
+      argument(:issue_date, :date)
+      change(&edit_draft/2)
+    end
+
     update :void do
       description("Void a sales order")
       require_atomic?(false)
@@ -158,6 +169,28 @@ defmodule Backfill.Resources.Finance.SalesOrder do
         :tax_amount,
         :discount_amount
       ])
+    end
+
+    # Renumbering a draft keeps its original source ID. A new manual order
+    # must never upsert the existing order if that number is reused.
+    create :create_manual do
+      accept([
+        :tenant_id,
+        :source_id,
+        :document_number,
+        :customer_id,
+        :status,
+        :approval_status,
+        :currency,
+        :total_amount,
+        :subtotal,
+        :tax_amount,
+        :discount_amount,
+        :issued_at,
+        :metadata
+      ])
+
+      change(set_attribute(:source_system, "manual"))
     end
 
     create :ingest do
@@ -223,5 +256,63 @@ defmodule Backfill.Resources.Finance.SalesOrder do
         |> Changeset.force_change_attribute(:approval_status, approval_status)
       end)
     end
+  end
+
+  defp edit_draft(%{data: %{status: :draft, approval_status: :draft}} = changeset, context) do
+    changeset =
+      changeset
+      |> DocumentTransition.guard_status([:status, :approval_status, :updated_at])
+      |> change_issue_date(Changeset.get_argument(changeset, :issue_date))
+
+    if Changeset.changing_attribute?(changeset, :document_number) or
+         Changeset.changing_attribute?(changeset, :issued_at) do
+      Changeset.after_action(changeset, fn _, order -> save_revision(order, context.actor) end)
+    else
+      changeset
+    end
+  end
+
+  defp edit_draft(changeset, _context) do
+    Changeset.add_error(changeset, field: :status, message: "only drafts can be edited")
+  end
+
+  defp change_issue_date(changeset, nil), do: changeset
+
+  defp change_issue_date(changeset, date) do
+    issued_at = changeset.data.issued_at
+    time = if issued_at, do: DateTime.to_time(issued_at), else: ~T[00:00:00]
+    Changeset.force_change_attribute(changeset, :issued_at, DateTime.new!(date, time))
+  end
+
+  defp save_revision(order, actor) do
+    with {:ok, parent} <-
+           Document.get_latest_document_version(order.id,
+             actor: actor,
+             tenant: order.tenant_id,
+             not_found_error?: false
+           ),
+         {:ok, _version} <-
+           Versioning.create_correction_version_and_enqueue(
+             order,
+             "finance.sales_order",
+             order.tenant_id,
+             actor: actor,
+             parent_version_id: parent && parent.id,
+             payload_map: revision_payload(order, parent)
+           ) do
+      {:ok, order}
+    end
+  end
+
+  defp revision_payload(order, parent) do
+    payload =
+      if parent,
+        do: parent.payload,
+        else: Versioning.build_default_payload(order, "finance.sales_order")
+
+    Map.merge(payload, %{
+      "document_number" => order.document_number,
+      "issued_at" => order.issued_at && DateTime.to_iso8601(order.issued_at)
+    })
   end
 end

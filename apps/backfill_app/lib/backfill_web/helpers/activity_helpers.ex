@@ -10,8 +10,18 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
 
   require Logger
 
-  alias Backfill.Audit.ActivityTimeline
+  alias Backfill.Audit.{ActivityTimeline, SettlementActivity}
   alias Backfill.Domains.{Document, Platform}
+  alias BackfillWeb.Helpers.Activity.{Credits, Obligations, Payments}
+
+  @presenters %{
+    "invoice" => Obligations,
+    "vendor_bill" => Obligations,
+    "credit_memo" => Credits,
+    "vendor_credit" => Credits,
+    "payment" => Payments,
+    "bill_payment" => Payments
+  }
 
   # Expanding a version fetches its diff separately. The timeline only needs summaries.
   @version_fields ~w(id parent_version_id version_type latest recorded_at inserted_at changes
@@ -50,9 +60,26 @@ defmodule BackfillWeb.Helpers.ActivityHelpers do
         socket.assigns[:versions] || load_versions(resource_id, ash_opts)
       end)
 
-    timeline = ActivityTimeline.build(audit_events, versions)
+    timeline =
+      audit_events
+      |> ActivityTimeline.build(versions)
+      |> present(resource_type, resource_id, ash_opts)
+
     Phoenix.Component.assign(socket, :activity_timeline, timeline)
   end
+
+  defp present(timeline, type, id, opts) when is_map_key(@presenters, type) do
+    presenter = @presenters[type]
+
+    timeline
+    |> SettlementActivity.enrich(type, id, opts)
+    |> Enum.map(fn
+      %{settlement: fact} = item -> presenter.present(Map.delete(item, :settlement), fact)
+      item -> item
+    end)
+  end
+
+  defp present(timeline, _type, _id, _opts), do: timeline
 
   defp load_versions(resource_id, ash_opts) do
     opts = Keyword.put(ash_opts, :query, select: @version_fields)

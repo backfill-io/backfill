@@ -192,7 +192,7 @@ defmodule Backfill.Resources.CanonicalVersion do
   end
 
   policies do
-    policy action(:load_document_detail) do
+    policy action([:load_document_detail, :compare_versions]) do
       authorize_if({Backfill.Checks.HasPermission, permission: "finance:read"})
     end
   end

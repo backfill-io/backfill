@@ -264,6 +264,19 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     if status in ["paid", "partially_paid", "uncollectible"], do: status, else: "unpaid"
   end
 
+  @doc "Effective date of an initial settlement allocation in aging and reconciliation."
+  def initial_allocation_date(allocation, payload, fallback) do
+    payload_date(allocation, ["allocated_at", "allocated_on"]) ||
+      payload_date(payload, [
+        "payment_date",
+        "settled_at",
+        "occurred_at",
+        "applied_at",
+        "effective_date",
+        "document_date"
+      ]) || fallback
+  end
+
   defp change_date(%{root: %{document_type: type} = root} = entry) when type in @settlements do
     if is_nil(root.expected_base_version_id) and root.operation not in [:void, :tombstone] do
       payload = root.command["payload"] || %{}
@@ -274,15 +287,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
           (allocation["invoice_id"] || allocation["bill_id"]) == entry.version.document_id
         end)
 
-      payload_date(allocation, ["allocated_at", "allocated_on"]) ||
-        payload_date(payload, [
-          "payment_date",
-          "settled_at",
-          "occurred_at",
-          "applied_at",
-          "effective_date",
-          "document_date"
-        ]) || date(root.accepted_at)
+      initial_allocation_date(allocation, payload, date(root.accepted_at))
     else
       date(root.accepted_at)
     end

@@ -31,16 +31,27 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow do
   @doc """
   Processes one VendorCredit payload through its reactor.
 
-  Actor commands use `:actor_provenance`. Trusted system hosts instead pass the
-  normal shared-writer options unchanged, including the complete
+  Actor commands use `:actor_provenance`. An authenticated UI create can also
+  supply the selected VendorBill as `:apply_to_bill` to settle it atomically.
+  A payload's `bill_id` alone never authorizes a settlement.
+
+  Trusted system hosts pass the normal shared-writer options unchanged, including the complete
   `:mutation_context`/`:mutation_event` pair, `:source_evidence`,
   `:atomic_companion`, finalization, quarantine, async/tracking, and optional
   `:policy_enqueue_fun` controls. System authority comes from the mutation
   context and event authenticated by the caller.
   """
   def process(tenant, params, opts \\ []) do
-    case Keyword.pop(opts, :actor_provenance) do
-      {nil, opts} ->
+    {provenance, opts} = Keyword.pop(opts, :actor_provenance)
+
+    cond do
+      not is_nil(provenance) ->
+        process_actor_command(tenant, params, provenance, opts)
+
+      Keyword.has_key?(opts, :apply_to_bill) ->
+        {:error, :vendor_credit_actor_provenance_required}
+
+      true ->
         ReactorHelpers.process_with_reactor(
           VendorCreditReactor,
           tenant,
@@ -48,9 +59,6 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow do
           "inbound.vendor_credit",
           opts
         )
-
-      {actor_provenance, opts} ->
-        process_actor_command(tenant, params, actor_provenance, opts)
     end
   end
 
@@ -677,6 +685,8 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow do
            mutation_context: mutation_context,
            accepted_base: accepted_base
          },
+         {:ok, payload, opts} <-
+           CreditApplications.prepare_create(tenant, actor_event, payload, opts),
          {:ok, result} <- run_actor_event(tenant, payload, actor_event, opts) do
       {:ok, result}
     else

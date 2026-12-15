@@ -195,18 +195,13 @@
                       <.icon name="hero-banknotes" class="size-4" /> Pay Bill
                     </button>
                   <% end %>
-                  <button
-                    :if={@selected_bill.approval_status != :void and
+                  <.bill_menu
+                    bill={@selected_bill}
+                    credit?={FromBill.eligible?(@selected_bill, @tenant, @actor)}
+                    void?={@selected_bill.approval_status != :void and
                       @selected_bill.payment_status not in [:paid, :partially_paid] and
                       not Decimal.positive?(@selected_bill.amount_paid || Decimal.new(0))}
-                    id="void-vendor-bill"
-                    type="button"
-                    phx-click="void_bill"
-                    phx-value-id={@selected_bill.id}
-                    class="btn btn-outline btn-error btn-sm"
-                  >
-                    Void
-                  </button>
+                  />
                 </:core_actions>
 
                 <:overview_content>

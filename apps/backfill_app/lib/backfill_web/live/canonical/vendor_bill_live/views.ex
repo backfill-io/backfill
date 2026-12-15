@@ -6,6 +6,7 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
 
   alias BackfillWeb.Canonical.VendorBillLive.Data
   alias BackfillWeb.Canonical.VendorBillLive.EditorForm
+  alias BackfillWeb.Canonical.VendorCreditLive.FromBill
   alias BackfillWeb.Components.ActivityTab
   alias BackfillWeb.Components.DocumentTable
   alias BackfillWeb.Components.JournalEntriesTab
@@ -39,6 +40,39 @@ defmodule BackfillWeb.Canonical.VendorBillLive.Views do
     assigns = assign(assigns, :visible_cols, visible_cols)
 
     page(assigns)
+  end
+
+  attr(:bill, :map, required: true)
+  attr(:credit?, :boolean, required: true)
+  attr(:void?, :boolean, required: true)
+
+  defp bill_menu(assigns) do
+    ~H"""
+    <div :if={@credit? or @void?} class="dropdown dropdown-end">
+      <button type="button" tabindex="0" aria-label="More bill actions" class="btn btn-ghost btn-sm btn-square">
+        <.icon name="hero-ellipsis-horizontal" class="size-5" />
+      </button>
+      <ul tabindex="0" class="dropdown-content menu p-2 shadow-lg bg-base-100 rounded-box w-48 z-30 border border-neutral">
+        <li :if={@credit?}>
+          <.link id="create-vendor-credit" navigate={~p"/vendor-credits/new?from_bill=#{@bill.id}"} class="no-underline text-base-content">
+            <span class="hero-receipt-refund size-4" /> Create Credit
+          </.link>
+        </li>
+        <li :if={@void?}>
+          <button
+            id="void-vendor-bill"
+            type="button"
+            phx-click="void_bill"
+            phx-value-id={@bill.id}
+            data-confirm="Void this bill? This cannot be undone."
+            class="text-warning"
+          >
+            <span class="hero-no-symbol size-4" /> Void
+          </button>
+        </li>
+      </ul>
+    </div>
+    """
   end
 
   attr(:bill, :map, required: true)

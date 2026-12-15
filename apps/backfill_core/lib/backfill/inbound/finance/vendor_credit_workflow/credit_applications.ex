@@ -4,14 +4,64 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow.CreditApplications do
   @moduledoc false
 
   import Ecto.Query
+  alias Backfill.ApprovalSettings
   alias Backfill.Finance.CreditBalance
+  alias Backfill.Money.Currency
   alias Backfill.Provenance.ResourcePropagation
   alias Backfill.Provenance.Specs.VendorCredit, as: VendorCreditSpec
   alias Backfill.Provenance.VendorCreditApplication
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalMutation
   alias Backfill.Resources.DocumentEdge
+  alias Backfill.Resources.Finance.VendorBill
   alias Backfill.TenantContext
+
+  def prepare_create(tenant, event, payload, opts) do
+    case Keyword.pop(opts, :apply_to_bill) do
+      {nil, opts} -> {:ok, payload, opts}
+      {%VendorBill{} = bill, opts} -> apply_on_create(tenant, event, bill, payload, opts)
+      _invalid -> {:error, :vendor_credit_bill_invalid}
+    end
+  end
+
+  defp apply_on_create(
+         %{id: tenant_id} = tenant,
+         %{
+           command_action: :create,
+           mutation_context: %{group_kind: :ui, tenant_id: tenant_id} = context
+         },
+         %{id: id, tenant_id: tenant_id, currency: currency, vendor_id: vendor_id} = bill,
+         %{
+           "bill_id" => id,
+           "vendor_id" => vendor_id,
+           "currency" => currency,
+           "applied_document_currency" => currency,
+           "approval_status" => "approved"
+         } = payload,
+         opts
+       )
+       when is_binary(id) and is_binary(vendor_id) do
+    # The credit's database ID does not exist yet. Its server-generated source
+    # identity is deterministic across retries of the same command.
+    with :post <- ApprovalSettings.submit_action(tenant, "finance.vendor_credit"),
+         {:ok, amount} <- Currency.round(payload["total_amount"], currency),
+         true <- Decimal.positive?(amount) and Decimal.equal?(amount, payload["total_amount"]),
+         {:ok, desired} <-
+           apply_application_change([], payload["source_id"], :apply, [
+             %{"bill_id" => id, "amount" => CreditBalance.decimal_string(amount)}
+           ]) do
+      payload =
+        payload |> CreditBalance.apply_allocations(desired) |> Map.put("status", "applied")
+
+      opts = Keyword.put(opts, :expected_bill_updated_at, bill.updated_at)
+      {:ok, payload, vendor_credit_application_opts(context, :create, payload, [], desired, opts)}
+    else
+      :submit -> {:error, :vendor_credit_approval_required}
+      _invalid -> {:error, :vendor_credit_amount_invalid}
+    end
+  end
+
+  defp apply_on_create(_, _, _, _, _), do: {:error, :vendor_credit_bill_invalid}
 
   def lifecycle_application_opts(
         _tenant,
@@ -68,7 +118,7 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow.CreditApplications do
       VendorCreditApplication.new(
         mutation_context,
         route_action,
-        :update,
+        if(route_action == :create, do: :create, else: :update),
         payload,
         Keyword.merge(opts,
           base_applications: base_applications,
@@ -77,7 +127,7 @@ defmodule Backfill.Inbound.Finance.VendorCreditWorkflow.CreditApplications do
       )
 
     opts
-    |> Keyword.delete(:vendor_credit_application_fault)
+    |> Keyword.drop([:vendor_credit_application_fault, :expected_bill_updated_at])
     |> Keyword.put(:atomic_companion, companion)
     |> Keyword.put(:atomic_companion_evidence, companion.source_evidence)
   end

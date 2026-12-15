@@ -5,6 +5,12 @@ defmodule BackfillWeb.SettlementErrors do
 
   @errors %{
     invoice_busy: {:conflict, "Invoice is being updated. Please retry."},
+    vendor_credit_bill_changed:
+      {:conflict, "This bill has changed. Reopen it and review the current balance."},
+    vendor_credit_approval_required:
+      {:conflict, "The vendor credit must be approved before you can apply it."},
+    vendor_credit_allocation_exceeds_vendor_bill_balance:
+      {:conflict, "The credit exceeds the balance due. Review the bill and try again."},
     vendor_bill_busy: {:conflict, "Bill is being updated. Please retry."},
     invoice_has_settlements:
       {:conflict,

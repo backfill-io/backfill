@@ -6,11 +6,15 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Views do
 
   alias Backfill.Finance.CreditList
 
+  alias BackfillWeb.Canonical.VendorCreditLive.FromBill
   alias BackfillWeb.Components.CreditDetail
   alias BackfillWeb.Components.CreditEditorForm
   alias BackfillWeb.Components.CreditTable
+  alias BackfillWeb.Components.LineItemsColumns
+  alias BackfillWeb.Components.LineItemsGrid
   alias BackfillWeb.Components.ListPage.BulkActionModal
   alias BackfillWeb.Components.ListPage.DataTable
+  alias BackfillWeb.Components.ListPage.DetailPane
   alias BackfillWeb.Components.ListPage.Layout, as: ListPageLayout
   alias BackfillWeb.Components.ListPage.TableFilters
   alias BackfillWeb.Components.PartyCreatorPane
@@ -18,7 +22,9 @@ defmodule BackfillWeb.Canonical.VendorCreditLive.Views do
   alias BackfillWeb.ListConfigs.VendorCreditListConfig
   alias BackfillWeb.ListViewConfig
 
-  embed_templates("page.html")
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
+
+  embed_templates("*.html")
 
   def render(assigns) do
     page(assigns)

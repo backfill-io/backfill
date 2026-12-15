@@ -54,7 +54,7 @@ defmodule Backfill.Provenance.VendorCreditApplication do
     :root_action,
     :source_evidence
   ]
-  defstruct @enforce_keys ++ [:fault_stage]
+  defstruct @enforce_keys ++ [:fault_stage, :expected_bill_updated_at]
 
   @type t :: %__MODULE__{
           tenant_id: Ecto.UUID.t(),
@@ -62,7 +62,8 @@ defmodule Backfill.Provenance.VendorCreditApplication do
           action: atom(),
           root_action: :create | :update,
           source_evidence: map(),
-          fault_stage: term()
+          fault_stage: term(),
+          expected_bill_updated_at: DateTime.t() | nil
         }
 
   @doc "Builds the server-owned application companion for one accepted VendorCredit root."
@@ -89,7 +90,8 @@ defmodule Backfill.Provenance.VendorCreditApplication do
           Keyword.get(opts, :base_applications, []),
           Keyword.get(opts, :desired_applications, [])
         ),
-      fault_stage: Keyword.get(opts, :vendor_credit_application_fault)
+      fault_stage: Keyword.get(opts, :vendor_credit_application_fault),
+      expected_bill_updated_at: Keyword.get(opts, :expected_bill_updated_at)
     }
   end
 
@@ -113,7 +115,8 @@ defmodule Backfill.Provenance.VendorCreditApplication do
     with :ok <- validate_context(companion, context, payload, opts),
          :ok <- lock_vendor_credit_target(context.tenant_id, locator),
          {:ok, vendor_credit} <- vendor_credit_target(companion, context.tenant_id, locator),
-         :ok <- lock_vendor_credit_head(context.tenant_id, vendor_credit) do
+         :ok <- lock_vendor_credit_head(context.tenant_id, vendor_credit),
+         :ok <- validate_credit_approval(companion.action, vendor_credit) do
       {:ok,
        %{
          actor: Keyword.get(opts, :actor),
@@ -125,6 +128,10 @@ defmodule Backfill.Provenance.VendorCreditApplication do
 
   def prepare_atomic(_companion, _context, _claim),
     do: {:error, :vendor_credit_application_companion_invalid}
+
+  defp validate_credit_approval(:apply, %VendorCredit{approval_status: :approved}), do: :ok
+  defp validate_credit_approval(:apply, _credit), do: {:error, :vendor_credit_approval_required}
+  defp validate_credit_approval(_action, _credit), do: :ok
 
   @impl ResourceAtomicCompanion
   def complete_atomic(
@@ -158,6 +165,7 @@ defmodule Backfill.Provenance.VendorCreditApplication do
          :ok <- validate_active_edge_amounts(incoming),
          {:ok, plans} <-
            build_plans(vendor_credit, existing, desired, vendor_bills, heads, incoming),
+         :ok <- validate_create_plan(companion, plans),
          {:ok, notifications, children} <-
            reconcile_plans(
              plans,
@@ -176,6 +184,26 @@ defmodule Backfill.Provenance.VendorCreditApplication do
 
   def complete_atomic(_companion, _state, _effect),
     do: {:error, :vendor_credit_application_companion_invalid}
+
+  # Check the actual locked bill before settling. A missing historical edge
+  # must never cause this command to overwrite a previously paid balance.
+  defp validate_create_plan(%{root_action: :update}, _plans), do: :ok
+
+  defp validate_create_plan(%{expected_bill_updated_at: expected}, [
+         %{vendor_bill: bill, total_paid: paid, requested: %{amount: amount}}
+       ]) do
+    previous_paid = Decimal.sub(paid, amount)
+    remaining = Decimal.sub(bill.total_amount, previous_paid)
+
+    if bill.approval_status == :approved and
+         bill.payment_status in [nil, :unpaid, :partially_paid] and
+         bill.updated_at == expected and Decimal.equal?(bill.amount_paid || 0, previous_paid) and
+         Decimal.equal?(bill.amount_remaining || remaining, remaining),
+       do: :ok,
+       else: {:error, :vendor_credit_bill_changed}
+  end
+
+  defp validate_create_plan(_companion, _plans), do: {:error, :vendor_credit_bill_invalid}
 
   defp reconcile_plans(plans, companion, evidence, context, actor, root_mutation) do
     Enum.reduce_while(plans, {:ok, [], []}, fn plan, {:ok, notifications, children} ->

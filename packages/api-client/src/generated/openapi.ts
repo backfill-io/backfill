@@ -3,9 +3,12 @@
 // Do not edit by hand. Run: pnpm --filter @backfill-io/api-client generate
 
 
-// No string index signature, so "type" in detail can narrow a union with {}.
+// A named interface lets downstream declarations refer to the empty variant.
+// The private symbol keeps "type" in detail usable as a narrowing check.
 declare const emptyObject: unique symbol;
-type EmptyObject = { readonly [emptyObject]?: never };
+export interface EmptyObject {
+  readonly [emptyObject]?: never;
+}
 type NonEmptyArray<T> = [T, ...T[]];
 type AtLeastTwo<T> = [T, T, ...T[]];
 

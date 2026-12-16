@@ -10,13 +10,17 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+const packageRoot = new URL("../", import.meta.url);
+const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 const cwd = mkdtempSync(path.join(tmpdir(), "backfill-client-consumer-"));
 const consumer = { cwd, stdio: "inherit" };
 try {
   execFileSync("npm", ["pack", "--pack-destination", cwd], {
+    cwd: packageRoot,
     stdio: "inherit",
   });
   const [archive] = readdirSync(cwd);
@@ -38,19 +42,26 @@ try {
   );
 
   for (const file of ["LICENSE", "NOTICE"]) {
-    assert(!existsSync(file), `postpack left ${file} behind`);
+    assert(
+      !existsSync(new URL(file, packageRoot)),
+      `postpack left ${file} behind`,
+    );
     assert.deepEqual(
       readFileSync(
         path.join(cwd, "node_modules/@backfill-io/api-client", file),
       ),
-      readFileSync(`../../${file}`),
+      readFileSync(new URL(`../../${file}`, packageRoot)),
     );
   }
 
   writeFileSync(
     path.join(cwd, "consumer.mts"),
-    `import { BackfillApiClient, operations } from "@backfill-io/api-client";
+    `import { BackfillApiClient, type ComponentSchemas, operations } from "@backfill-io/api-client";
 import { operations as generated } from "@backfill-io/api-client/generated";
+// Leave the return type inferred so declaration emit has to name the empty variant.
+export function firstDetail(bill: ComponentSchemas["VendorBillRecord"]) {
+  return bill.lines?.[0]?.detail;
+}
 if (operations !== generated) {
   throw new Error("Invalid client exports");
 }
@@ -69,8 +80,11 @@ if (accounts.data.length !== 0) throw new Error("Unexpected response");`,
   );
   for (const resolution of ["bundler", "node16", "nodenext"]) {
     execFileSync(
-      "tsc",
+      process.execPath,
       [
+        tsc,
+        "--declaration",
+        "--noEmitOnError",
         "--strict",
         "--exactOptionalPropertyTypes",
         "--noUncheckedIndexedAccess",

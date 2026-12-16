@@ -2,6 +2,7 @@
 
 import type {
   BackfillApiClient,
+  EmptyObject,
   OperationBody,
   OperationId,
   OperationResponse,
@@ -216,6 +217,12 @@ type BillLine = NonNullable<
   OperationResponse<"getVendorBill">["data"]["lines"]
 >[number];
 type Detail = NonNullable<BillLine["detail"]>;
+({}) satisfies EmptyObject;
+// @ts-expect-error an empty detail cannot include arbitrary properties
+({ quantity: "1" }) satisfies EmptyObject;
+const incompleteDetail = { quantity: "1" };
+// @ts-expect-error the empty variant also rejects unrelated non-literal objects
+incompleteDetail satisfies EmptyObject;
 ({}) satisfies Detail;
 ({ type: "item", quantity: "1" }) satisfies Detail;
 // @ts-expect-error populated details require a discriminator

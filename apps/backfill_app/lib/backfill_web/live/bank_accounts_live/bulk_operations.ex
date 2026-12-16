@@ -100,6 +100,8 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
 
     {:noreply,
      socket
+     |> clear_flash()
+     |> assign(:bulk_issue, nil)
      |> assign(:bulk_categorizing, true)
      |> assign(:categorize_form, %{
        "transaction_type" => "expense",
@@ -201,7 +203,7 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
         end)
 
       success_count = Enum.count(results, &match?({:ok, _}, &1))
-      fail_count = Enum.count(results, &match?({:error, _, _}, &1))
+      total = MapSet.size(selected_ids)
 
       socket =
         socket
@@ -209,15 +211,13 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
         |> select_ids(MapSet.new())
         |> Data.load_filtered_transactions()
 
-      if fail_count == 0 do
-        {:noreply, put_flash(socket, :info, "Categorized #{success_count} transactions")}
+      if success_count == total do
+        {:noreply, put_flash(socket, :success, "Categorized #{transaction_count(total)}")}
       else
-        {:noreply,
-         put_flash(
-           socket,
-           :warning,
-           "Categorized #{success_count} transactions, #{fail_count} failed"
-         )}
+        message =
+          "Categorized #{success_count} of #{transaction_count(total)}. #{total - success_count} failed."
+
+        {:noreply, put_flash(socket, :error, message)}
       end
     end
   end
@@ -485,14 +485,16 @@ defmodule BackfillWeb.BankAccountsLive.BulkOperations do
 
   defp batch_result({:error, _reason}, _transactions), do: :error
 
+  defp transaction_count(1), do: "1 transaction"
+  defp transaction_count(count), do: "#{count} transactions"
+
   defp finish_batch(socket, action, {:ok, count}) do
     verb = if action == :post, do: "Posted", else: "Unposted"
-    noun = if count == 1, do: "transaction", else: "transactions"
 
     {:noreply,
      socket
      |> select_ids(MapSet.new())
-     |> put_flash(:success, "#{verb} #{count} #{noun}")
+     |> put_flash(:success, "#{verb} #{transaction_count(count)}")
      |> Data.load_filtered_transactions()}
   end
 

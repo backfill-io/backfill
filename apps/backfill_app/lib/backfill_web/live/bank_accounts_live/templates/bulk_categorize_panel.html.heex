@@ -53,11 +53,20 @@
       Cancel
     </button>
     <button
-      type="button"
-      phx-click="save_bulk_categorization"
+      id="bulk-categorize-submit"
+      type="submit"
+      form="bulk-categorize-form"
+      aria-live="polite"
       class="btn btn-primary"
     >
-      <.icon name="hero-check" class="size-4 mr-1" /> Categorize {@selected_count} Transactions
+      <span class="inline-flex items-center gap-2 phx-submit-loading:hidden">
+        <.icon name="hero-check" class="size-4" />
+        Categorize {@selected_count} {if @selected_count == 1, do: "Transaction", else: "Transactions"}
+      </span>
+      <span class="hidden items-center gap-2 phx-submit-loading:inline-flex">
+        <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+        Categorizing...
+      </span>
     </button>
   </:footer>
 </.slide_out_panel>

@@ -1670,10 +1670,8 @@ defmodule BackfillWeb.BankAccountsLiveTest do
         "category" => "Register category"
       })
 
-      render_hook(view, "save_bulk_categorization", %{})
-
-      assert :sys.get_state(view.pid).socket.assigns.flash["warning"] ==
-               "Categorized 1 transactions, 2 failed"
+      view |> form("#bulk-categorize-form") |> render_submit()
+      assert has_element?(view, "#flash-error", "Categorized 1 of 3 transactions. 2 failed.")
 
       assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).category ==
                "Register category"
@@ -2147,19 +2145,38 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   describe "bulk categorization" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
 
-    test "opens bulk categorize panel", %{
-      conn: conn,
-      bank_account: bank_account,
-      transaction: transaction
-    } do
-      {:ok, view, _html} = live_account(conn, bank_account)
+    test "the footer submits the bulk form with a loading label and confirms the count",
+         context do
+      {:ok, transaction: second} = create_bank_transaction(context)
+      {:ok, view, _html} = live_account(context.conn, context.bank_account)
+      select_transactions(view, [context.transaction.id, second.id])
+      view |> element("button[phx-click='bulk_categorize']") |> render_click()
 
-      # Select a transaction first
-      view |> render_hook("toggle_select", %{"id" => transaction.id})
+      assert has_element?(
+               view,
+               "#bulk-categorize-submit[type=submit][form=bulk-categorize-form]:not([phx-click])",
+               "Categorize 2 Transactions"
+             )
 
-      html = view |> render_hook("bulk_categorize", %{})
+      assert has_element?(view, "#bulk-categorize-submit .hidden", "Categorizing...")
+      view |> element("#bulk-account-select-input") |> render_focus()
 
-      assert html =~ "expense" or html =~ "bulk" or html =~ "Categorize"
+      view
+      |> element(
+        "#bulk-account-select-dropdown [phx-value-id='#{context.expense_gl_account.id}']"
+      )
+      |> render_click()
+
+      view |> form("#bulk-categorize-form", category: "Office supplies") |> render_change()
+      view |> form("#bulk-categorize-form") |> render_submit()
+
+      refute has_element?(view, "#bulk-categorize-panel")
+      assert has_element?(view, "#flash-success", "Categorized 2 transactions")
+
+      for txn <- [context.transaction, second] do
+        assert Banking.get_bank_transaction!(txn.id, tenant: context.tenant.id).category ==
+                 "Office supplies"
+      end
     end
 
     test "closes bulk categorize panel", %{

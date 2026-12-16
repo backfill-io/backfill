@@ -16,25 +16,25 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
 
   describe "general tab rendering" do
     test "renders general tab with company name form", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=general")
+      {:ok, _view, html} = live(conn, ~p"/settings/general")
       assert html =~ "Company Information"
       assert html =~ "Name"
     end
 
     test "renders contact section", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=general")
+      {:ok, _view, html} = live(conn, ~p"/settings/general")
       assert html =~ "Company Contact"
       assert html =~ "Email"
       assert html =~ "Phone"
     end
 
     test "renders address section", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=general")
+      {:ok, _view, html} = live(conn, ~p"/settings/general")
       assert html =~ "Business Address"
     end
 
     test "renders digest settings section", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       assert has_element?(view, "#digest-settings-form")
       assert has_element?(view, "#digest-daily-enabled")
@@ -44,7 +44,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
 
   describe "general tab events" do
     test "update_tenant changes company name", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       view
       |> form("form[phx-submit='update_tenant']", %{"tenant" => %{"name" => "New Name"}})
@@ -56,7 +56,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
     end
 
     test "update_contact saves contact info", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       view
       |> form("form[phx-submit='update_contact']", %{
@@ -73,7 +73,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
     end
 
     test "update_address saves address fields", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       view
       |> form("form[phx-submit='update_address']", %{
@@ -96,7 +96,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
       conn: conn,
       tenant: tenant
     } do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       view
       |> form("#digest-settings-form", %{
@@ -115,7 +115,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
     end
 
     test "update_legal saves legal name", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       view
       |> form("form[phx-submit='update_legal']", %{
@@ -133,7 +133,7 @@ defmodule BackfillWeb.SettingsLive.GeneralTabTest do
       conn: conn,
       tenant: tenant
     } do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       html =
         view

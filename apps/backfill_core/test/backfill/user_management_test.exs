@@ -6,10 +6,12 @@ defmodule Backfill.UserManagementTest do
   import Swoosh.TestAssertions
   require Ash.Query
 
+  alias Backfill.Accounts
   alias Backfill.Accounts.Authentication
   alias Backfill.AccountsFixtures
   alias Backfill.Actor
   alias Backfill.Domains.Platform
+  alias Backfill.Notifications
   alias Backfill.Resources.TenantUser
   alias Backfill.UserManagement
 
@@ -66,6 +68,20 @@ defmodule Backfill.UserManagementTest do
       assert_email_sent(subject: "You've been invited to Backfill")
       assert is_nil(tenant_user.stytch_member_id)
       assert is_nil(tenant_user.user_id)
+    end
+
+    test "invitation notifications link to the team settings page", %{
+      tenant: tenant,
+      admin_user: admin_user,
+      admin_actor: admin_actor
+    } do
+      Notifications.subscribe(admin_user.id)
+      user = AccountsFixtures.user_fixture()
+      {:ok, invite} = UserManagement.invite_user(tenant, user.email, actor: admin_actor)
+      assert_receive {:new_notification, %{type: "invite_sent", link: "/settings/team"}}
+
+      Accounts.accept_verified_invitation(invite, user)
+      assert_receive {:new_notification, %{type: "invite_accepted", link: "/settings/team"}}
     end
 
     test "returns error if user is already a member", %{tenant: tenant, admin_user: admin_user} do

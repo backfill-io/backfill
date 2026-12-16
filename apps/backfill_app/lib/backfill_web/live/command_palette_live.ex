@@ -638,7 +638,7 @@ defmodule BackfillWeb.CommandPaletteLive do
           icon: "hero-building-office-2",
           label: "Company",
           description: "Company settings",
-          path: ~p"/settings"
+          path: ~p"/settings/general"
         },
         # Data
         %{

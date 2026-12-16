@@ -304,7 +304,7 @@ defmodule Backfill.Accounts do
         title: "Invite accepted",
         body: "#{user.email} joined your Backfill workspace.",
         severity: :info,
-        link: "/settings?tab=team",
+        link: "/settings/team",
         user_id: inviter_user_id,
         metadata: %{accepted_user_id: user.id, accepted_email: user.email, send_email: false}
       })

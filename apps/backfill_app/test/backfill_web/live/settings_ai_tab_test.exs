@@ -16,7 +16,7 @@ defmodule BackfillWeb.SettingsLive.AiTabTest do
 
   describe "AI tab" do
     test "admin can enable, disable and re-enable in-app chat", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=ai")
+      {:ok, view, _html} = live(conn, ~p"/settings/ai")
 
       for enabled <- [true, false, true] do
         view
@@ -64,7 +64,7 @@ defmodule BackfillWeb.SettingsLive.AiTabTest do
     end
 
     test "AI tab contains only the in-app chat setting", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/settings?tab=ai")
+      {:ok, view, html} = live(conn, ~p"/settings/ai")
       assert has_element?(view, "#assistant-settings")
       assert html =~ "Enable in-app chat"
       refute html =~ "AI Assistant Connections"

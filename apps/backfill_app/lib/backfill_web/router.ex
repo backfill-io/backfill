@@ -421,7 +421,8 @@ defmodule BackfillWeb.Router do
       live("/policies/:id/edit", PolicyEditorLive, :tenant_edit)
 
       # Settings
-      live("/settings", SettingsLive, :tenant)
+      live("/settings", SettingsLive, :index)
+      live("/settings/:route", SettingsLive, :tab)
 
       # Audit Log (company-admin-only, enforced in mount)
       live("/audit-log", AuditLogLive, :index)

@@ -136,7 +136,7 @@ defmodule Backfill.Dashboard.SetupChecklist do
       key: :company_profile,
       title: "Complete company profile",
       description: "Add your company name and contact email",
-      link: "/settings",
+      link: "/settings/general",
       completed: has_name and has_email
     }
   end

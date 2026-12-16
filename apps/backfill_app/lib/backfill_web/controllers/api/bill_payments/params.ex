@@ -15,6 +15,14 @@ defmodule BackfillWeb.Api.BillPayments.Params do
     |> Map.put_new("status", "completed")
   end
 
+  # The workflow infers a single allocation from bill_id when given an empty list.
+  def validate_update_params(%{"allocations" => []}) do
+    {:error,
+     {:invalid_payload, %{allocations: "must include at least one allocation when supplied"}}}
+  end
+
+  def validate_update_params(_params), do: :ok
+
   def normalize_update_payload(record, latest_payload, params) do
     latest_payload
     |> H.put_payload_identity(record, "payment_id")

@@ -188,6 +188,71 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
   end
 
   describe "PUT /v1/items/:id" do
+    test "repairs account assignments and preserves location inventory on quantity edits", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      locations = [%{"location_id" => "warehouse", "quantity_on_hand" => "4"}]
+
+      item =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/items", %{
+          "name" => "Stock item",
+          "type" => "good",
+          "is_sold" => true,
+          "track_inventory" => true,
+          "quantity_on_hand" => "12.5",
+          "reorder_point" => "3",
+          "locations" => locations
+        })
+        |> json_response(201)
+
+      assert item["data"]["quantity_on_hand"] == "12.5"
+      assert item["data"]["reorder_point"] == "3"
+
+      accounts = %{
+        "revenue_account_id" => account_fixture(client.tenant, "revenue").id,
+        "expense_account_id" => account_fixture(client.tenant, "expense").id,
+        "asset_account_id" => account_fixture(client.tenant, "asset").id,
+        "cogs_account_id" => account_fixture(client.tenant, "expense").id
+      }
+
+      edits = Map.merge(accounts, %{"quantity_on_hand" => "0", "reorder_point" => "2.5"})
+
+      updated =
+        conn
+        |> bearer_auth(client)
+        |> put("/v1/items/#{item["id"]}", edits)
+        |> json_response(200)
+
+      assert Map.take(updated["data"], Map.keys(edits)) == edits
+      assert updated["data"]["locations"] == locations
+
+      assert conn |> bearer_auth(client) |> get("/v1/items/#{item["id"]}") |> json_response(200) ==
+               updated
+    end
+
+    test "rejects malformed and cross-tenant account references on create and update", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      other = api_client_fixture()
+      item = item_fixture(client.tenant)
+      account = account_fixture(other.tenant, "revenue")
+
+      for id <- ["not-an-id", account.id] do
+        params = %{"name" => "Stock item", "revenue_account_id" => id}
+
+        for response <- [
+              post(bearer_auth(conn, client), "/v1/items", params),
+              put(bearer_auth(conn, client), "/v1/items/#{item.id}", params)
+            ] do
+          assert %{"code" => "validation_error"} = json_response(response, 422)
+        end
+      end
+    end
+
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
 
@@ -294,7 +359,7 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
   end
 
   defp item_fixture(tenant, attrs \\ %{}) do
-    revenue_account = revenue_account_fixture(tenant)
+    revenue_account = account_fixture(tenant, "revenue")
 
     canonical =
       Map.merge(
@@ -319,15 +384,15 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
     item
   end
 
-  defp revenue_account_fixture(tenant) do
+  defp account_fixture(tenant, type) do
     {:ok, account} =
       Ledger.create_canonical_account(
         %{
           tenant_id: tenant.id,
           source_system: "test",
-          source_id: "item-revenue-#{System.unique_integer([:positive])}",
-          name: "Item Revenue",
-          type: "income",
+          source_id: "item-#{type}-#{System.unique_integer([:positive])}",
+          name: "Item #{type}",
+          type: type,
           active: true
         },
         tenant: tenant.id,

@@ -295,6 +295,7 @@ defmodule BackfillWeb.Api.Accounts.ControllerTest do
         |> post("/v1/accounts", body)
 
       assert json_response(first, 201) == json_response(replay, 201)
+      assert json_response(first, 201)["data"]["account_id"] == "api-idem-account-#{unique}"
       assert get_resp_header(first, "idempotency-replayed") == ["false"]
       assert get_resp_header(replay, "idempotency-replayed") == ["true"]
 

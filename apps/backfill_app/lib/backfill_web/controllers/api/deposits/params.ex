@@ -25,9 +25,9 @@ defmodule BackfillWeb.Api.Deposits.Params do
     |> H.put_payload_default("status", record.status || :pending)
     |> H.put_payload_default("deposit_date", record.deposit_date)
     |> H.put_payload_default("deposit_to_account_id", record.deposit_to_account_id)
-    |> H.put_payload_default("line_items", [])
+    |> H.put_payload_default("lines", latest_payload["line_items"] || [])
+    |> Map.delete("line_items")
     |> H.merge_string_attrs(normalize_update_params(params))
-    |> maybe_put_line_items(params["line_items"] || params["lines"])
   end
 
   def normalize_update_params(params) do
@@ -43,11 +43,9 @@ defmodule BackfillWeb.Api.Deposits.Params do
     |> maybe_put(:line_count, params["line_count"])
     |> maybe_put(:cashback_amount, params["cashback_amount"])
     |> maybe_put(:metadata, params["metadata"])
+    |> H.put_list_param(:lines, params["line_items"] || params["lines"])
   end
 
   defp maybe_put_new(map, _key, nil), do: map
   defp maybe_put_new(map, key, value), do: Map.put_new(map, key, value)
-
-  defp maybe_put_line_items(payload, line_items) when line_items in [nil, ""], do: payload
-  defp maybe_put_line_items(payload, line_items), do: Map.put(payload, "line_items", line_items)
 end

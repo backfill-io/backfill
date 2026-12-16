@@ -451,6 +451,31 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
     end
   end
 
+  describe "PUT /v1/invoices/:id" do
+    test "preserves omitted lists and clears lines and discounts on explicit empty lists", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+
+      invoice_id =
+        create_api_invoice!(client, "draft", %{"discount_details" => [%{"amount" => "0"}]})
+
+      path = "/v1/invoices/#{invoice_id}"
+      conn = bearer_auth(conn, client)
+
+      assert %{"data" => %{"lines" => [_], "discount_details" => [_]}} =
+               conn |> put(path, %{"memo" => "Keep lines"}) |> json_response(200)
+
+      edits = %{"lines" => [], "discount_details" => []}
+
+      assert %{"data" => %{"lines" => [], "discount_details" => []}} =
+               conn |> put(path, edits) |> json_response(200)
+
+      assert %{"data" => %{"lines" => [], "discount_details" => []}} =
+               conn |> get(path) |> json_response(200)
+    end
+  end
+
   describe "invoice lifecycle endpoints" do
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})

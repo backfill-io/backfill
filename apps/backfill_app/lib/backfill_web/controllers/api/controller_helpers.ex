@@ -329,6 +329,10 @@ defmodule BackfillWeb.Api.ControllerHelpers do
 
   # ── Workflow payload helpers ────────────────────────────────────────
 
+  @doc "An explicit empty list clears the field. An omitted list leaves it unchanged."
+  def put_list_param(attrs, _key, value) when value in [nil, ""], do: attrs
+  def put_list_param(attrs, key, value), do: Map.put(attrs, key, value)
+
   @doc """
   Merges an atom-keyed Ash-style update map into a canonical workflow payload.
   """

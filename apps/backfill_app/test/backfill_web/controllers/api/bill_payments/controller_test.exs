@@ -153,6 +153,22 @@ defmodule BackfillWeb.Api.BillPayments.ControllerTest do
 
   describe "PUT /v1/bill_payments/:id" do
     @tag skip: @mutation_skip
+    test "rejects empty allocations before applying any other edits", %{conn: conn} do
+      client = api_client_fixture()
+      payment = mutable_bill_payment_fixture(client)
+      path = "/v1/bill_payments/#{payment.id}"
+      conn = bearer_auth(conn, client)
+      original = conn |> get(path) |> json_response(200)
+
+      edited = put(conn, path, %{"allocations" => [], "payment_number" => "BP-INVALID"})
+
+      assert %{"code" => "validation_error", "details" => %{"allocations" => _}} =
+               json_response(edited, 422)
+
+      assert conn |> get(path) |> json_response(200) == original
+    end
+
+    @tag skip: @mutation_skip
     test "updates a bill payment through the workflow", %{conn: conn} do
       client = api_client_fixture()
       payment = mutable_bill_payment_fixture(client)
@@ -183,7 +199,12 @@ defmodule BackfillWeb.Api.BillPayments.ControllerTest do
         |> bearer_auth(client)
         |> delete("/v1/bill_payments/#{payment.id}")
 
-      assert %{"id" => id, "object" => "bill_payment", "deleted" => true} =
+      assert %{
+               "id" => id,
+               "object" => "bill_payment",
+               "deleted" => true,
+               "deletion_mode" => "tombstoned"
+             } =
                json_response(conn, 200)
 
       assert id == payment.id

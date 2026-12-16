@@ -17,6 +17,7 @@ defmodule BackfillWeb.Api.Items.Controller do
 
   alias Backfill.Contracts.Surface.Item, as: Contract
   alias Backfill.Domains.Finance
+  alias Backfill.Resources.Finance.Account
   alias Backfill.Resources.Finance.Item
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.Items.Params, as: ItemsControllerParams
@@ -25,6 +26,7 @@ defmodule BackfillWeb.Api.Items.Controller do
 
   action_fallback(BackfillWeb.Api.FallbackController)
   @object_name "item"
+  @account_fields ~w(revenue_account_id expense_account_id asset_account_id cogs_account_id)
   @sort_fields %{
     "created_at" => :inserted_at,
     "name" => :name,
@@ -88,7 +90,8 @@ defmodule BackfillWeb.Api.Items.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
+    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id),
+         :ok <- validate_accounts(ingest_params.canonical, tenant_id, actor) do
       case Finance.create_canonical_item(ingest_params,
              tenant: tenant_id,
              actor: actor
@@ -121,30 +124,25 @@ defmodule BackfillWeb.Api.Items.Controller do
         {:error, {:not_found, "Item not found"}}
 
       {:ok, record} ->
-        case ItemsControllerParams.normalize_update_params(params) do
-          {:ok, update_attrs} ->
-            case Ash.update(record, update_attrs,
-                   action: :update,
-                   actor: actor,
-                   tenant: tenant_id
-                 ) do
-              {:ok, updated} ->
-                conn
-                |> put_status(:ok)
-                |> json(
-                  H.serialize_projected_record(
-                    updated,
-                    @object_name,
-                    ItemsControllerProjection.project_item(updated)
-                  )
-                )
+        with :ok <- validate_accounts(params, tenant_id, actor),
+             {:ok, update_attrs} <- ItemsControllerParams.normalize_update_params(params),
+             {:ok, updated} <-
+               Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
+          conn
+          |> put_status(:ok)
+          |> json(
+            H.serialize_projected_record(
+              updated,
+              @object_name,
+              ItemsControllerProjection.project_item(updated)
+            )
+          )
+        else
+          {:error, {:invalid_payload, _}} = error ->
+            error
 
-              {:error, error} ->
-                {:error, {:invalid_payload, H.format_ash_error(error)}}
-            end
-
-          {:error, errors} ->
-            {:error, {:invalid_payload, errors}}
+          {:error, error} ->
+            {:error, {:invalid_payload, H.format_ash_error(error)}}
         end
 
       {:error, _} ->
@@ -176,5 +174,26 @@ defmodule BackfillWeb.Api.Items.Controller do
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch item"}}
     end
+  end
+
+  defp validate_accounts(params, tenant_id, actor) do
+    ids =
+      params
+      |> Map.take(@account_fields)
+      |> Map.values()
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    if ids == [] or known_accounts?(ids, tenant_id, actor) do
+      :ok
+    else
+      {:error, {:invalid_payload, %{accounts: "Invalid item account reference"}}}
+    end
+  end
+
+  defp known_accounts?(ids, tenant_id, actor) do
+    Enum.all?(ids, &match?({:ok, _}, Ecto.UUID.cast(&1))) and
+      Ash.count(filter(Account, id in ^ids), tenant: tenant_id, actor: actor) ==
+        {:ok, length(ids)}
   end
 end

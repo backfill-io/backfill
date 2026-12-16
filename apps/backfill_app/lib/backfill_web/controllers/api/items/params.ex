@@ -6,6 +6,7 @@ defmodule BackfillWeb.Api.Items.Params do
   import Backfill.MapUtils, only: [maybe_put: 3]
 
   alias Backfill.Contracts.ItemTypeNormalizer
+  alias BackfillWeb.Api.ControllerHelpers, as: H
 
   def normalize_update_params(params) do
     %{}
@@ -19,10 +20,16 @@ defmodule BackfillWeb.Api.Items.Params do
     |> maybe_put(:unit_price, params["unit_price"])
     |> maybe_put(:purchase_cost, params["purchase_cost"])
     |> maybe_put(:unit_label, params["unit_label"])
+    |> maybe_put(:quantity_on_hand, params["quantity_on_hand"])
+    |> maybe_put(:reorder_point, params["reorder_point"])
+    |> maybe_put(:revenue_account_id, params["revenue_account_id"])
+    |> maybe_put(:expense_account_id, params["expense_account_id"])
+    |> maybe_put(:asset_account_id, params["asset_account_id"])
+    |> maybe_put(:cogs_account_id, params["cogs_account_id"])
     |> maybe_put(:preferred_vendor_id, params["preferred_vendor_id"])
     |> maybe_put(:class_id, params["class_id"])
     |> maybe_put(:subsidiary_id, params["subsidiary_id"])
-    |> maybe_put(:locations, params["locations"])
+    |> H.put_list_param(:locations, params["locations"])
     |> maybe_put(:metadata, params["metadata"])
     |> normalize_item_type(params["type"])
   end
@@ -33,7 +40,7 @@ defmodule BackfillWeb.Api.Items.Params do
   defp normalize_item_type(attrs, type) do
     case ItemTypeNormalizer.resource_atom(type) do
       nil ->
-        {:error, %{"type" => "must be good or service"}}
+        {:error, {:invalid_payload, %{"type" => "must be good or service"}}}
 
       item_type ->
         {:ok,

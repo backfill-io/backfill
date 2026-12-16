@@ -188,6 +188,50 @@ defmodule BackfillWeb.Api.Deposits.ControllerTest do
   end
 
   describe "PUT /v1/deposits/:id" do
+    test "keeps omitted lines and persists an explicitly empty lines list", %{conn: conn} do
+      client = api_client_fixture()
+      revenue = account_fixture(client.tenant, "revenue", "sales")
+
+      line = %{
+        "line_key" => "deposit-line-1",
+        "line_ref" => "deposit-line-1",
+        "source_document_type" => "other",
+        "amount" => "450.00",
+        "account_id" => revenue.id
+      }
+
+      deposit = deposit_fixture(client.tenant, %{lines: [line]})
+      path = "/v1/deposits/#{deposit.id}"
+      conn = bearer_auth(conn, client)
+
+      assert %{"data" => %{"line_items" => [_]}} =
+               conn |> put(path, %{"memo" => "Keep lines"}) |> json_response(200)
+
+      assert %{"data" => %{"line_items" => []}} =
+               conn |> put(path, %{"lines" => []}) |> json_response(200)
+
+      assert %{"data" => %{"line_items" => []}} = conn |> get(path) |> json_response(200)
+    end
+
+    test "requires a separate request to void a deposit", %{conn: conn} do
+      client = api_client_fixture()
+      deposit = deposit_fixture(client.tenant)
+      path = "/v1/deposits/#{deposit.id}"
+
+      mixed =
+        conn
+        |> bearer_auth(client)
+        |> put(path, %{"status" => "void", "memo" => "Edit first"})
+
+      assert %{"code" => "validation_error", "details" => %{"status" => _}} =
+               json_response(mixed, 422)
+
+      assert TenantRecords.get!(client.tenant.id, Deposit, deposit.id).status == deposit.status
+
+      voided = conn |> bearer_auth(client) |> put(path, %{"status" => "void"})
+      assert %{"data" => %{"status" => "void"}} = json_response(voided, 200)
+    end
+
     test "updates a deposit through the workflow", %{conn: conn} do
       client = api_client_fixture()
       deposit = deposit_fixture(client.tenant)
@@ -241,7 +285,7 @@ defmodule BackfillWeb.Api.Deposits.ControllerTest do
         "deposit_to_account_id" => cash.id,
         "lines" => []
       }
-      |> Map.merge(Map.new(attrs, fn {key, value} -> {to_string(key), to_string(value)} end))
+      |> Map.merge(Map.new(attrs, fn {key, value} -> {to_string(key), value} end))
 
     assert {:ok, result} = DepositWorkflow.process(tenant, payload)
     TenantRecords.get!(tenant.id, Deposit, result.document_id)

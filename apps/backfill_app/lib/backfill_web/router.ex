@@ -245,8 +245,7 @@ defmodule BackfillWeb.Router do
         Sentry.LiveViewHook,
         {BackfillWeb.Live.UserAuthHooks, :require_auth},
         {BackfillWeb.Live.ScopeContext, :inject_scope},
-        {BackfillWeb.Live.NavVisibilityHook, :check_visibility},
-        BackfillWeb.Live.LegacyDetailRoutes
+        {BackfillWeb.Live.NavVisibilityHook, :check_visibility}
       ] do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
@@ -336,7 +335,6 @@ defmodule BackfillWeb.Router do
       live("/transfers/:id", Canonical.BankTransferLive, :show)
       live("/transfers/:id/edit", Canonical.BankTransferLive, :edit)
 
-      live("/bills", Canonical.VendorBillLive, :legacy_index)
       live("/vendor-bills", Canonical.VendorBillLive, :index)
       live("/vendor-bills/new", Canonical.VendorBillLive, :new)
       live("/vendor-bills/:id", Canonical.VendorBillLive, :show)

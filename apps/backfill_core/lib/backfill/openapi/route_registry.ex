@@ -152,6 +152,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/expenses",
         "Expenses",
         projection_entry_opts(CanonicalExpenseContract, ExpenseProjections,
+          update_fields: ~w(amount category currency description document_date effective_date
+            expense_account_code expense_account_id expense_date metadata payment_account_id
+            payment_method tax_amount vendor_id vendor_name),
           custom_actions: document_lifecycle_actions(),
           idempotency: :command,
           query_params: [
@@ -166,6 +169,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/sales_receipts",
         "Sales Receipts",
         projection_entry_opts(CanonicalSalesReceiptContract, SalesReceiptProjections,
+          input_schema:
+            draft_input_schema(CanonicalSalesReceiptContract, SalesReceiptProjections),
+          update_fields: ~w(currency customer_id deposit_to_account_id line_items memo metadata
+            receipt_date revenue_account_id sales_rep_id ship_method total_amount),
           idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           query_params: [query_param("status", "string", "Filter by status")]
@@ -176,9 +183,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/vendor_bills",
         "Vendor Bills",
         projection_entry_opts(CanonicalVendorBillContract, VendorBillProjections,
-          input_schema:
-            create_input_schema(CanonicalVendorBillContract, VendorBillProjections)
-            |> Map.update!("required", &List.delete(&1, "status")),
+          input_schema: draft_input_schema(CanonicalVendorBillContract, VendorBillProjections),
+          update_fields: ~w(bill_date currency document_date document_number due_date
+            effective_date metadata total_amount vendor_id),
           idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           query_params: [query_param("status", "string", "Filter by approval status")]
@@ -192,7 +199,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           idempotency: :command,
           custom_actions: document_lifecycle_actions(),
           input_schema: credit_memo_create_input_schema(),
-          update_input_schema: credit_memo_update_input_schema(),
+          update_fields: ~w(currency customer_id dimensions document_date document_number
+            effective_date issued_at lines memo metadata reason_code total_amount),
           query_params: [
             query_param("status", "string", "Filter by application status"),
             query_param("approval_status", "string", "Filter by approval status")
@@ -267,6 +275,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/accounts",
         "Accounts",
         [:index, :create, :show, :update],
+        input_schema: account_input_schema(),
         record_schema:
           Records.serialized(SurfaceContracts.Account, ~w(account_id name type active)),
         query_params: [
@@ -291,6 +300,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/quotes",
         "Quotes",
         projection_entry_opts(QuoteContract, QuoteProjections,
+          update_fields: ~w(currency customer_id customer_name description document_number
+            expires_at issued_at metadata total_amount),
           query_params: [
             query_param("status", "string", "Filter by status"),
             query_param("approval_status", "string", "Filter by approval status"),
@@ -334,6 +345,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/refund_receipts",
         "Refund Receipts",
         projection_entry_opts(RefundReceiptContract, RefundReceiptProjections,
+          update_input_schema:
+            create_input_schema(RefundReceiptContract, RefundReceiptProjections)
+            |> update_in(["properties"], &Map.delete(&1, "status"))
+            |> Map.put("required", []),
           idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by status"),
@@ -377,6 +392,13 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/bill_payments",
         "Bill Payments",
         projection_entry_opts(CanonicalBillPaymentContract, BillPaymentProjections,
+          input_schema:
+            create_input_schema(CanonicalBillPaymentContract, BillPaymentProjections)
+            |> put_in(["properties", "payment_account_id"], uuid_schema()),
+          update_input_schema:
+            create_input_schema(CanonicalBillPaymentContract, BillPaymentProjections)
+            |> put_in(["properties", "allocations", "minItems"], 1)
+            |> Map.put("required", []),
           idempotency: :command,
           query_params: [query_param("status", "string", "Filter by status")]
         )
@@ -386,6 +408,10 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/deposits",
         "Deposits",
         projection_entry_opts(CanonicalDepositContract, DepositProjections,
+          input_schema:
+            create_input_schema(CanonicalDepositContract, DepositProjections)
+            |> update_in(["properties"], &Map.delete(&1, "dimensions")),
+          update_input_schema: deposit_update_schema(),
           idempotency: :command,
           query_params: [
             query_param("status", "string", "Filter by status"),
@@ -399,6 +425,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/payments",
         "Payments",
         projection_entry_opts(CanonicalPaymentContract, PaymentProjections,
+          input_schema:
+            create_input_schema(CanonicalPaymentContract, PaymentProjections)
+            |> Map.update!("required", &Enum.uniq(["occurred_at" | &1])),
           idempotency: :command,
           custom_actions: [custom_action("confirm", "Confirm a draft payment")],
           query_params: [
@@ -1108,29 +1137,26 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp recurring_template_data_schema do
-    %{
-      "type" => "object",
-      "additionalProperties" => false,
-      "properties" => %{
-        "id" => uuid_schema(),
-        "name" => %{"type" => "string"},
-        "entity_type" => %{"type" => "string", "enum" => ["invoice", "vendor_bill"]},
-        "mode" => %{"type" => "string", "enum" => ["scheduled", "reminder"]},
-        "schedule" => %{"type" => "string"},
-        "schedule_label" => %{"type" => "string"},
-        "payload" => %{"type" => "object", "additionalProperties" => true},
-        "next_run_at" => nullable_datetime_schema(),
-        "last_run_at" => nullable_datetime_schema(),
-        "start_date" => nullable_date_schema(),
-        "end_type" => %{"type" => "string", "enum" => ["never", "on_date", "after_count"]},
-        "end_date" => nullable_date_schema(),
-        "max_occurrences" => %{"type" => ["integer", "null"]},
-        "occurrence_count" => %{"type" => "integer"},
-        "active" => %{"type" => "boolean"},
-        "created_at" => nullable_datetime_schema(),
-        "updated_at" => nullable_datetime_schema()
-      }
-    }
+    Records.record(%{
+      "id" => uuid_schema(),
+      "name" => %{"type" => "string"},
+      "entity_type" => %{"type" => "string", "enum" => ["invoice", "vendor_bill"]},
+      "mode" => %{"type" => "string", "enum" => ["scheduled", "reminder"]},
+      "schedule" => %{"type" => "string"},
+      "schedule_label" => %{"type" => "string"},
+      "payload" => %{"type" => "object", "additionalProperties" => true},
+      "next_run_at" => nullable_datetime_schema(),
+      "last_run_at" => nullable_datetime_schema(),
+      "start_date" => nullable_date_schema(),
+      "end_type" => %{"type" => "string", "enum" => ["never", "on_date", "after_count"]},
+      "end_date" => nullable_date_schema(),
+      "max_occurrences" => %{"type" => ["integer", "null"]},
+      "occurrence_count" => %{"type" => "integer"},
+      "active" => %{"type" => "boolean"},
+      "created_at" => nullable_datetime_schema(),
+      "updated_at" => nullable_datetime_schema()
+    })
+    |> Map.put("additionalProperties", false)
   end
 
   defp recurring_template_response_schema do
@@ -1310,7 +1336,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         properties
       end
 
-    %{"type" => "object", "properties" => properties}
+    Records.record(properties)
   end
 
   defp bank_account_detail_schema do
@@ -1382,6 +1408,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     |> Map.put("required", [])
   end
 
+  defp account_input_schema do
+    SurfaceContracts.Account.json_schema()
+    |> update_in(["properties"], &Map.delete(&1, "parent_name"))
+  end
+
   defp account_update_input_schema do
     properties =
       SurfaceContracts.Account.json_schema()["properties"]
@@ -1403,7 +1434,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "accounts" => %{
           "type" => "array",
           "minItems" => 1,
-          "items" => SurfaceContracts.Account.json_schema()
+          "items" => %{"$ref" => "#/components/schemas/AccountInput"}
         }
       }
     }
@@ -1923,6 +1954,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       schema
       |> Map.fetch!("properties")
       |> Map.delete("invoice_id")
+      |> Map.put("memo", nullable_string_schema())
       |> put_in(["status", "enum"], ["open"])
       |> update_in(["approval_status", "enum"], &List.delete(&1, "void"))
 
@@ -1931,24 +1963,45 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     |> Map.update("required", [], &List.delete(&1, "invoice_id"))
   end
 
-  defp credit_memo_update_input_schema do
-    schema = credit_memo_create_input_schema()
+  # The API workflow always starts these documents in draft. Only lifecycle
+  # operations can advance them, even if a legacy caller sends a status.
+  defp draft_input_schema(contract, projection) do
+    create_input_schema(contract, projection)
+    |> update_in(["properties"], &Map.drop(&1, ~w(status approval_status)))
+    |> Map.update!("required", &(&1 -- ~w(status approval_status)))
+    |> Map.put("description", "Creates a draft. Use lifecycle actions to change its status.")
+  end
 
-    properties =
-      schema
-      |> Map.fetch!("properties")
-      |> put_in(["status", "enum"], ["open", "partially_applied", "applied"])
+  defp deposit_update_schema do
+    edits =
+      create_input_schema(CanonicalDepositContract, DepositProjections)
+      |> editable_fields(~w(cashback_amount currency deposit_date deposit_to_account_id
+        document_number lines memo metadata status total_amount))
+      |> update_in(["properties", "status", "enum"], &List.delete(&1, "void"))
 
-    schema
-    |> Map.put("properties", properties)
-    |> Map.put("required", [])
+    void =
+      Records.record(%{"status" => %{"type" => "string", "enum" => ["void"]}})
+      |> Map.put("additionalProperties", false)
+
+    %{"oneOf" => [edits, void]}
+  end
+
+  defp editable_fields(schema, names) do
+    properties = Map.new(names, fn name -> {name, Map.fetch!(schema["properties"], name)} end)
+    %{"type" => "object", "properties" => properties, "required" => []}
   end
 
   defp projection_entry_opts(contract_module, projection_module, opts) do
+    {fields, opts} = Keyword.pop(opts, :update_fields)
+    input = opts[:input_schema] || create_input_schema(contract_module, projection_module)
+
+    opts =
+      if fields,
+        do: Keyword.put(opts, :update_input_schema, editable_fields(input, fields)),
+        else: opts
+
     opts
-    |> Keyword.put_new_lazy(:input_schema, fn ->
-      create_input_schema(contract_module, projection_module)
-    end)
+    |> Keyword.put(:input_schema, input)
     |> Keyword.put_new_lazy(:record_schema, fn ->
       record_schema(contract_module, projection_module)
     end)

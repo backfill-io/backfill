@@ -6,6 +6,7 @@ defmodule Backfill.OpenAPI.Builder do
   # Called at compile time by `Backfill.OpenAPI`.
 
   alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Records
   alias Backfill.OpenAPI.RouteRegistry
 
   @generated_input_fields MapSet.new(~w(
@@ -96,7 +97,7 @@ defmodule Backfill.OpenAPI.Builder do
               %{
                 "tags" => [entry.tag],
                 "summary" => action.description,
-                "operationId" => operation_id(action.action, entry),
+                "operationId" => operation_id(camel_action(action.action), entry),
                 "parameters" =>
                   [id_parameter(entry.id_param)] ++
                     command_idempotency_parameters(entry),
@@ -113,6 +114,7 @@ defmodule Backfill.OpenAPI.Builder do
               }
               |> maybe_put("requestBody", action.request_body)
               |> maybe_put("deprecated", action.deprecated)
+              |> put_previous_id(operation_id(action.action, entry))
               |> put_scope_metadata(
                 action.required_scopes || entry.write_scopes,
                 action.scope_mode || entry.write_scope_mode
@@ -152,7 +154,7 @@ defmodule Backfill.OpenAPI.Builder do
      %{
        "tags" => [entry.tag],
        "summary" => "List #{entry.tag |> String.downcase()}",
-       "operationId" => operation_id("list", entry),
+       "operationId" => "list" <> Macro.camelize(collection_name(entry)),
        "parameters" => params,
        "responses" => %{
          "200" => list_response(entry, component_schemas),
@@ -162,6 +164,7 @@ defmodule Backfill.OpenAPI.Builder do
        },
        "security" => [%{"BearerAuth" => []}]
      }
+     |> put_previous_id(operation_id("list", entry))
      |> put_scope_metadata(entry.read_scopes)}
   end
 
@@ -278,6 +281,14 @@ defmodule Backfill.OpenAPI.Builder do
     |> Map.update!("required", &["tombstoned" | &1])
   end
 
+  defp delete_schema(%{contract: Backfill.Contracts.Canonical.BillPayment}, schemas) do
+    schemas["DeletedEnvelope"]["properties"]
+    |> Map.take(~w(id deleted))
+    |> Map.put("object", %{"type" => "string", "enum" => ["bill_payment"]})
+    |> Map.put("deletion_mode", %{"type" => "string", "enum" => ["tombstoned"]})
+    |> Records.record()
+  end
+
   defp delete_schema(_entry, _schemas), do: %{"$ref" => "#/components/schemas/DeletedEnvelope"}
 
   # ── Component Schemas ─────────────────────────────────────────────
@@ -314,14 +325,14 @@ defmodule Backfill.OpenAPI.Builder do
   defp entry_input_schema(entry) do
     schema = Map.get(entry, :input_schema) || entry.contract.json_schema()
 
-    generated = generated_input_fields(entry)
-    # AccountIngest accepts an optional caller-provided account_id on creation.
-    generated =
-      if entry.contract == Backfill.Contracts.Surface.Account,
-        do: MapSet.delete(generated, "account_id"),
-        else: generated
+    pruned = prune_generated_input_fields(schema, generated_input_fields(entry))
 
-    prune_generated_input_fields(schema, generated)
+    # AccountIngest accepts a caller-provided identity only on creation.
+    if entry.contract == Backfill.Contracts.Surface.Account do
+      put_in(pruned, ["properties", "account_id"], schema["properties"]["account_id"])
+    else
+      pruned
+    end
   end
 
   defp entry_update_input_schema(entry) do
@@ -748,11 +759,17 @@ defmodule Backfill.OpenAPI.Builder do
   defp schema_example(%{"format" => "uri"}, _field_name, _component_schemas),
     do: "https://example.com/webhooks/backfill"
 
+  defp schema_example(%{"type" => "string"}, name, _)
+       when name in ~w(quantity quantity_on_hand return_quantity reorder_point), do: "2"
+
+  defp schema_example(%{"type" => "string"}, name, _)
+       when name in ~w(tax_rate historical_rate), do: "0.05"
+
   defp schema_example(%{"type" => "string"}, field_name, _component_schemas) do
     cond do
       id_field?(field_name) -> @example_uuid
       money_field?(field_name) -> "123.45"
-      field_name == "currency" -> "USD"
+      field_name in ~w(currency settlement_currency document_currency) -> "USD"
       field_name == "email" -> "developer@example.com"
       field_name == "url" -> "https://example.com/webhooks/backfill"
       field_name == "status" -> "draft"
@@ -779,7 +796,8 @@ defmodule Backfill.OpenAPI.Builder do
 
   defp money_field?(field_name) when is_binary(field_name) do
     String.contains?(field_name, "amount") or String.contains?(field_name, "balance") or
-      String.contains?(field_name, "total") or String.contains?(field_name, "price")
+      String.contains?(field_name, "total") or String.contains?(field_name, "price") or
+      field_name == "purchase_cost"
   end
 
   defp money_field?(_field_name), do: false
@@ -821,6 +839,18 @@ defmodule Backfill.OpenAPI.Builder do
     object_name(entry)
     |> String.replace("_", " ")
   end
+
+  defp collection_name(%{path_prefix: "/v1/" <> path}), do: String.replace(path, "/", "_")
+
+  defp camel_action(action) do
+    [verb | parts] = String.split(action, "_")
+    verb <> Enum.map_join(parts, &String.capitalize/1)
+  end
+
+  defp put_previous_id(%{"operationId" => id} = operation, id), do: operation
+
+  defp put_previous_id(operation, id),
+    do: Map.put(operation, "x-backfill-previous-operation-id", id)
 
   defp operation_id(action, entry) do
     object = object_name(entry)

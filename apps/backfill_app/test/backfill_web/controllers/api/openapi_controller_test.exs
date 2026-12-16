@@ -426,6 +426,21 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute ExJsonSchema.Validator.valid_fragment?(root, items, Map.delete(legacy, "legacy"))
     end
 
+    test "item write examples include decimal costs and inventory", %{conn: conn} do
+      paths = get(conn, "/openapi.json") |> json_response(200) |> Map.fetch!("paths")
+
+      for operation <- [paths["/v1/items"]["post"], paths["/v1/items/{id}"]["put"]] do
+        example = operation["requestBody"]["content"]["application/json"]["example"]
+        [location] = example["locations"]
+
+        for item <- [example, location], key <- ~w(quantity_on_hand reorder_point) do
+          assert {%Decimal{}, ""} = Decimal.parse(item[key])
+        end
+
+        assert {%Decimal{}, ""} = Decimal.parse(example["purchase_cost"])
+      end
+    end
+
     test "operation examples match their published JSON schemas", %{conn: conn} do
       spec = conn |> get("/openapi.json") |> json_response(200)
       root = ExJsonSchema.Schema.resolve(spec)
@@ -846,13 +861,10 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute "void" in get_in(create, ["properties", "approval_status", "enum"])
       refute Map.has_key?(create["properties"], "invoice_id")
 
-      assert get_in(update, ["properties", "status", "enum"]) == [
-               "open",
-               "partially_applied",
-               "applied"
-             ]
-
-      refute "void" in get_in(update, ["properties", "approval_status", "enum"])
+      assert "string" in create["properties"]["memo"]["type"]
+      assert update["properties"]["memo"]["type"] == ["string", "null"]
+      refute Map.has_key?(update["properties"], "status")
+      refute Map.has_key?(update["properties"], "approval_status")
       refute Map.has_key?(update["properties"], "invoice_id")
       assert update["required"] == []
     end

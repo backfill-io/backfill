@@ -7,6 +7,8 @@
     "outDir": "dist",
     "rootDir": "src",
     "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
     "sourceMap": false,
     "inlineSourceMap": false,
     "declarationMap": false,

@@ -63,14 +63,18 @@ defmodule BackfillWeb.Components.ListPage.BulkActionBar do
               phx-click={action[:event] || "#{@action_event}:#{action.id}"}
               class={[
                 "btn btn-sm gap-2",
+                action[:loading_label] && "phx-click-loading:pointer-events-none",
                 action[:dangerous?] && "btn-error btn-outline hover:btn-error",
                 !action[:dangerous?] && "btn-ghost"
               ]}
             >
-              <%= if action[:icon] do %>
-                <.icon name={action.icon} class="size-4" />
-              <% end %>
-              {action.label}
+              <span class={["contents", action[:loading_label] && "phx-click-loading:hidden"]}>
+                <.icon :if={action[:icon]} name={action.icon} class="size-4" />
+                {action.label}
+              </span>
+              <span :if={action[:loading_label]} class="hidden phx-click-loading:inline">
+                {action.loading_label}
+              </span>
             </button>
           <% end %>
 

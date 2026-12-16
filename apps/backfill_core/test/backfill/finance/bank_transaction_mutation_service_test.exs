@@ -878,7 +878,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
       |> bank_transaction!(source_id: "partial-batch-second-#{Ecto.UUID.generate()}")
       |> categorize!(context)
 
-    post_opts = command(context, "partial-batch-post")
+    post_opts = command(context, "partial-batch-post", progress_pid: self())
 
     assert {:error, {:bank_transaction_batch_failed, _post_reason, [accepted_first]}} =
              Service.post_batch(
@@ -887,6 +887,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
                Keyword.put(post_opts, :fault_stage, {second.id, :after_edge})
              )
 
+    assert_post_progress(2)
     first_attempt = attempt!(context.tenant.id, first.id, :post)
     first_mutation_id = first_attempt.root_mutation_id
 
@@ -907,6 +908,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
     assert {:ok, [retried_first, posted_second]} =
              Service.post_batch([current_first, current_second], context.tenant, post_opts)
 
+    assert_post_progress(2)
     assert retried_first.mutation_id == first_mutation_id
 
     assert TenantRecords.get!(
@@ -2444,6 +2446,17 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
     assert current.expense_account_id == context.expense_account.id
     assert current.canonical_document_version_id == posted.version_id
     assert successor_attempts(context.tenant.id, transaction.id) == []
+  end
+
+  defp assert_post_progress(total) do
+    worker = self()
+
+    for expected <- 1..total do
+      assert_received {:bank_transaction_posting, ^worker, current, ^total}
+      assert current == expected
+    end
+
+    refute_received {:bank_transaction_posting, _, _, _}
   end
 
   defp command(context, suffix, extra \\ []) do

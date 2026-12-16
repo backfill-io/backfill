@@ -1904,7 +1904,14 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     # DocumentLine persists `line_item` for lines without an explicit type.
     schema = record_schema(CanonicalInvoiceContract, InvoiceProjections)
     line_type = ["properties", "lines", "items", "properties", "line_type", "enum"]
-    update_in(schema, line_type, &(&1 ++ ["line_item"]))
+
+    # The projection preserves a version timestamp but falls back to a stored date.
+    schema
+    |> update_in(line_type, &(&1 ++ ["line_item"]))
+    |> put_in(["properties", "due_at"], %{
+      "description" => "Due date or timestamp, depending on the source invoice.",
+      "anyOf" => [date_schema(), %{"type" => "string", "format" => "date-time"}]
+    })
   end
 
   defp credit_memo_create_input_schema do

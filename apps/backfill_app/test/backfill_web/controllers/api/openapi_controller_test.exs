@@ -9,6 +9,21 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
   @example_uuid "7f9c2e8a-4d3b-4f6a-9a71-2f4c9c6c2b1a"
 
+  test "API tests dispatch through the contract validator" do
+    assert @endpoint == BackfillWeb.OpenAPIContract
+    assert @endpoint.path("/v1/invoices") == BackfillWeb.Endpoint.path("/v1/invoices")
+  end
+
+  test "invoice responses allow a stored date or an original timestamp" do
+    due_at =
+      Backfill.OpenAPI.spec()["components"]["schemas"]["InvoiceRecord"]["properties"]["due_at"]
+
+    schema = ExJsonSchema.Schema.resolve(due_at)
+    assert :ok = ExJsonSchema.Validator.validate(schema, "2026-07-23")
+    assert :ok = ExJsonSchema.Validator.validate(schema, "2026-07-23T12:00:00Z")
+    assert {:error, _} = ExJsonSchema.Validator.validate(schema, "not a date")
+  end
+
   describe "GET /openapi.json" do
     test "returns valid OpenAPI 3.1 spec", %{conn: conn} do
       conn = get(conn, "/openapi.json")

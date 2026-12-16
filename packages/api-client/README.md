@@ -1,19 +1,13 @@
 # Backfill REST API Client
 
-`@backfill-io/api-client` is the generated TypeScript client surface for the
-public Backfill REST API.
+`@backfill-io/api-client` provides a generated TypeScript client for the
+public Backfill REST API. It ships ES modules and type declarations for
+Node.js 18+ and browsers with Fetch.
 
-The generated operation map and request/response types live in
-`src/generated/openapi.ts`. Refresh them from the current OpenAPI builder:
-
-```bash
-pnpm --filter @backfill-io/api-client generate
-```
-
-The generator can also read a saved OpenAPI JSON file:
+## Install
 
 ```bash
-pnpm --filter @backfill-io/api-client generate --input ./openapi.json
+npm install @backfill-io/api-client
 ```
 
 ## Usage
@@ -26,12 +20,35 @@ const client = new BackfillApiClient({
   baseUrl: process.env.BACKFILL_PUBLIC_URL!,
 });
 
-const accounts = await client.operation("listAccount", {
+const accounts = await client.operation("listAccounts", {
   query: { limit: 50, page: 1 },
 });
 ```
 
 `baseUrl` is required and uses the same origin as your Backfill web UI.
+Keep long-lived API tokens on the server. The client reads the global
+`fetch` at request time unless you pass a custom `fetch` to the constructor.
+
+Omit options when an operation has no required inputs, for example
+`await client.operation("listAccounts")`. List operation IDs are plural and
+the invoice action is `markPaidInvoice`. The earlier singular IDs and
+`mark_paidInvoice` still work with `client.operation()`. The exported
+`operationAliases` maps those names to the current OpenAPI IDs. Use current
+IDs when indexing `operations` or the generated types.
+
+## Requests and errors
+
+Per-request headers override constructor defaults case-insensitively.
+The configured token always supplies the Authorization header. For writes
+that support idempotency, send a single key through `idempotencyKey` or an
+`Idempotency-Key` header. The client rejects conflicting keys, blanks and
+keys outside the server limit of 1–255 visible ASCII characters. Keys on
+unsupported operations and missing or empty path parameters fail before Fetch.
+
+HTTP failures throw `BackfillApiError` with `status`, `response`, `body` and,
+when available, `code` and `requestId`. If a JSON response is malformed or
+empty, the error retains the raw text, even for a 200 response. Statuses
+204 and 205 return `undefined`.
 
 ## Dataset pages and files
 
@@ -58,8 +75,7 @@ errors still throw `BackfillApiError` with the parsed JSON error in `body`.
 
 ## Creating customers and vendors
 
-Use `idempotencyKey` to retry a mutating `POST` request safely. The client
-rejects empty or whitespace-only keys before sending the request.
+Reuse the same key when retrying the same create request.
 
 ```ts
 await client.operation("createCustomer", {
@@ -70,7 +86,24 @@ await client.operation("createCustomer", {
 
 Set `tax_ids` when creating a customer or vendor. The API also accepts
 `tax_exempt_status`, `tax_exempt_reason` and `tax_exemption_certificate` when
-creating a customer. The update endpoints ignore these fields.
+creating a customer. These fields are create-only. On update, an explicit
+`tax_exempt` boolean sets the customer's exemption status to `exempt` or
+`none`. Omit it to preserve the current status. Send `category_ids: []` to
+clear a customer's or vendor's categories.
+
+## Other writes
+
+- Supply an ISO 8601 `occurred_at` timestamp when creating a payment.
+- Omit `allocations` to preserve a bill payment's allocations. To replace
+  them, provide a nonempty list.
+- Vendor bills and sales receipts start in draft. Use their lifecycle
+  operations to change approval status.
+- To void a deposit, send only `{ status: "void" }`. Send edits separately.
+- When editing an item, provide any missing account IDs. Sold items need
+  `revenue_account_id`, purchased items without inventory tracking need
+  `expense_account_id`, and tracked goods need `asset_account_id` and
+  `cogs_account_id`. Root inventory quantities and per-location values
+  are separate.
 
 ## Journal writes
 
@@ -86,5 +119,26 @@ await client.operation("confirmJournalEntry", {
 });
 ```
 
-Run `pnpm --filter @backfill-io/api-client test` to build the client, check
-the TypeScript contracts and test response handling with a local fetch stub.
+## Contributing
+
+From the repository root, regenerate `src/generated/openapi.ts` from the
+OpenAPI builder and run the client checks.
+
+```bash
+pnpm --filter @backfill-io/api-client generate
+pnpm --filter @backfill-io/api-client check:generated
+pnpm --filter @backfill-io/api-client test
+pnpm --filter @backfill-io/api-client test:pack
+```
+
+To use a saved spec, pass `--input`. Both `--input` and `--output` resolve
+relative paths from the generator's working directory. With a pnpm filter,
+that directory is `packages/api-client`. This example reads a file at the
+repository root.
+
+```bash
+pnpm --filter @backfill-io/api-client generate --input "$PWD/openapi.json"
+```
+
+The pack check rebuilds the distribution and installs the resulting archive
+in an isolated project to verify the runtime and type exports.

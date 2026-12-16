@@ -2,6 +2,9 @@
   "name": "@backfill-io/api-client",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
   "description": "Generated TypeScript client for the Backfill REST API",
   "repository": {
     "type": "git",
@@ -36,9 +39,11 @@
     "generate": "node scripts/generate-openapi-client.mjs",
     "check:generated": "node scripts/generate-openapi-client.mjs --check",
     "build": "tsc",
-    "test": "tsc && tsc --noEmit --strict --target ES2022 --module nodenext test/contracts.ts && node --test test/client.test.mjs",
-    "prepublishOnly": "pnpm run check:generated && pnpm build",
-    "prepack": "node ../../scripts/prepare_api_client.mjs"
+    "test": "tsc && tsc --noEmit --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --target ES2022 --module nodenext test/*.ts && node --test test/*.test.mjs",
+    "test:pack": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run check:generated && npm test",
+    "prepack": "node ../../scripts/prepare_api_client.mjs",
+    "postpack": "node ../../scripts/prepare_api_client.mjs --cleanup"
   },
   "devDependencies": {
     "typescript": "^5.4"

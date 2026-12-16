@@ -18,6 +18,63 @@ function clientWith(fetch, headers) {
   });
 }
 
+test("constructor rejects malformed or ambiguous base URLs before fetch", () => {
+  for (const baseUrl of [
+    undefined,
+    "",
+    " \t ",
+    "/relative/path",
+    "https:example.test",
+    "https:///example.test",
+    "https://example.test:bad-port",
+    "https://bad host.test",
+    "ftp://example.test",
+    "https://user:secret@example.test",
+    "https://example.test?token=secret",
+    "https://example.test/path#fragment",
+    "https://example.test/?",
+    "https://example.test/#",
+  ]) {
+    assert.throws(() => new BackfillApiClient({ baseUrl, token: "example" }), {
+      name: "TypeError",
+      message: /baseUrl/,
+    });
+  }
+});
+
+test("constructor rejects missing or blank tokens", () => {
+  for (const token of [undefined, null, "", " \t\n "]) {
+    assert.throws(
+      () => new BackfillApiClient({ baseUrl: "https://example.test", token }),
+      { name: "TypeError", message: /token/ },
+    );
+  }
+});
+
+test("constructor trims credentials and URLs, preserves path prefixes and copies headers", async () => {
+  for (const prefix of [
+    "https://example.test/teams/one",
+    "http://127.0.0.1:4000",
+  ]) {
+    const headers = { "X-Client": "original" };
+    const client = new BackfillApiClient({
+      baseUrl: `  ${prefix}/// \n`,
+      token: "  example \n",
+      headers,
+      fetch(url, init) {
+        assert.equal(url.href, `${prefix}/v1/accounts?page=2`);
+        assert.equal(init.headers.get("Authorization"), "Bearer example");
+        assert.equal(init.headers.get("X-Client"), "original");
+        assert.equal(init.headers.has("X-Late"), false);
+        return Response.json({});
+      },
+    });
+    headers["X-Client"] = "changed";
+    headers["X-Late"] = "added";
+    await client.operation("listAccounts", { query: { page: 2 } });
+  }
+});
+
 test("pre-release names preserve the same URL and method as canonical operations", async () => {
   const client = clientWith((url, init) =>
     Response.json([url.pathname, init.method]),

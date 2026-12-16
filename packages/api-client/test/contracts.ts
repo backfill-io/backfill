@@ -1,17 +1,72 @@
 // Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-import type {
-  ApiOperationOptions,
+import {
+  type ApiOperationOptions,
   BackfillApiClient,
-  BackfillApiError,
-  ComponentSchemas,
-  OperationBody,
-  OperationQuery,
-  OperationResponse,
+  type BackfillApiError,
+  type ComponentSchemas,
+  type OperationBody,
+  type OperationQuery,
+  type OperationResponse,
 } from "../src/index.js";
 
 declare const client: BackfillApiClient;
 const path = { id: "example" };
+
+// Wrappers commonly forward an optional value without conditionally spreading
+// it. These must also work with exactOptionalPropertyTypes enabled.
+declare const headers: Record<string, string> | undefined;
+declare const signal: AbortSignal | undefined;
+declare const fetchImpl: typeof fetch | undefined;
+declare const optionalKey: string | undefined;
+declare const pageQuery: OperationQuery<"listAccounts"> | undefined;
+const config = { baseUrl: "https://example.test", token: "example" };
+new BackfillApiClient({ ...config, headers, fetch: fetchImpl });
+new BackfillApiClient({ ...config, headers: undefined, fetch: undefined });
+client.request("GET", "/custom", {
+  binary: undefined,
+  body: undefined,
+  headers,
+  idempotencyKey: optionalKey,
+  query: pageQuery,
+  signal,
+});
+client.operation("listAccounts", { headers, signal, query: pageQuery });
+client.operation("listAccounts", {
+  headers: undefined,
+  signal: undefined,
+  query: undefined,
+});
+client.operation("createCustomer", {
+  body: { name: "Example" },
+  headers,
+  signal,
+  idempotencyKey: optionalKey,
+});
+client.operation("confirmJournalEntry", {
+  path,
+  idempotencyKey: "required",
+  headers: undefined,
+  signal,
+  body: undefined,
+});
+client.operation("confirmJournalEntry", {
+  path,
+  headers: { "Idempotency-Key": "required" },
+  idempotencyKey: undefined,
+});
+// @ts-expect-error a possibly missing key does not satisfy a required key
+client.operation("confirmJournalEntry", { path, idempotencyKey: optionalKey });
+// @ts-expect-error required headers cannot be replaced by undefined
+client.operation("confirmJournalEntry", { path, headers: undefined });
+// @ts-expect-error required queries cannot be omitted by forwarding undefined
+client.operation("getBalanceSheet", { query: undefined });
+// @ts-expect-error required bodies cannot be omitted by forwarding undefined
+client.operation("createCustomer", { body: undefined });
+// @ts-expect-error required paths cannot be omitted by forwarding undefined
+client.operation("getAccount", { path: undefined });
+// @ts-expect-error an optional key still cannot be forwarded to a read
+client.operation("listAccounts", { idempotencyKey: optionalKey });
 
 declare const failure: BackfillApiError;
 if ("code" in failure) failure.code.toUpperCase();
@@ -65,10 +120,19 @@ result satisfies OperationResponse<"listAccounts" | "getAccount">;
 const csv = await client.operation("queryDatasetData", {
   path,
   query: { format: "csv", limit: 1, offset: 2 },
+  headers,
+  signal,
 });
 csv satisfies string;
 const page = await client.operation("queryDatasetData", { path });
 page.pagination.has_more satisfies boolean;
+const defaultPage = await client.operation("queryDatasetData", {
+  path,
+  query: undefined,
+  headers,
+  signal,
+});
+defaultPage.pagination.total_count satisfies number;
 const json = await client.operation("queryDatasetData", {
   path,
   query: { format: "json" },

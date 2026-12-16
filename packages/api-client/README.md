@@ -25,9 +25,12 @@ const accounts = await client.operation("listAccounts", {
 });
 ```
 
-`baseUrl` is required and uses the same origin as your Backfill web UI.
-Keep long-lived API tokens on the server. The client reads the global
-`fetch` at request time unless you pass a custom `fetch` to the constructor.
+`baseUrl` must be an absolute HTTP or HTTPS URL for your Backfill instance.
+It can include a path prefix. Omit credentials, query strings and fragments.
+The constructor trims the URL and token, rejects a blank token and copies
+the supplied default headers. Keep long-lived API tokens on the server.
+The client reads the global `fetch` at request time unless you pass a
+custom `fetch` to the constructor.
 
 Omit options when an operation has no required inputs, for example
 `await client.operation("listAccounts")`. List operation IDs are plural and
@@ -99,7 +102,9 @@ clear a customer's or vendor's categories.
 - Vendor bills and sales receipts start in draft. Use their lifecycle
   operations to change approval status.
 - To void a deposit, send only `{ status: "void" }`. Send edits separately.
-- When editing an item, provide any missing account IDs. Sold items need
+- Creating an item with account IDs from your tenant needs `finance:write`.
+  Editing or deleting an item also needs `finance:read`.
+  When editing an item, provide any missing account IDs. Sold items need
   `revenue_account_id`, purchased items without inventory tracking need
   `expense_account_id`, and tracked goods need `asset_account_id` and
   `cogs_account_id`. Root inventory quantities and per-location values
@@ -140,5 +145,7 @@ repository root.
 pnpm --filter @backfill-io/api-client generate --input "$PWD/openapi.json"
 ```
 
-The pack check rebuilds the distribution and installs the resulting archive
-in an isolated project to verify the runtime and type exports.
+The pack check installs a fresh archive in an isolated project, runs the
+client and emits declarations for a library that uses the client. To run
+the same check directly, use `node packages/api-client/scripts/check-package.mjs`
+from the repository root.

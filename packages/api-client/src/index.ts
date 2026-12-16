@@ -48,10 +48,10 @@ type IdempotencyOptions<
 }
   ? { idempotencyKey: string } | { headers: RequiredHeader<KeyHeader<H>> }
   : OperationMap[K] extends { headers: { "Idempotency-Key"?: string } }
-    ? { idempotencyKey?: string }
+    ? { idempotencyKey?: string | undefined }
     : {
         idempotencyKey?: never;
-        headers?: Partial<Record<KeyHeader<H>, never>>;
+        headers?: Partial<Record<KeyHeader<H>, never>> | undefined;
       };
 
 type OperationOptions<K extends OperationId, H extends HeaderValues> = ([
@@ -62,7 +62,7 @@ type OperationOptions<K extends OperationId, H extends HeaderValues> = ([
   ([OperationQuery<K>] extends [EmptyRecord]
     ? { query?: never }
     : Record<never, never> extends OperationQuery<K>
-      ? { query?: OperationQuery<K> }
+      ? { query?: OperationQuery<K> | undefined }
       : { query: OperationQuery<K> }) &
   ([OperationBody<K>] extends [never]
     ? { body?: never }
@@ -70,8 +70,8 @@ type OperationOptions<K extends OperationId, H extends HeaderValues> = ([
       ? { body?: OperationBody<K> }
       : { body: OperationBody<K> }) &
   IdempotencyOptions<K, H> & {
-    headers?: H;
-    signal?: AbortSignal;
+    headers?: H | undefined;
+    signal?: AbortSignal | undefined;
   };
 
 export type ApiOperationOptions<
@@ -92,17 +92,17 @@ type OperationArguments<
 export interface BackfillApiClientOptions {
   token: string;
   baseUrl: string;
-  fetch?: typeof fetch;
-  headers?: Record<string, string>;
+  fetch?: typeof fetch | undefined;
+  headers?: HeaderValues | undefined;
 }
 
 export interface RawRequestOptions {
-  binary?: boolean;
+  binary?: boolean | undefined;
   body?: unknown;
-  headers?: Record<string, string>;
-  idempotencyKey?: string;
-  query?: Record<string, unknown>;
-  signal?: AbortSignal;
+  headers?: HeaderValues | undefined;
+  idempotencyKey?: string | undefined;
+  query?: Record<string, unknown> | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export class BackfillApiError extends Error {
@@ -139,13 +139,13 @@ export class BackfillApiClient {
   private readonly token: string;
 
   constructor(options: BackfillApiClientOptions) {
-    if (!options.baseUrl?.trim()) {
-      throw new Error("baseUrl must be the URL of your Backfill instance");
+    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    if (typeof options.token !== "string" || !options.token.trim()) {
+      throw new TypeError("token must not be blank");
     }
-    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
-    this.defaultHeaders = options.headers ?? {};
+    this.defaultHeaders = { ...options.headers };
     this.fetchImpl = options.fetch;
-    this.token = options.token;
+    this.token = options.token.trim();
   }
 
   operation<H extends HeaderValues>(
@@ -157,7 +157,7 @@ export class BackfillApiClient {
   operation<H extends HeaderValues>(
     operationId: "queryDatasetData",
     options: ApiOperationOptions<"queryDatasetData", H> & {
-      query?: { format?: "json" };
+      query?: { format?: "json" } | undefined;
     },
   ): Promise<Exclude<OperationResponse<"queryDatasetData">, string>>;
   operation<K extends ClientOperationId, H extends HeaderValues = HeaderValues>(
@@ -268,6 +268,24 @@ export class BackfillApiClient {
 
     return body as T;
   }
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  const value = typeof baseUrl === "string" ? baseUrl.trim() : "";
+  const message =
+    "baseUrl must be an absolute HTTP(S) URL without credentials, a query or a fragment";
+  // URL accepts shorthand like https:host and hides empty ? and # delimiters.
+  if (!/^https?:\/\/[^/]/i.test(value) || /[?#\\\s]/.test(value)) {
+    throw new TypeError(message);
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new TypeError(message);
+  }
+  if (url.username || url.password) throw new TypeError(message);
+  return url.href.replace(/\/+$/, "");
 }
 
 function applyHeaders(headers: Headers, values: HeaderValues): void {

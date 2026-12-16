@@ -408,12 +408,14 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
           "occurred_at" => Date.to_iso8601(Date.utc_today())
         }
       })
-      |> render_submit()
+      |> render_submit(%{"save_action" => "save"})
 
       [payment] =
         Payment
         |> Ash.Query.for_read(:read, %{}, tenant: tenant.id)
         |> Ash.read!(tenant: tenant.id, authorize?: false)
+
+      assert_redirect(view, ~p"/payments/#{payment.id}")
 
       group =
         LedgerMutationGroup

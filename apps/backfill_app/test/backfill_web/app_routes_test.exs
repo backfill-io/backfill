@@ -15,6 +15,7 @@ defmodule BackfillWeb.AppRoutesTest do
 
   test "platform record paths open the matching canonical LiveView in detail mode" do
     for {kind, view} <- [
+          journal_entry: LedgerExplorerLive,
           invoice: Canonical.InvoiceLive,
           expense: Canonical.ExpenseLive,
           payment: Canonical.PaymentLive,
@@ -56,7 +57,6 @@ defmodule BackfillWeb.AppRoutesTest do
   test "ledger and report paths open their matching LiveViews" do
     for {kind, view} <- [
           account: AccountRegisterLive,
-          journal_entry: LedgerExplorerLive,
           profit_and_loss: ReportsLive.ProfitAndLoss,
           balance_sheet: ReportsLive.BalanceSheet
         ] do

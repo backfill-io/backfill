@@ -267,7 +267,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       tenant: tenant
     } do
       {:ok, sales_receipt: receipt} = create_sales_receipt(%{tenant: tenant})
-      {:ok, view, _html} = live(conn, ~p"/sales-receipts?id=#{receipt.id}")
+      {:ok, view, _html} = live(conn, ~p"/sales-receipts/#{receipt.id}")
 
       render_patch(view, ~p"/sales-receipts/#{receipt.id}/edit")
       edit_html = render(view)
@@ -504,14 +504,15 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       {:ok, view, _html} = live(conn, ~p"/sales-receipts")
 
       html = view |> render_hook("select_record", %{"id" => receipt.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/sales-receipts/#{receipt.id}"
 
       assert html =~ "Sales Receipt" or html =~ "150" or html =~ "Test Customer"
     end
 
-    test "selects sales receipt via URL param", %{conn: conn, sales_receipt: receipt} do
-      {:ok, _view, html} = live(conn, ~p"/sales-receipts?id=#{receipt.id}")
+    test "selects sales receipt via the detail route", %{conn: conn, sales_receipt: receipt} do
+      {:ok, view, _html} = live(conn, ~p"/sales-receipts/#{receipt.id}")
 
-      assert html =~ "Sales Receipt" or html =~ "sales"
+      assert has_element?(view, "#assistant-page-context[data-id='#{receipt.id}']")
     end
 
     test "renders persisted document lines without crashing", %{
@@ -558,7 +559,7 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
     end
 
     test "closes detail pane", %{conn: conn, sales_receipt: receipt} do
-      {:ok, view, _html} = live(conn, ~p"/sales-receipts?id=#{receipt.id}")
+      {:ok, view, _html} = live(conn, ~p"/sales-receipts/#{receipt.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -629,22 +630,6 @@ defmodule BackfillWeb.Canonical.SalesReceiptLiveTest do
       html = view |> render_hook("next_page", %{})
 
       assert html =~ "Sales Receipt" or html =~ "sales"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_sales_receipt]
-
-    test "redirects show route to inbox pattern", %{conn: conn, sales_receipt: receipt} do
-      result = live(conn, ~p"/sales-receipts/#{receipt.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/sales-receipts?id=#{receipt.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Sales Receipt" or html =~ "sales"
-      end
     end
   end
 

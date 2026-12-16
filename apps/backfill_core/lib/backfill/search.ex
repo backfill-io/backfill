@@ -10,6 +10,7 @@ defmodule Backfill.Search do
   alias Backfill.Policies.AccountingPolicy
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, Customer, Invoice, Vendor}
+  alias Backfill.Resources.Inbox.Task, as: InboxTask
   alias Backfill.Resources.QuarantineRecord
 
   @max_results 8
@@ -183,7 +184,18 @@ defmodule Backfill.Search do
   end
 
   defp quarantine(tenant_id, pattern) do
-    QuarantineRecord
+    # A source can have multiple tasks. Keep one result per record, preferring an open task.
+    task =
+      from(t in InboxTask,
+        where: t.tenant_id == parent_as(:record).tenant_id,
+        where: t.source_type == "quarantine_record" and t.source_id == parent_as(:record).id,
+        order_by: [desc: t.status in [:open, :in_progress], desc: t.inserted_at, desc: t.id],
+        limit: 1,
+        select: %{id: t.id}
+      )
+
+    from(q in QuarantineRecord, as: :record)
+    |> join(:left_lateral, [], t in subquery(task), on: true)
     |> where([q], q.tenant_id == ^tenant_id)
     |> where([q], q.status in [:open, :investigating])
     |> where(
@@ -194,7 +206,13 @@ defmodule Backfill.Search do
     )
     |> order_by([q], desc: q.inserted_at)
     |> limit(@max_results)
-    |> select([q], %{id: q.id, workflow: q.workflow, reason: q.reason, status: q.status})
+    |> select([q, t], %{
+      id: q.id,
+      task_id: t.id,
+      workflow: q.workflow,
+      reason: q.reason,
+      status: q.status
+    })
     |> Repo.all()
   end
 

@@ -88,7 +88,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
     assert has_element?(view, "td", task.title)
 
-    {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts&id=#{task.id}")
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{task.id}?type=drafts")
 
     assert has_element?(
              view,
@@ -103,7 +103,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
     proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     task_id = proposal.result["task_id"]
-    {:ok, view, _} = live(ctx.conn, "/inbox?id=#{task_id}")
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{task_id}")
 
     assert has_element?(view, "#inbox-detail-pane #journal-draft-editor")
 
@@ -162,7 +162,7 @@ defmodule BackfillWeb.AssistantReviewTest do
           panel |> element("#{card} button[phx-click='approve_proposal']") |> render_click()
 
         :inbox ->
-          {:ok, inbox, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
+          {:ok, inbox, _} = live(ctx.conn, "/inbox/#{proposal.result["task_id"]}")
 
           inbox
           |> form("#journal-draft-editor")
@@ -181,7 +181,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
     proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     panel = open_chat_with_proposal(ctx, proposal)
-    {:ok, inbox, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
+    {:ok, inbox, _} = live(ctx.conn, "/inbox/#{proposal.result["task_id"]}")
 
     inbox
     |> form("#journal-draft-editor", %{"entry" => %{"memo" => "Edited in inbox"}})
@@ -231,7 +231,7 @@ defmodule BackfillWeb.AssistantReviewTest do
   test "ledger account picker, line descriptions and balance totals work in the inbox", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
     proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
-    {:ok, view, _} = live(ctx.conn, "/inbox?id=#{proposal.result["task_id"]}")
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{proposal.result["task_id"]}")
     account = Enum.find(ctx.accounts, &(&1.id != ctx.cash.id and &1.type == "asset"))
 
     view |> element("#journal-draft-editor-line-account-0-input") |> render_focus()

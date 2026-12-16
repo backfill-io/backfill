@@ -64,10 +64,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   end
 
   def handle_view_change(%{"view" => view}, socket) do
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{%{view: view}}"
-     )}
+    path = if view == "trial_balance", do: ~p"/ledger/trial-balance", else: ~p"/ledger"
+    {:noreply, push_patch(socket, to: path)}
   end
 
   def handle_clear_filters(_, socket) do
@@ -78,22 +76,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   end
 
   def handle_select_entry(%{"id" => id}, socket) do
-    params = build_current_params(socket)
-    params = Map.put(params, :entry, id)
-
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{params}"
-     )}
+    {:noreply, push_patch(socket, to: ~p"/ledger/entries/#{id}?#{socket.assigns.entry_params}")}
   end
 
   def handle_close_detail(_, socket) do
-    params = build_current_params(socket)
-
-    {:noreply,
-     push_patch(socket,
-       to: ~p"/ledger?#{params}"
-     )}
+    {:noreply, push_patch(socket, to: ~p"/ledger?#{socket.assigns.entry_params}")}
   end
 
   def handle_toggle_detail_expand(_params, socket) do
@@ -220,9 +207,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
           :ok ->
             {:noreply,
              socket
-             |> maybe_select_entry(nil)
              |> put_flash(:success, "Journal entry deleted.")
-             |> load_entries()}
+             |> push_patch(to: ~p"/ledger?#{socket.assigns.entry_params}")}
 
           {:error, error} ->
             {:noreply, put_flash(socket, :error, "Failed to delete: #{inspect(error)}")}
@@ -352,9 +338,9 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     end
   end
 
-  def build_current_params(socket), do: entry_params(socket.assigns)
+  def parse_view(action) when action in [:trial_balance, :trial_balance_account],
+    do: :trial_balance
 
-  def parse_view(%{"view" => "trial_balance"}), do: :trial_balance
   def parse_view(_), do: :entries
 
   def reload_selected_entry(socket, entry_id) do

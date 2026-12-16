@@ -141,7 +141,16 @@ defmodule Backfill.Audit.RecordLinks do
   defp normalize_record_link(link) when is_map(link) do
     resource_type = map_value(link, "resource_type")
     resource_id = map_value(link, "resource_id")
-    path = map_value(link, "path") || record_path(resource_type, resource_id, link)
+    stored_path = map_value(link, "path")
+
+    # Older append-only audit records contain the journal entry query URL.
+    path =
+      if resource_type == "journal_entry" and stored_path == "/ledger?entry=#{resource_id}" do
+        record_path(resource_type, resource_id, link)
+      else
+        stored_path || record_path(resource_type, resource_id, link)
+      end
+
     label = map_value(link, "label") || resource_label(resource_type)
 
     if is_binary(resource_type) and is_binary(resource_id) and is_binary(path) do

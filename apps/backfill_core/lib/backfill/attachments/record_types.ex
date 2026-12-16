@@ -11,6 +11,8 @@ defmodule Backfill.Attachments.RecordTypes do
   - Replaces scattered hardcodes in link_resolver and files_live
   """
 
+  alias Backfill.Platform.AppRoutes
+
   alias Backfill.Resources.Finance.{
     Invoice,
     Expense,
@@ -118,7 +120,7 @@ defmodule Backfill.Attachments.RecordTypes do
   @spec path(record_type(), String.t()) :: String.t()
   def path("invoice", id), do: "/invoices/#{id}"
   def path("expense", id), do: "/expenses/#{id}"
-  def path("journal_entry", _id), do: "/ledger"
+  def path("journal_entry", id), do: AppRoutes.path!(:journal_entry, id: id)
   def path("vendor_bill", id), do: "/vendor-bills/#{id}"
   def path("purchase_order", id), do: "/purchase-orders/#{id}"
   def path("quote", id), do: "/quotes/#{id}"

@@ -50,6 +50,7 @@ defmodule BackfillWeb.InboxLive.TaskReadAuthorizationTest do
       |> Phoenix.Component.assign(%{
         tenant: tenant,
         actor: Actor.for_api_client(tenant, scopes: ["finance:read"]),
+        live_action: :show,
         selected_id: nil,
         detail_source: nil,
         type_filter: "all",

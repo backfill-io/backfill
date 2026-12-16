@@ -89,6 +89,42 @@ defmodule BackfillWeb.Canonical.ItemLiveTest do
     {:ok, product_item: item}
   end
 
+  describe "item routes" do
+    setup [:create_service_item]
+
+    test "selection, editing and creation keep the filtered list", %{
+      conn: conn,
+      service_item: item
+    } do
+      {:ok, view, _} = live(conn, ~p"/items?type=service")
+      filters = [sort: "name:asc", type: "service"]
+
+      view |> element("#items-table-row-#{item.id}") |> render_click()
+      assert_patch(view, ~p"/items/#{item.id}?#{filters}")
+      assert has_element?(view, "#item-detail-pane", item.name)
+
+      view |> element("#item-detail-pane button[phx-click=edit_item]") |> render_click()
+      assert_patch(view, ~p"/items/#{item.id}/edit?#{filters}")
+      assert has_element?(view, "#item-form")
+
+      render_click(view, "cancel_form")
+      assert_patch(view, ~p"/items/#{item.id}?#{filters}")
+      refute has_element?(view, "#item-form")
+
+      render_click(view, "close_detail")
+      assert_patch(view, ~p"/items?#{filters}")
+      refute has_element?(view, "#item-detail-pane")
+
+      render_click(view, "show_new_form")
+      assert_patch(view, ~p"/items/new?#{filters}")
+      assert has_element?(view, "#item-form")
+
+      render_click(view, "cancel_form")
+      assert_patch(view, ~p"/items?#{filters}")
+      refute has_element?(view, "#item-detail-pane")
+    end
+  end
+
   describe "item type display" do
     setup [:create_service_item, :create_product_item]
 
@@ -107,7 +143,7 @@ defmodule BackfillWeb.Canonical.ItemLiveTest do
     end
 
     test "displays 'Service' for service items in detail view", %{conn: conn, service_item: item} do
-      {:ok, _view, html} = live(conn, ~p"/items?id=#{item.id}")
+      {:ok, _view, html} = live(conn, ~p"/items/#{item.id}")
 
       assert html =~ item.name
       assert html =~ "Item Type"
@@ -117,7 +153,7 @@ defmodule BackfillWeb.Canonical.ItemLiveTest do
     end
 
     test "displays 'Product' for good items in detail view", %{conn: conn, product_item: item} do
-      {:ok, _view, html} = live(conn, ~p"/items?id=#{item.id}")
+      {:ok, _view, html} = live(conn, ~p"/items/#{item.id}")
 
       assert html =~ item.name
       assert html =~ "Item Type"
@@ -127,7 +163,7 @@ defmodule BackfillWeb.Canonical.ItemLiveTest do
     end
 
     test "detail view shows configuration flags", %{conn: conn, service_item: item} do
-      {:ok, _view, html} = live(conn, ~p"/items?id=#{item.id}")
+      {:ok, _view, html} = live(conn, ~p"/items/#{item.id}")
 
       assert html =~ "Usage"
       assert html =~ "Sold to Customers"

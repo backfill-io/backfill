@@ -18,7 +18,7 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
-  alias Backfill.Domains.Banking
+  alias Backfill.Domains.{Banking, Ledger}
   alias Backfill.Finance.BankTransactionMutationService
   alias BackfillWeb.BankAccountsLive.Data
 
@@ -126,17 +126,35 @@ defmodule BackfillWeb.BankAccountsLive.Transactions do
   def handle_view_journal_entry(%{"id" => transaction_id}, socket) do
     case Data.get_account_transaction(socket, transaction_id) do
       {:ok, transaction} ->
-        if transaction.canonical_document_version_id do
-          {:noreply,
-           push_navigate(socket,
-             to: ~p"/ledger?entry=#{transaction.canonical_document_version_id}"
-           )}
-        else
-          {:noreply, put_flash(socket, :error, "No journal entry for this transaction")}
+        case journal_entry(socket, transaction.canonical_document_version_id) do
+          {:ok, [entry]} ->
+            {:noreply, push_navigate(socket, to: ~p"/ledger/entries/#{entry.id}")}
+
+          _ ->
+            {:noreply, put_flash(socket, :error, "No journal entry for this transaction")}
         end
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Transaction not found")}
     end
+  end
+
+  defp journal_entry(_socket, nil), do: :not_found
+
+  defp journal_entry(socket, version_id) do
+    Ledger.list_journal_entries(
+      tenant: socket.assigns.tenant.id,
+      actor: socket.assigns.actor,
+      authorize?: true,
+      query: [
+        filter: [
+          canonical_document_version_id: version_id,
+          reverses_entry_id: [is_nil: true],
+          status: [in: [:draft, :posted, :pending_reversal]]
+        ],
+        sort: [inserted_at: :desc, id: :desc],
+        limit: 1
+      ]
+    )
   end
 end

@@ -79,7 +79,7 @@
           <DetailPane.detail_pane
             id="item-detail-pane"
             title={panel_title(@panel_mode, @item)}
-            breadcrumbs={[{"Items", ~p"/items"}]}
+            breadcrumbs={[{"Items", @list_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
           >

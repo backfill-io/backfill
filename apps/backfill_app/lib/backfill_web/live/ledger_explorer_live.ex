@@ -26,10 +26,10 @@ defmodule BackfillWeb.LedgerExplorerLive do
   @per_page 25
 
   @impl true
-  def mount(params, _session, socket) do
+  def mount(_params, _session, socket) do
     tenant = socket.assigns.selected_tenant
 
-    view = Data.parse_view(params)
+    view = Data.parse_view(socket.assigns.live_action)
 
     socket =
       socket
@@ -39,6 +39,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:view, view)
       |> assign(:page, 1)
       |> assign(:per_page, @per_page)
+      |> assign(:entry_params, %{})
       |> assign(:selected_entry, nil)
       |> assign(:selected_entry_source, nil)
       |> assign(:last_csv_export, nil)
@@ -96,7 +97,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    view = Data.parse_view(params)
+    view = Data.parse_view(socket.assigns.live_action)
 
     socket =
       if socket.assigns.view == view do
@@ -113,6 +114,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
 
   defp apply_view_params(socket, :trial_balance, params) do
     socket
+    |> Data.maybe_select_entry(nil)
     |> assign(:page_title, "Trial Balance")
     |> TrialBalanceView.apply_params(params)
   end
@@ -127,25 +129,25 @@ defmodule BackfillWeb.LedgerExplorerLive do
         assign(socket, page: 1, last_csv_export: nil)
       end
 
+    entry_id = if socket.assigns.live_action in [:show, :edit, :duplicate], do: params["id"]
+
     socket
     |> assign(filters)
-    |> assign(:page_title, "Ledger")
-    |> Data.maybe_select_entry(params["entry"])
+    |> assign(:entry_params, Data.entry_params(filters))
+    |> Data.maybe_select_entry(entry_id)
     |> apply_action_params(params)
     |> Data.load_entries()
   end
 
-  defp apply_action_params(socket, %{"action" => "new"} = params) do
+  defp apply_action_params(%{assigns: %{live_action: :new}} = socket, params) do
     EntryForm.init_new_entry(socket, params)
   end
 
-  defp apply_action_params(socket, %{"action" => "edit", "entry" => entry_id})
-       when is_binary(entry_id) and entry_id != "" do
+  defp apply_action_params(%{assigns: %{live_action: :edit}} = socket, %{"id" => entry_id}) do
     EntryForm.init_edit_entry(socket, entry_id)
   end
 
-  defp apply_action_params(socket, %{"action" => "duplicate", "entry" => entry_id})
-       when is_binary(entry_id) and entry_id != "" do
+  defp apply_action_params(%{assigns: %{live_action: :duplicate}} = socket, %{"id" => entry_id}) do
     EntryForm.init_duplicate_entry(socket, entry_id)
   end
 

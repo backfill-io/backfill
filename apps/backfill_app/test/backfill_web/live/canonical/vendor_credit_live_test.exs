@@ -272,19 +272,20 @@ defmodule BackfillWeb.Canonical.VendorCreditLiveTest do
       {:ok, view, _html} = live(conn, ~p"/vendor-credits")
 
       html = view |> render_hook("select_record", %{"id" => credit.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/vendor-credits/#{credit.id}"
 
       assert html =~ "VC-TEST-001" or html =~ "500"
       assert has_element?(view, "#vendor-credit-detail-totals-panel", "Totals")
     end
 
-    test "selects vendor credit via URL param", %{conn: conn, vendor_credit: credit} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-credits?id=#{credit.id}")
+    test "selects vendor credit via the detail route", %{conn: conn, vendor_credit: credit} do
+      {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}")
 
-      assert html =~ "VC-TEST-001" or html =~ "Vendor Credit"
+      assert has_element?(view, "#assistant-page-context[data-id='#{credit.id}']")
     end
 
     test "closes detail pane", %{conn: conn, vendor_credit: credit} do
-      {:ok, view, _html} = live(conn, ~p"/vendor-credits?id=#{credit.id}")
+      {:ok, view, _html} = live(conn, ~p"/vendor-credits/#{credit.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -341,22 +342,6 @@ defmodule BackfillWeb.Canonical.VendorCreditLiveTest do
       html = view |> render_hook("change_tab", %{"tab" => "activity"})
 
       assert html =~ "Vendor Credit" or html =~ "Activity" or html =~ "activity"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_test_vendor_credit]
-
-    test "redirects show route to inbox pattern", %{conn: conn, vendor_credit: credit} do
-      result = live(conn, ~p"/vendor-credits/#{credit.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/vendor-credits?id=#{credit.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Vendor Credit" or html =~ "VC-TEST-001"
-      end
     end
   end
 

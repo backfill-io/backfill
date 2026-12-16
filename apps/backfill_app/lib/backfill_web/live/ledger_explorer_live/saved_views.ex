@@ -31,17 +31,16 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
         {:noreply, put_flash(socket, :error, "View not found")}
 
       view ->
-        params = ledger_filters_to_url_params(view.filters, view.scope)
+        path = ledger_path(view.filters, view.scope)
 
-        {:noreply,
-         socket |> assign(:selected_view_id, view_id) |> push_patch(to: ~p"/ledger?#{params}")}
+        {:noreply, socket |> assign(:selected_view_id, view_id) |> push_patch(to: path)}
     end
   end
 
   def handle_clear_saved_view(_, socket) do
     path =
       if socket.assigns.view == :trial_balance,
-        do: ~p"/ledger?view=trial_balance",
+        do: ~p"/ledger/trial-balance",
         else: ~p"/ledger"
 
     {:noreply,
@@ -171,17 +170,17 @@ defmodule BackfillWeb.LedgerExplorerLive.SavedViews do
     |> Map.new()
   end
 
-  defp ledger_filters_to_url_params(filters, :ledger_trial_balance) do
-    filters
-    |> Map.drop(["as_of_date", "as_of"])
-    |> Map.put("view", "trial_balance")
-    |> Backfill.MapUtils.maybe_put("as_of", filters["as_of_date"] || filters["as_of"])
+  defp ledger_path(filters, :ledger_trial_balance) do
+    params =
+      filters
+      |> Map.drop(["as_of_date", "as_of", "view", "account_id"])
+      |> Backfill.MapUtils.maybe_put("as_of", filters["as_of_date"] || filters["as_of"])
+
+    ~p"/ledger/trial-balance?#{params}"
   end
 
-  defp ledger_filters_to_url_params(filters, :ledger_entries) do
-    filters
-    |> DatasetFilters.ledger_entries()
-    |> Data.entry_params()
-    |> Map.put(:view, "entries")
+  defp ledger_path(filters, :ledger_entries) do
+    params = filters |> DatasetFilters.ledger_entries() |> Data.entry_params()
+    ~p"/ledger?#{params}"
   end
 end

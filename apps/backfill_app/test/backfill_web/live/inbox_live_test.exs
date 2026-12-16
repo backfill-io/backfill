@@ -130,6 +130,18 @@ defmodule BackfillWeb.InboxLiveTest do
   end
 
   describe "dismiss event" do
+    test "keyboard dismiss refreshes the same task when the All filter keeps it visible", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      task = create_task!(tenant, %{title: "Keep visible"})
+      {:ok, view, _} = live(conn, ~p"/inbox/#{task.id}?status=all")
+
+      render_keydown(view, "keydown", %{"key" => "d"})
+
+      assert has_element?(view, "#inbox-detail-pane button[phx-click=reopen]")
+    end
+
     test "dismisses a task and shows flash", %{conn: conn, tenant: tenant} do
       task = create_task!(tenant, %{title: "Task to dismiss"})
 
@@ -158,12 +170,36 @@ defmodule BackfillWeb.InboxLiveTest do
     test "selecting a task shows detail pane", %{conn: conn, tenant: tenant} do
       task = create_task!(tenant, %{title: "Selectable task", description: "Detail content here"})
 
-      {:ok, view, _html} = live(conn, ~p"/inbox")
+      {:ok, view, _html} = live(conn, ~p"/inbox?type=errors")
+      view |> element("#inbox-table-row-#{task.id}") |> render_click()
+      assert_patch(view, ~p"/inbox/#{task.id}?type=errors")
+      assert has_element?(view, "#inbox-detail-pane", "Selectable task")
 
-      render_click(view, "select_record", %{"id" => task.id})
+      view |> element("#inbox-detail-pane button[title=Close]") |> render_click()
+      assert_patch(view, ~p"/inbox?type=errors")
+      refute has_element?(view, "#inbox-detail-pane")
 
-      html = render(view)
-      assert html =~ "Selectable task"
+      render_patch(view, ~p"/inbox/#{task.id}?type=errors")
+      assert has_element?(view, "#inbox-detail-pane")
+      render_patch(view, ~p"/inbox?type=errors")
+      refute has_element?(view, "#inbox-detail-pane")
+    end
+
+    test "keyboard navigation and task actions update the URL", %{conn: conn, tenant: tenant} do
+      task = create_task!(tenant, %{title: "Review me"})
+      {:ok, view, _} = live(conn, ~p"/inbox")
+      render_keydown(view, "keydown", %{"key" => "Enter"})
+      assert_patch(view, ~p"/inbox/#{task.id}")
+
+      render_keydown(view, "list_keydown", %{"key" => "Escape"})
+      assert_patch(view, ~p"/inbox")
+      refute has_element?(view, "#inbox-detail-pane")
+
+      render_keydown(view, "keydown", %{"key" => "j"})
+      assert_patch(view, ~p"/inbox/#{task.id}")
+      render_click(view, "resolve", %{"id" => task.id})
+      assert_patch(view, ~p"/inbox")
+      refute has_element?(view, "#inbox-detail-pane")
     end
   end
 

@@ -245,7 +245,8 @@ defmodule BackfillWeb.Router do
         Sentry.LiveViewHook,
         {BackfillWeb.Live.UserAuthHooks, :require_auth},
         {BackfillWeb.Live.ScopeContext, :inject_scope},
-        {BackfillWeb.Live.NavVisibilityHook, :check_visibility}
+        {BackfillWeb.Live.NavVisibilityHook, :check_visibility},
+        BackfillWeb.Live.LegacyDetailRoutes
       ] do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
@@ -335,6 +336,7 @@ defmodule BackfillWeb.Router do
       live("/transfers/:id", Canonical.BankTransferLive, :show)
       live("/transfers/:id/edit", Canonical.BankTransferLive, :edit)
 
+      live("/bills", Canonical.VendorBillLive, :legacy_index)
       live("/vendor-bills", Canonical.VendorBillLive, :index)
       live("/vendor-bills/new", Canonical.VendorBillLive, :new)
       live("/vendor-bills/:id", Canonical.VendorBillLive, :show)
@@ -357,12 +359,26 @@ defmodule BackfillWeb.Router do
       live("/vendor-credits/:id/apply", Canonical.ApplyVendorCreditLive, :apply)
 
       live("/items", Canonical.ItemLive, :index)
+      live("/items/new", Canonical.ItemLive, :new)
       live("/items/:id", Canonical.ItemLive, :show)
+      live("/items/:id/edit", Canonical.ItemLive, :edit)
 
       live("/inbox", InboxLive, :index)
+      live("/inbox/:id", InboxLive, :show)
+
       live("/ledger", LedgerExplorerLive, :index)
+      live("/ledger/entries/new", LedgerExplorerLive, :new)
+      live("/ledger/entries/:id", LedgerExplorerLive, :show)
+      live("/ledger/entries/:id/edit", LedgerExplorerLive, :edit)
+      live("/ledger/entries/:id/duplicate", LedgerExplorerLive, :duplicate)
+      live("/ledger/trial-balance", LedgerExplorerLive, :trial_balance)
+      live("/ledger/trial-balance/:account_id", LedgerExplorerLive, :trial_balance_account)
       live("/ledger/accounts", ChartOfAccountsLive, :index)
+      live("/ledger/accounts/new", ChartOfAccountsLive, :new)
+      live("/ledger/accounts/:id/edit", ChartOfAccountsLive, :edit)
       live("/ledger/accounts/:id", AccountRegisterLive, :index)
+      live("/ledger/accounts/:id/entries/:entry_id", AccountRegisterLive, :show_entry)
+
       live("/reports", ReportsLive.Index, :index)
       live("/reports/profit-and-loss", ReportsLive.ProfitAndLoss, :index)
       live("/reports/profit-and-loss-by-class", ReportsLive.ProfitAndLossByClass, :index)
@@ -396,7 +412,11 @@ defmodule BackfillWeb.Router do
 
       # Dimensions — classes and locations (tabbed)
       live("/dimensions", ClassesLive, :index)
+      live("/dimensions/new", ClassesLive, :new)
       live("/dimensions/locations", LocationsLive, :index)
+      live("/dimensions/locations/new", LocationsLive, :new)
+      live("/dimensions/locations/:id/edit", LocationsLive, :edit)
+      live("/dimensions/:id/edit", ClassesLive, :edit)
 
       live("/policies", PolicyLibraryLive, :tenant)
       live("/policies/new", PolicyEditorLive, :tenant_new)

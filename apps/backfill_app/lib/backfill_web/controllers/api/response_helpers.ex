@@ -24,10 +24,12 @@ defmodule BackfillWeb.Api.ResponseHelpers do
         options: [%{key: "1", label: "Option", value: "val"}],
         actions: [%{key: "p", label: "Post", action: "post", primary: true}],
         follow_ups: [%{key: "1", label: "Create another", action: "new"}],
-        deep_link: "/journal-entries/123",
+        deep_link: "/ledger/entries/123",
         errors: [%{field: "amount", code: "required", message: "is required"}]
       }
   """
+
+  alias Backfill.Platform.AppRoutes
 
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
@@ -85,7 +87,7 @@ defmodule BackfillWeb.Api.ResponseHelpers do
 
       success(conn, %{id: "123", name: "Entry"},
         message: "Entry posted",
-        deep_link: "/journal-entries/123",
+        deep_link: "/ledger/entries/123",
         follow_ups: [
           %{key: "1", label: "Create another", action: "new"}
         ]
@@ -125,7 +127,7 @@ defmodule BackfillWeb.Api.ResponseHelpers do
 
       preview(conn, %{id: "draft_123", lines: [...]},
         message: "Review this journal entry",
-        deep_link: "/journal-entries/draft_123",
+        deep_link: "/ledger/entries/draft_123",
         actions: [
           %{key: "p", label: "Post now", action: "post", endpoint: "/v1/journal_entries/draft_123/confirm", primary: true},
           %{key: "d", label: "Save as draft", action: "draft"},
@@ -402,12 +404,12 @@ defmodule BackfillWeb.Api.ResponseHelpers do
   ## Examples
 
       deep_link(:journal_entry, "je_123")
-      # => "/journal-entries/je_123"
+      # => "/ledger/entries/je_123"
 
       deep_link(:invoice, "inv_456")
       # => "/invoices/inv_456"
   """
-  def deep_link(:journal_entry, id), do: "/journal-entries/#{id}"
+  def deep_link(:journal_entry, id), do: AppRoutes.path!(:journal_entry, id: id)
   def deep_link(:invoice, id), do: "/invoices/#{id}"
   def deep_link(:payment, id), do: "/payments/#{id}"
   def deep_link(:bank_account, id), do: "/banking/#{id}"

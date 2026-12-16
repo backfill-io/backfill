@@ -88,7 +88,7 @@ defmodule BackfillWeb.ChatPanelLive do
               <%= for card <- message.data["cards"] || [] do %>
                 <AssistantCards.card :if={@proposals[get_in(card, ["result", "proposal_id"])]}
                   proposal={@proposals[get_in(card, ["result", "proposal_id"])]} accounts={@accounts} />
-                <.link :for={item <- get_in(card, ["result", "inbox_items"]) || []} navigate={~p"/inbox?#{[id: item["id"]]}"}
+                <.link :for={item <- get_in(card, ["result", "inbox_items"]) || []} navigate={~p"/inbox/#{item["id"]}"}
                   class="block border border-base-300 rounded-lg px-3 py-2 text-sm hover:bg-base-200">
                   <span class="font-medium">{item["title"]}</span>
                   <span :if={item["description"]} class="block text-xs text-base-content/60 truncate">{item["description"]}</span>

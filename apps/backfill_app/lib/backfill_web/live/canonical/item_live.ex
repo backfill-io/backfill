@@ -27,7 +27,6 @@ defmodule BackfillWeb.Canonical.ItemLive do
   alias BackfillWeb.Helpers.ListPage.Pagination
   alias BackfillWeb.Helpers.ListPage.UrlState
   alias BackfillWeb.ListConfigs.ItemListConfig
-  import Backfill.MapUtils, only: [maybe_put: 3]
   import BackfillWeb.Helpers.ListPage.Parsing, only: [presence: 1, parse_decimal: 1]
 
   use BackfillWeb.ListPage,
@@ -71,8 +70,10 @@ defmodule BackfillWeb.Canonical.ItemLive do
   def handle_params(params, _uri, socket) do
     socket = __lp_ensure_list_loaded__(socket, params)
 
-    # Handle action from live_action and URL
-    socket = apply_action(socket, params["action"], params["id"])
+    socket =
+      socket
+      |> assign(:list_path, build_url(socket))
+      |> apply_action(socket.assigns.live_action, params["id"])
 
     socket =
       if connected?(socket) and socket.assigns.panel_mode in [:view, :new, :edit] and
@@ -96,7 +97,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
     {:noreply, assign(socket, :form, to_form(updated_data))}
   end
 
-  defp apply_action(socket, "new", _id) do
+  defp apply_action(socket, :new, _id) do
     socket
     |> assign(:page_title, "New Item")
     |> assign(:panel_mode, :new)
@@ -106,7 +107,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
     |> assign(:form, to_form(default_form_data()))
   end
 
-  defp apply_action(socket, "edit", id) when is_binary(id) do
+  defp apply_action(socket, :edit, id) do
     case Finance.get_canonical_item(id,
            tenant: socket.assigns.tenant.id,
            actor: socket.assigns[:actor]
@@ -131,7 +132,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
     end
   end
 
-  defp apply_action(socket, nil, id) when is_binary(id) do
+  defp apply_action(socket, :show, id) do
     # View mode - just display item detail
     case Finance.get_canonical_item(id,
            tenant: socket.assigns.tenant.id,
@@ -156,7 +157,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
     end
   end
 
-  defp apply_action(socket, _action, _id) do
+  defp apply_action(socket, :index, _id) do
     socket
     |> assign(:page_title, "Items")
     |> assign(:panel_mode, nil)
@@ -196,13 +197,12 @@ defmodule BackfillWeb.Canonical.ItemLive do
 
   @impl true
   def handle_event("show_new_form", _, socket) do
-    {:noreply, push_patch(socket, to: build_url(socket, action: "new"))}
+    {:noreply, push_patch(socket, to: build_url(socket, :new))}
   end
 
   @impl true
   def handle_event("edit_item", _, socket) do
-    {:noreply,
-     push_patch(socket, to: build_url(socket, id: socket.assigns.item.id, action: "edit"))}
+    {:noreply, push_patch(socket, to: build_url(socket, {:edit, socket.assigns.item.id}))}
   end
 
   @impl true
@@ -224,7 +224,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
   @impl true
   def handle_event("cancel_form", _, socket) do
     if socket.assigns.item do
-      {:noreply, push_patch(socket, to: build_url(socket, id: socket.assigns.item.id))}
+      {:noreply, push_patch(socket, to: build_url(socket, {:show, socket.assigns.item.id}))}
     else
       {:noreply, push_patch(socket, to: build_url(socket))}
     end
@@ -259,10 +259,9 @@ defmodule BackfillWeb.Canonical.ItemLive do
           socket
           |> assign(:submitting, false)
           |> put_flash(:success, "Item #{action} successfully")
-          |> load_items()
 
         case all_params["save_action"] do
-          "save" -> {:noreply, push_patch(socket, to: build_url(socket, id: item.id))}
+          "save" -> {:noreply, push_patch(socket, to: build_url(socket, {:show, item.id}))}
           _close -> {:noreply, push_patch(socket, to: build_url(socket))}
         end
 
@@ -279,7 +278,7 @@ defmodule BackfillWeb.Canonical.ItemLive do
   # ============================================================================
 
   defp select_item(socket, id) do
-    push_patch(socket, to: build_url(socket, id: id))
+    push_patch(socket, to: build_url(socket, {:show, id}))
   end
 
   defp clear_selection(socket) do
@@ -350,19 +349,14 @@ defmodule BackfillWeb.Canonical.ItemLive do
     push_patch(socket, to: path, replace: true)
   end
 
-  defp build_url(socket, opts \\ []) do
-    id = Keyword.get(opts, :id)
-    action = Keyword.get(opts, :action)
+  defp build_url(socket, target \\ :index) do
+    params = UrlState.build_list_params(socket, ItemListConfig, @filter_spec)
 
-    params =
-      UrlState.build_list_params(socket, ItemListConfig, @filter_spec)
-      |> maybe_put("action", action)
-
-    cond do
-      id && map_size(params) > 0 -> ~p"/items/#{id}?#{params}"
-      id -> ~p"/items/#{id}"
-      map_size(params) > 0 -> ~p"/items?#{params}"
-      true -> ~p"/items"
+    case target do
+      :index -> ~p"/items?#{params}"
+      :new -> ~p"/items/new?#{params}"
+      {:show, id} -> ~p"/items/#{id}?#{params}"
+      {:edit, id} -> ~p"/items/#{id}/edit?#{params}"
     end
   end
 

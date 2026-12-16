@@ -308,7 +308,11 @@ defmodule BackfillWeb.CommandPaletteLive do
         icon: "hero-exclamation-triangle",
         label: record.workflow,
         description: "#{record.reason} (#{record.status})",
-        path: ~p"/inbox?type=errors&id=#{record.id}"
+        path:
+          if(record.task_id,
+            do: ~p"/inbox/#{record.task_id}?type=errors",
+            else: ~p"/inbox?type=errors"
+          )
       }
     end)
   end

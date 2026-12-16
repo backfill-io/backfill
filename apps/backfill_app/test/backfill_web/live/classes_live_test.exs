@@ -72,14 +72,20 @@ defmodule BackfillWeb.ClassesLiveTest do
       view = BackfillWeb.ClassesLive
 
       socket = %Phoenix.LiveView.Socket{
-        assigns: %{__changed__: %{}, selected_tenant: tenant, actor: actor, flash: %{}}
+        assigns: %{
+          __changed__: %{},
+          live_action: :edit,
+          selected_tenant: tenant,
+          actor: actor,
+          flash: %{}
+        }
       }
 
       {:ok, socket} = view.mount(%{}, %{}, socket)
 
       {:noreply, socket} =
         view.handle_params(
-          %{"search" => "Sensitive", "action" => "edit", "id" => record.id},
+          %{"search" => "Sensitive", "id" => record.id},
           "",
           socket
         )
@@ -200,7 +206,7 @@ defmodule BackfillWeb.ClassesLiveTest do
 
   describe "new class form" do
     test "opens new class form via URL", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/dimensions?action=new")
+      {:ok, _view, html} = live(conn, ~p"/dimensions/new")
 
       assert html =~ "New Class"
       assert html =~ "Create Class"
@@ -209,7 +215,7 @@ defmodule BackfillWeb.ClassesLiveTest do
     end
 
     test "creates a class via form", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/dimensions?action=new")
+      {:ok, view, _html} = live(conn, ~p"/dimensions/new")
 
       view
       |> render_hook("create_class", %{
@@ -232,7 +238,7 @@ defmodule BackfillWeb.ClassesLiveTest do
       {:ok, data} = create_manual_classes(ctx)
       parent = data[:retail]
 
-      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions?action=new")
+      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions/new")
 
       view
       |> render_hook("create_class", %{
@@ -256,6 +262,25 @@ defmodule BackfillWeb.ClassesLiveTest do
   describe "edit class" do
     setup :create_manual_classes
 
+    test "opening and closing the editor preserves the list filter", ctx do
+      {:ok, view, _} = live(ctx.conn, ~p"/dimensions?status=active")
+
+      assert has_element?(view, "a[href='/dimensions/new?status=active']")
+
+      view |> element("#class-row-#{ctx.retail.id}") |> render_click()
+      assert_patch(view, ~p"/dimensions/#{ctx.retail.id}/edit?status=active")
+
+      assert has_element?(
+               view,
+               "#class-detail-pane a[href='/dimensions?status=active']",
+               "Cancel"
+             )
+
+      view |> element("#class-detail-pane button[title=Close]") |> render_click()
+      assert_patch(view, ~p"/dimensions?status=active")
+      refute has_element?(view, "#class-detail-pane")
+    end
+
     test "opens edit form for class", ctx do
       {:ok, view, _html} = live(ctx.conn, ~p"/dimensions")
 
@@ -263,6 +288,7 @@ defmodule BackfillWeb.ClassesLiveTest do
       |> element("#class-row-#{ctx.retail.id}")
       |> render_click()
 
+      assert_patch(view, ~p"/dimensions/#{ctx.retail.id}/edit")
       html = render(view)
       assert html =~ "Edit Class"
       assert html =~ "Save Changes"
@@ -272,14 +298,14 @@ defmodule BackfillWeb.ClassesLiveTest do
     end
 
     test "opens edit form via URL", ctx do
-      {:ok, _view, html} = live(ctx.conn, ~p"/dimensions?id=#{ctx.retail.id}&action=edit")
+      {:ok, _view, html} = live(ctx.conn, ~p"/dimensions/#{ctx.retail.id}/edit")
 
       assert html =~ "Edit Class"
       assert html =~ "Retail"
     end
 
     test "updates class name", ctx do
-      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions?id=#{ctx.retail.id}&action=edit")
+      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions/#{ctx.retail.id}/edit?status=active")
 
       view
       |> render_hook("update_class", %{
@@ -289,6 +315,7 @@ defmodule BackfillWeb.ClassesLiveTest do
         }
       })
 
+      assert_patch(view, ~p"/dimensions?status=active")
       retail_id = ctx.retail.id
 
       updated =

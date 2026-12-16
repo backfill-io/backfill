@@ -128,7 +128,7 @@ defmodule BackfillWeb.AuditLogLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/audit-log/#{log.id}")
 
-      assert has_element?(view, ~s(a[href="/ledger?entry=#{journal_entry_id}"]))
+      assert has_element?(view, ~s(a[href="/ledger/entries/#{journal_entry_id}"]))
     end
 
     test "links MCP related records and argument IDs", %{
@@ -162,8 +162,10 @@ defmodule BackfillWeb.AuditLogLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/audit-log/#{log.id}")
 
-      assert has_element?(view, "#audit-log-related-records")
-      assert has_element?(view, ~s(a[href="/ledger?entry=#{journal_entry_id}"]))
+      assert has_element?(
+               view,
+               ~s(#audit-log-related-records a[href="/ledger/entries/#{journal_entry_id}"])
+             )
     end
   end
 

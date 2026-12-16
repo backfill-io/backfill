@@ -66,7 +66,7 @@ defmodule BackfillWeb.InboxLive.BankingPickersTest do
         tenant: tenant.id
       )
 
-    {:ok, view, html} = live(conn, ~p"/inbox?type=transactions&id=#{txn.id}")
+    {:ok, view, html} = live(conn, ~p"/inbox/#{txn.id}?type=transactions")
     assert html =~ "Inbox transaction"
     render_focus(element(view, "#inbox-account-select-input"))
     assert has_element?(view, "#inbox-account-select [phx-value-id='#{expense.id}']")
@@ -118,7 +118,7 @@ defmodule BackfillWeb.InboxLive.BankingPickersTest do
         tenant: tenant.id
       )
 
-    {:ok, view, _html} = live(conn, ~p"/inbox?id=#{task.id}")
+    {:ok, view, _html} = live(conn, ~p"/inbox/#{task.id}")
     assert has_element?(view, "#doc-review-form option[value='#{active.id}']")
     refute has_element?(view, "#doc-review-form option[value='#{inactive.id}']")
     refute has_element?(view, "#doc-review-form option[value='#{foreign.id}']")

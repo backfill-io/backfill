@@ -134,15 +134,16 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
       {:ok, view, _html} = live(conn, ~p"/expenses")
 
       html = view |> render_hook("select_record", %{"id" => expense.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/expenses/#{expense.id}"
 
       # Should show expense detail
       assert html =~ expense.vendor_name or html =~ "Expense Details"
     end
 
-    test "selects expense via URL param", %{conn: conn, expense: expense} do
-      {:ok, _view, html} = live(conn, ~p"/expenses?id=#{expense.id}")
+    test "selects expense via the detail route", %{conn: conn, expense: expense} do
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
-      assert html =~ expense.vendor_name or html =~ "Expense Details"
+      assert has_element?(view, "#assistant-page-context[data-id='#{expense.id}']")
     end
 
     test "shows expense detail pane with breadcrumbs", %{conn: conn, expense: expense} do
@@ -154,7 +155,7 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     end
 
     test "closes detail pane", %{conn: conn, expense: expense} do
-      {:ok, view, _html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -461,7 +462,7 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     setup [:create_multiple_expenses]
 
     test "handles escape key to close detail", %{conn: conn, expenses: [expense | _]} do
-      {:ok, view, _html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
@@ -473,7 +474,7 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     setup [:create_expense]
 
     test "submits draft expense for approval", %{conn: conn, expense: expense} do
-      {:ok, view, _html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
       html = view |> render_hook("submit_expense", %{})
 
@@ -504,7 +505,7 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     end
 
     test "approves pending expense", %{conn: conn, expense: expense} do
-      {:ok, view, _html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
       html = view |> render_hook("approve_expense", %{})
 
@@ -512,7 +513,7 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
     end
 
     test "rejects pending expense", %{conn: conn, expense: expense} do
-      {:ok, view, _html} = live(conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}")
 
       html = view |> render_hook("reject_expense", %{})
 
@@ -544,25 +545,6 @@ defmodule BackfillWeb.Canonical.ExpenseLiveTest do
 
       # Should show either "No OCR data to apply" or "select an expense" message
       assert html =~ "No OCR data" or html =~ "select an expense" or html =~ "Expense"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_expense]
-
-    test "redirects show route to inbox pattern", %{conn: conn, expense: expense} do
-      # The :show route should redirect to ?id= pattern
-      result = live(conn, ~p"/expenses/#{expense.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          # Should redirect to inbox pattern with id param
-          assert to =~ "/expenses?id=#{expense.id}"
-
-        {:ok, _view, html} ->
-          # If it doesn't redirect, should show the expense
-          assert html =~ expense.vendor_name or html =~ "Expense"
-      end
     end
   end
 

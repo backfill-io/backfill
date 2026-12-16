@@ -328,7 +328,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     assert saved.filters["import_job_id"] == job
 
     {:ok, reloaded, _} = live(conn, ~p"/ledger")
-    load_view(reloaded, saved, Map.put(params, "view", "entries"))
+    load_view(reloaded, saved, params)
 
     assert {:ok, %{rows: [%{memo: "Included"}], total_count: 1}} =
              DatasetExecutor.execute(saved, tenant.id)
@@ -350,7 +350,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     entry(tenant, "Included", accounts["1000"], accounts["4000"], ~D[2026-04-30])
     entry(tenant, "After", accounts["1010"], accounts["4000"], ~D[2026-05-01])
 
-    {:ok, view, _} = live(conn, ~p"/ledger?view=trial_balance&as_of=2026-04-30")
+    {:ok, view, _} = live(conn, ~p"/ledger/trial-balance?as_of=2026-04-30")
     saved = save_view(view, :ledger_trial_balance, conn.assigns.actor)
     assert saved.filters == %{"as_of" => "2026-04-30"}
 
@@ -363,10 +363,10 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     |> element("button[phx-click=view_change][phx-value-view=trial_balance]")
     |> render_click()
 
-    assert_patch(reloaded)
+    assert_patch(reloaded, ~p"/ledger/trial-balance")
 
     for record <- [saved, legacy] do
-      load_view(reloaded, record, %{"view" => "trial_balance", "as_of" => "2026-04-30"})
+      load_view(reloaded, record, %{"as_of" => "2026-04-30"})
 
       assert has_element?(reloaded, "input[name=as_of][value='2026-04-30']")
 
@@ -379,7 +379,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
       assert revenue =~ "4000"
 
       reloaded |> element("button[phx-click=clear_saved_view]") |> render_click()
-      assert_patch(reloaded, "/ledger?view=trial_balance")
+      assert_patch(reloaded, "/ledger/trial-balance")
     end
   end
 
@@ -411,8 +411,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
       "dimension_location" => "north"
     }
 
-    params = Map.put(filters, "view", "trial_balance")
-    {:ok, view, _} = live(conn, ~p"/ledger?#{params}")
+    {:ok, view, _} = live(conn, ~p"/ledger/trial-balance?#{filters}")
     saved = save_view(view, :ledger_trial_balance, conn.assigns.actor)
     assert saved.filters == filters
 
@@ -422,19 +421,19 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     assert [line] = export_rows(saved, conn.assigns.actor)
     assert line =~ "1000"
 
-    {:ok, reloaded, _} = live(conn, ~p"/ledger?view=trial_balance")
-    load_view(reloaded, saved, params)
+    {:ok, reloaded, _} = live(conn, ~p"/ledger/trial-balance")
+    load_view(reloaded, saved, filters)
     reloaded |> element("tr[phx-value-account_id='#{cash}']") |> render_click()
     assert has_element?(reloaded, "#trial-balance-activity", "Included")
     refute has_element?(reloaded, "#trial-balance-activity", "Other location")
     refute has_element?(reloaded, "#trial-balance-activity", "Other class")
     assert has_element?(reloaded, "#trial-balance-activity", "25.00")
     refute has_element?(reloaded, "#trial-balance-activity", "75.00")
-    assert patch_params(reloaded) == Map.put(params, "account_id", cash)
+    assert_patch(reloaded, ~p"/ledger/trial-balance/#{cash}?#{filters}")
     reloaded |> element("button[phx-click=trial_balance_clear_account]") |> render_click()
-    assert patch_params(reloaded) == params
+    assert_patch(reloaded, ~p"/ledger/trial-balance?#{filters}")
     render_change(reloaded, "trial_balance_change", %{"as_of" => "2026-05-01"})
-    assert patch_params(reloaded) == Map.put(params, "as_of", "2026-05-01")
+    assert patch_params(reloaded) == Map.put(filters, "as_of", "2026-05-01")
   end
 
   test "ledger views retain memo and currency filters when saved again", %{conn: conn} do
@@ -449,7 +448,7 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     assert saved.filters == filters
 
     {:ok, reloaded, _} = live(conn, ~p"/ledger")
-    load_view(reloaded, saved, Map.put(filters, "view", "entries"))
+    load_view(reloaded, saved, filters)
     reloaded |> element("button[phx-click=clear_filters]") |> render_click()
     refute has_element?(reloaded, "#ledger-extra-filters")
   end
@@ -499,7 +498,10 @@ defmodule BackfillWeb.SavedViewExportFiltersTest do
     |> element("button[phx-click=load_saved_view][phx-value-id='#{saved.id}']")
     |> render_click()
 
-    assert patch_params(view) == params
+    uri = view |> assert_patch() |> URI.parse()
+    assert URI.decode_query(uri.query) == params
+    if saved.scope == :ledger_entries, do: assert(uri.path == "/ledger")
+    if saved.scope == :ledger_trial_balance, do: assert(uri.path == "/ledger/trial-balance")
 
     render(view)
   end

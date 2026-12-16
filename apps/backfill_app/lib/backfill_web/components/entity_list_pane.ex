@@ -117,8 +117,8 @@ defmodule BackfillWeb.Components.EntityListPane do
       resource: Backfill.Resources.Finance.VendorBill,
       title: "Bills",
       icon: "hero-document-text",
-      path_prefix: "/bills",
-      new_path: "/bills/new",
+      path_prefix: "/vendor-bills",
+      new_path: "/vendor-bills/new",
       sort: [inserted_at: :desc],
       search_fn: &search_vendor_bills/2,
       display: %{
@@ -357,8 +357,7 @@ defmodule BackfillWeb.Components.EntityListPane do
 
   @impl true
   def handle_event("select_item", %{"id" => id}, socket) do
-    path = "#{socket.assigns.config.path_prefix}?id=#{id}"
-    {:noreply, push_navigate(socket, to: path)}
+    {:noreply, navigate_to_item(socket, id)}
   end
 
   @impl true
@@ -463,8 +462,7 @@ defmodule BackfillWeb.Components.EntityListPane do
   end
 
   defp navigate_to_item(socket, id) do
-    path = "#{socket.assigns.config.path_prefix}?id=#{id}"
-    push_navigate(socket, to: path)
+    push_navigate(socket, to: "#{socket.assigns.config.path_prefix}/#{id}")
   end
 
   defp find_next_id(items, nil), do: if(item = List.first(items), do: item.id)

@@ -120,21 +120,27 @@ defmodule BackfillWeb.InboxLive do
   def handle_params(params, _uri, socket) do
     type_filter = Map.get(params, "type", "all")
     status_filter = Map.get(params, "status", "open")
-    selected_id = Map.get(params, "id")
 
     socket =
       socket
       |> assign(:current_page, :inbox)
-      |> assign(:page_title, "Finance Inbox")
+      |> assign(:inbox_filters, Map.take(params, ["import_job_id"]))
       |> assign(:type_filter, type_filter)
       |> assign(:status_filter, status_filter)
       |> TaskFiltering.load_tasks()
 
+    socket = assign(socket, :inbox_path, TaskActions.build_path(socket, %{}))
+
     socket =
-      if selected_id do
-        TaskActions.select_task(socket, selected_id)
-      else
-        socket
+      case socket.assigns.live_action do
+        :index ->
+          TaskActions.clear_detail(socket)
+
+        :show ->
+          # Preserve unfinished edits if the same record stays open across filter changes.
+          if socket.assigns.selected_id == params["id"],
+            do: socket,
+            else: TaskActions.select_task(socket, params["id"])
       end
 
     {:noreply, socket}
@@ -298,7 +304,7 @@ defmodule BackfillWeb.InboxLive do
           <DetailPane.detail_pane
             id="inbox-detail-pane"
             title={Views.detail_title(@detail, @detail_source)}
-            breadcrumbs={[{"Inbox", ~p"/inbox"}]}
+            breadcrumbs={[{"Inbox", @inbox_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
             content_scrollable={
@@ -711,12 +717,7 @@ defmodule BackfillWeb.InboxLive do
 
   @impl true
   def handle_info(:reload_and_clear, socket) do
-    {:noreply,
-     socket
-     |> TaskFiltering.load_tasks()
-     |> assign(:detail, nil)
-     |> assign(:detail_source, nil)
-     |> assign(:selected_id, nil)}
+    TaskActions.handle_close_detail(%{}, socket)
   end
 
   @impl true

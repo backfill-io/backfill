@@ -129,7 +129,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                   </label>
                   <ul tabindex="0" class="dropdown-content z-10 menu p-1 shadow-lg bg-base-100 rounded-lg border border-neutral w-48 mt-1">
                     <li>
-                      <.link navigate={~p"/ledger?action=new&prefill_account=#{@account.id}"} class="text-base-content">
+                      <.link navigate={~p"/ledger/entries/new?prefill_account=#{@account.id}"} class="text-base-content">
                         <.icon name="hero-document-plus" class="size-4" /> Journal Entry
                       </.link>
                     </li>
@@ -156,7 +156,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
                   </ul>
                 </div>
               <% else %>
-                <.link navigate={~p"/ledger?action=new&prefill_account=#{@account.id}"} class="btn btn-primary">
+                <.link navigate={~p"/ledger/entries/new?prefill_account=#{@account.id}"} class="btn btn-primary">
                   <.icon name="hero-plus" class="size-4" /> New Entry
                 </.link>
               <% end %>
@@ -837,7 +837,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
       <%!-- Link to full ledger view --%>
       <div class="pt-2 border-t border-neutral">
         <.link
-          navigate={~p"/ledger?entry=#{@entry.id}"}
+          navigate={~p"/ledger/entries/#{@entry.id}"}
           class="text-sm text-primary hover:text-primary/80 flex items-center gap-1"
         >
           <.icon name="hero-arrow-top-right-on-square" class="size-4" />

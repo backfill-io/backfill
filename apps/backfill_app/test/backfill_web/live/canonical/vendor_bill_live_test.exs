@@ -231,24 +231,25 @@ defmodule BackfillWeb.Canonical.VendorBillLiveTest do
       {:ok, view, _html} = live(conn, ~p"/vendor-bills")
 
       html = view |> render_hook("select_record", %{"id" => bill.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/vendor-bills/#{bill.id}"
 
       assert html =~ bill.document_number
     end
 
-    test "selects bill via URL param", %{conn: conn, bill: bill} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-bills?id=#{bill.id}")
+    test "selects bill via the detail route", %{conn: conn, bill: bill} do
+      {:ok, view, _html} = live(conn, ~p"/vendor-bills/#{bill.id}")
 
-      assert html =~ bill.document_number
+      assert has_element?(view, "#assistant-page-context[data-id='#{bill.id}']")
     end
 
     test "shows bill detail pane with breadcrumbs", %{conn: conn, bill: bill} do
-      {:ok, _view, html} = live(conn, ~p"/vendor-bills?id=#{bill.id}")
+      {:ok, _view, html} = live(conn, ~p"/vendor-bills/#{bill.id}")
 
       assert html =~ "Vendor Bills"
     end
 
     test "closes detail pane", %{conn: conn, bill: bill} do
-      {:ok, view, _html} = live(conn, ~p"/vendor-bills?id=#{bill.id}")
+      {:ok, view, _html} = live(conn, ~p"/vendor-bills/#{bill.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -651,27 +652,11 @@ defmodule BackfillWeb.Canonical.VendorBillLiveTest do
     setup [:create_multiple_bills]
 
     test "handles escape key to close detail", %{conn: conn, bills: [bill | _]} do
-      {:ok, view, _html} = live(conn, ~p"/vendor-bills?id=#{bill.id}")
+      {:ok, view, _html} = live(conn, ~p"/vendor-bills/#{bill.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
       assert html =~ "Vendor Bills"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_bill]
-
-    test "redirects show route to inbox pattern", %{conn: conn, bill: bill} do
-      result = live(conn, ~p"/vendor-bills/#{bill.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/vendor-bills?id=#{bill.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ bill.document_number or html =~ "Vendor Bill"
-      end
     end
   end
 end

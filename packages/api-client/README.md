@@ -36,15 +36,15 @@ Every OpenAPI operation has a typed method on the client. Use the resource
 name in camel case and keep the API's field names in queries and bodies.
 Each method takes only the inputs its endpoint uses, in order.
 
-| Request | Example |
-| --- | --- |
-| List with optional filters | `client.customers.list({ limit: 10 })` |
-| Read by ID | `client.invoices.get(invoiceId)` |
-| Create from a body | `client.customers.create({ name: "Example Inc." })` |
-| Update by ID | `client.customers.update(customerId, { category_ids: [] })` |
-| Perform an action | `client.invoices.approve(invoiceId)` |
-| Query a report | `client.reports.getBalanceSheet({ as_of_date: "2026-01-31" })` |
-| Find matches | `client.bankTransactions.listMatches(transactionId)` |
+| Request                    | Example                                                        |
+| -------------------------- | -------------------------------------------------------------- |
+| List with optional filters | `client.customers.list({ limit: 10 })`                         |
+| Read by ID                 | `client.invoices.get(invoiceId)`                               |
+| Create from a body         | `client.customers.create({ name: "Example Inc." })`            |
+| Update by ID               | `client.customers.update(customerId, { category_ids: [] })`    |
+| Perform an action          | `client.invoices.approve(invoiceId)`                           |
+| Query a report             | `client.reports.getBalanceSheet({ as_of_date: "2026-01-31" })` |
+| Find matches               | `client.bankTransactions.listMatches(transactionId)`           |
 
 Pass request settings such as `headers`, `signal` and supported
 `idempotencyKey` values in the last argument. To skip an optional query
@@ -102,11 +102,14 @@ const page = await client.datasets.query(datasetId, { limit: 10, offset: 20 });
 console.log(page.pagination.total_count);
 
 const csv = await client.datasets.query(datasetId, {
-  format: "csv", limit: 10, offset: 20,
+  format: "csv",
+  limit: 10,
+  offset: 20,
 });
 
 const bytes = await client.attachments.download(attachmentId, {
-  record_type: "invoice", record_id: invoiceId,
+  record_type: "invoice",
+  record_id: invoiceId,
 });
 ```
 

@@ -11,13 +11,19 @@ defmodule BackfillWeb.Api.Items.Controller do
     [scope: "finance:write"] when action in [:create, :update, :delete]
   )
 
+  # Updating or deleting an existing item also loads it under its read policy.
+  plug(
+    BackfillWeb.Plugs.RequireScope,
+    [scope: "finance:read"] when action in [:index, :show, :update, :delete]
+  )
+
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
 
   alias Backfill.Contracts.Surface.Item, as: Contract
   alias Backfill.Domains.Finance
-  alias Backfill.Resources.Finance.Account
+  alias Backfill.Inbound.AccountRefs
   alias Backfill.Resources.Finance.Item
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.Items.Params, as: ItemsControllerParams
@@ -90,8 +96,8 @@ defmodule BackfillWeb.Api.Items.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id),
-         :ok <- validate_accounts(ingest_params.canonical, tenant_id, actor) do
+    with :ok <- validate_accounts(params, tenant_id),
+         {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
       case Finance.create_canonical_item(ingest_params,
              tenant: tenant_id,
              actor: actor
@@ -124,7 +130,7 @@ defmodule BackfillWeb.Api.Items.Controller do
         {:error, {:not_found, "Item not found"}}
 
       {:ok, record} ->
-        with :ok <- validate_accounts(params, tenant_id, actor),
+        with :ok <- validate_accounts(params, tenant_id),
              {:ok, update_attrs} <- ItemsControllerParams.normalize_update_params(params),
              {:ok, updated} <-
                Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
@@ -176,24 +182,22 @@ defmodule BackfillWeb.Api.Items.Controller do
     end
   end
 
-  defp validate_accounts(params, tenant_id, actor) do
-    ids =
-      params
-      |> Map.take(@account_fields)
-      |> Map.values()
-      |> Enum.reject(&(&1 in [nil, ""]))
-      |> Enum.uniq()
+  # Validate references for an authorized write without requiring account read access.
+  defp validate_accounts(params, tenant_id) do
+    accounts = Map.take(params, @account_fields)
 
-    if ids == [] or known_accounts?(ids, tenant_id, actor) do
+    if Enum.all?(accounts, fn {_, id} -> is_nil(id) or is_binary(id) end) and
+         AccountRefs.validate_existence(tenant_id, account_refs(accounts)) == :ok do
       :ok
     else
       {:error, {:invalid_payload, %{accounts: "Invalid item account reference"}}}
     end
   end
 
-  defp known_accounts?(ids, tenant_id, actor) do
-    Enum.all?(ids, &match?({:ok, _}, Ecto.UUID.cast(&1))) and
-      Ash.count(filter(Account, id in ^ids), tenant: tenant_id, actor: actor) ==
-        {:ok, length(ids)}
+  defp account_refs(accounts) do
+    accounts
+    |> Enum.map(fn {field, id} -> {field, String.trim(id || "")} end)
+    |> Enum.reject(fn {_, id} -> id == "" end)
+    |> Enum.uniq_by(&elem(&1, 1))
   end
 end

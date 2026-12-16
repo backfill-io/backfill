@@ -213,7 +213,7 @@ defmodule Backfill.OpenAPI.Builder do
        },
        "security" => [%{"BearerAuth" => []}]
      }
-     |> put_scope_metadata(entry.write_scopes, entry.write_scope_mode)}
+     |> put_scope_metadata(entry.create_scopes || entry.write_scopes, entry.write_scope_mode)}
   end
 
   defp operation_for(:update, entry, component_schemas) do

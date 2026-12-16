@@ -85,6 +85,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           write_scope_mode: String.t() | nil,
           delete_description: String.t() | nil,
           read_scopes: [String.t()],
+          create_scopes: [String.t()] | nil,
           write_scopes: [String.t()]
         }
 
@@ -107,6 +108,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     write_scope_mode: nil,
     delete_description: nil,
     read_scopes: ["finance:read"],
+    create_scopes: nil,
     write_scopes: ["finance:write"]
   }
 
@@ -141,6 +143,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/items",
         "Items",
         projection_entry_opts(ItemContract, ItemProjections,
+          create_scopes: ["finance:write"],
+          write_scopes: ["finance:read", "finance:write"],
+          write_scope_mode: "all",
           query_params: [
             query_param("name", "string", "Filter by name (contains)"),
             query_param("type", "string", "Filter by item type")

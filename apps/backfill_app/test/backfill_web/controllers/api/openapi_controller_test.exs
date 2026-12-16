@@ -254,6 +254,14 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       conn = get(conn, "/openapi.json")
       %{"paths" => paths} = json_response(conn, 200)
 
+      assert paths["/v1/items"]["post"]["x-backfill-required-scopes"] == ["finance:write"]
+
+      for method <- ~w(put delete) do
+        operation = paths["/v1/items/{id}"][method]
+        assert operation["x-backfill-required-scopes"] == ["finance:read", "finance:write"]
+        assert operation["x-backfill-scope-mode"] == "all"
+      end
+
       assert get_in(paths, ["/v1/invoices", "get", "x-backfill-required-scopes"]) == [
                "finance:read"
              ]

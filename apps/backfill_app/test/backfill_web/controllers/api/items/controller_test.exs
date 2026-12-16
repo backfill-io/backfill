@@ -130,6 +130,25 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
     end
   end
 
+  test "existing item access requires read scope before the lookup", %{conn: conn} do
+    writer = api_client_fixture(%{scopes: ["finance:write"]})
+    item = item_fixture(writer.tenant)
+    path = "/v1/items/#{item.id}"
+    conn = bearer_auth(conn, writer)
+
+    for response <- [
+          get(conn, "/v1/items"),
+          get(conn, path),
+          put(conn, path, %{"name" => "Changed"}),
+          delete(conn, path)
+        ] do
+      assert %{
+               "code" => "forbidden",
+               "message" => "This endpoint requires the 'finance:read' scope"
+             } = json_response(response, 403)
+    end
+  end
+
   describe "POST /v1/items" do
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
@@ -144,6 +163,50 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
                "code" => "forbidden",
                "message" => "This endpoint requires the 'finance:write' scope"
              } = json_response(conn, 403)
+    end
+
+    test "finance:write alone can reference accounts in the authenticated tenant", %{conn: conn} do
+      writer = api_client_fixture(%{scopes: ["finance:write"]})
+      reader = api_client_fixture(%{tenant: writer.tenant, scopes: ["finance:read"]})
+
+      accounts = account_refs_fixture(writer.tenant)
+
+      item =
+        conn
+        |> bearer_auth(writer)
+        |> post("/v1/items", Map.put(accounts, "name", "Stock item"))
+        |> json_response(201)
+
+      assert Map.take(item["data"], Map.keys(accounts)) == accounts
+
+      account = get(bearer_auth(conn, writer), "/v1/accounts/#{accounts["revenue_account_id"]}")
+      assert account.status in [403, 404]
+
+      assert conn |> bearer_auth(reader) |> get("/v1/items/#{item["id"]}") |> json_response(200) ==
+               item
+    end
+
+    test "finance:write alone cannot link unknown or cross-tenant accounts", %{conn: conn} do
+      writer = api_client_fixture(%{scopes: ["finance:write"]})
+      local = account_fixture(writer.tenant, "revenue")
+      foreign = account_fixture(api_client_fixture().tenant, "expense")
+
+      for id <- [foreign.id, Ecto.UUID.generate(), "not-an-id"] do
+        response =
+          conn
+          |> bearer_auth(writer)
+          |> post("/v1/items", %{
+            "name" => "Stock item",
+            "revenue_account_id" => local.id,
+            "expense_account_id" => id
+          })
+
+        assert %{
+                 "code" => "validation_error",
+                 "details" => %{"accounts" => "Invalid item account reference"}
+               } =
+                 json_response(response, 422)
+      end
     end
 
     test "creates an item via contract-backed ingest params", %{conn: conn} do
@@ -211,13 +274,7 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
       assert item["data"]["quantity_on_hand"] == "12.5"
       assert item["data"]["reorder_point"] == "3"
 
-      accounts = %{
-        "revenue_account_id" => account_fixture(client.tenant, "revenue").id,
-        "expense_account_id" => account_fixture(client.tenant, "expense").id,
-        "asset_account_id" => account_fixture(client.tenant, "asset").id,
-        "cogs_account_id" => account_fixture(client.tenant, "expense").id
-      }
-
+      accounts = account_refs_fixture(client.tenant)
       edits = Map.merge(accounts, %{"quantity_on_hand" => "0", "reorder_point" => "2.5"})
 
       updated =
@@ -241,7 +298,7 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
       item = item_fixture(client.tenant)
       account = account_fixture(other.tenant, "revenue")
 
-      for id <- ["not-an-id", account.id] do
+      for id <- ["not-an-id", account.id, %{"id" => account.id}, [account.id]] do
         params = %{"name" => "Stock item", "revenue_account_id" => id}
 
         for response <- [
@@ -382,6 +439,15 @@ defmodule BackfillWeb.Api.Items.ControllerTest do
       )
 
     item
+  end
+
+  defp account_refs_fixture(tenant) do
+    %{
+      "revenue_account_id" => account_fixture(tenant, "revenue").id,
+      "expense_account_id" => account_fixture(tenant, "expense").id,
+      "asset_account_id" => account_fixture(tenant, "asset").id,
+      "cogs_account_id" => account_fixture(tenant, "expense").id
+    }
   end
 
   defp account_fixture(tenant, type) do

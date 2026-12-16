@@ -62,6 +62,10 @@ policies may consume derived permissions internally. Endpoints that require an
 exact grant, such as live extension deploy, document that mode in the OpenAPI
 `x-backfill-scope-mode` extension.
 
+Creating an item requires only `finance:write`, including when you supply
+account IDs from the same tenant. Updating or deleting an item first loads
+the existing record and requires both `finance:read` and `finance:write`.
+
 ## Idempotent POST Requests
 
 All authenticated `/v1` `POST` requests accept `Idempotency-Key`.

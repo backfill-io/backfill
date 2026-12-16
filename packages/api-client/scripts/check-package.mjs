@@ -56,7 +56,7 @@ try {
 
   writeFileSync(
     path.join(cwd, "consumer.mts"),
-    `import { BackfillApiClient, type ComponentSchemas, operations } from "@backfill-io/api-client";
+    `import { BackfillApiClient, type ComponentSchemas, operations, resourceOperations } from "@backfill-io/api-client";
 import { operations as generated } from "@backfill-io/api-client/generated";
 // Leave the return type inferred so declaration emit has to name the empty variant.
 export function firstDetail(bill: ComponentSchemas["VendorBillRecord"]) {
@@ -75,8 +75,25 @@ const client = new BackfillApiClient({
     return Response.json({ data: [] });
   }
 });
-const accounts = await client.operation("listAccounts");
-if (accounts.data.length !== 0) throw new Error("Unexpected response");`,
+export const customers = client.customers;
+export const query = client.datasets.query;
+export const listAccounts = client.accounts.list;
+export function createCustomer(name: string) {
+  return customers.create({ name });
+}
+const accounts = await listAccounts({ limit: 5 });
+const legacy = await client.operation("listAccounts", { query: { limit: 5 } });
+if (accounts.data.length !== 0 || legacy.data.length !== 0) throw new Error("Unexpected response");
+const ids = Object.values(resourceOperations).flatMap(Object.values);
+if (ids.length !== Object.keys(operations).length || new Set(ids).size !== ids.length) {
+  throw new Error("Incomplete resource methods");
+}
+for (const [name, methods] of Object.entries(resourceOperations)) {
+  const group = client[name as keyof typeof resourceOperations];
+  for (const method of Object.keys(methods)) {
+    if (typeof Reflect.get(group, method) !== "function") throw new Error(name + "." + method);
+  }
+}`,
   );
   for (const resolution of ["bundler", "node16", "nodenext"]) {
     execFileSync(
@@ -101,6 +118,20 @@ if (accounts.data.length !== 0) throw new Error("Unexpected response");`,
       consumer,
     );
   }
+  // Consumers without strictNullChecks must see the same positional arguments.
+  execFileSync(
+    process.execPath,
+    [
+      tsc,
+      "--noEmit",
+      "--module",
+      "nodenext",
+      "--target",
+      "ES2022",
+      "consumer.mts",
+    ],
+    consumer,
+  );
   execFileSync(process.execPath, ["consumer.mjs"], consumer);
 } finally {
   rmSync(cwd, { recursive: true, force: true });

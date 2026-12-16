@@ -20,9 +20,7 @@ const client = new BackfillApiClient({
   baseUrl: process.env.BACKFILL_PUBLIC_URL!,
 });
 
-const accounts = await client.operation("listAccounts", {
-  query: { limit: 50, page: 1 },
-});
+const accounts = await client.accounts.list({ limit: 50, page: 1 });
 ```
 
 `baseUrl` must be an absolute HTTP or HTTPS URL for your Backfill instance.
@@ -32,9 +30,49 @@ the supplied default headers. Keep long-lived API tokens on the server.
 The client reads the global `fetch` at request time unless you pass a
 custom `fetch` to the constructor.
 
-Omit options when an operation has no required inputs, for example
-`await client.operation("listAccounts")`. List operation IDs are plural and
-the invoice action is `markPaidInvoice`. The earlier singular IDs and
+## Resource methods
+
+Every OpenAPI operation has a typed method on the client. Use the resource
+name in camel case and keep the API's field names in queries and bodies.
+Each method takes only the inputs its endpoint uses, in order.
+
+| Request | Example |
+| --- | --- |
+| List with optional filters | `client.customers.list({ limit: 10 })` |
+| Read by ID | `client.invoices.get(invoiceId)` |
+| Create from a body | `client.customers.create({ name: "Example Inc." })` |
+| Update by ID | `client.customers.update(customerId, { category_ids: [] })` |
+| Perform an action | `client.invoices.approve(invoiceId)` |
+| Query a report | `client.reports.getBalanceSheet({ as_of_date: "2026-01-31" })` |
+| Find matches | `client.bankTransactions.listMatches(transactionId)` |
+
+Pass request settings such as `headers`, `signal` and supported
+`idempotencyKey` values in the last argument. To skip an optional query
+while passing settings, use `undefined`.
+
+```ts
+const controller = new AbortController();
+const customers = await client.customers.list(undefined, {
+  signal: controller.signal,
+});
+```
+
+## Calling operations by ID
+
+The exported `resourceOperations` map connects each method to its OpenAPI
+ID. For example, `resourceOperations.accounts.list` is `"listAccounts"`.
+You can still call any operation by ID with the same response type.
+
+```ts
+const accounts = await client.operation("listAccounts", {
+  query: { limit: 50, page: 1 },
+});
+```
+
+Omit options when an operation has no required inputs, as in
+`client.accounts.list()` or `client.operation("listAccounts")`. List IDs
+are plural and `client.invoices.markPaid(id)` calls `markPaidInvoice`.
+The earlier singular IDs and
 `mark_paidInvoice` still work with `client.operation()`. The exported
 `operationAliases` maps those names to the current OpenAPI IDs. Use current
 IDs when indexing `operations` or the generated types.
@@ -60,20 +98,19 @@ the client returns the page as a string, including its header row. A format
 chosen at runtime gives a union type. Narrow it with `typeof result === "string"`.
 
 ```ts
-const path = { id: datasetId };
-const page = await client.operation("queryDatasetData", {
-  path,
-  query: { limit: 10, offset: 20 },
-});
+const page = await client.datasets.query(datasetId, { limit: 10, offset: 20 });
 console.log(page.pagination.total_count);
 
-const csv = await client.operation("queryDatasetData", {
-  path,
-  query: { format: "csv", limit: 10, offset: 20 },
+const csv = await client.datasets.query(datasetId, {
+  format: "csv", limit: 10, offset: 20,
+});
+
+const bytes = await client.attachments.download(attachmentId, {
+  record_type: "invoice", record_id: invoiceId,
 });
 ```
 
-`downloadAttachment` returns an `ArrayBuffer` for every file type. API
+`client.attachments.download()` returns an `ArrayBuffer` for every file type. API
 errors still throw `BackfillApiError` with the parsed JSON error in `body`.
 
 ## Creating customers and vendors
@@ -81,10 +118,10 @@ errors still throw `BackfillApiError` with the parsed JSON error in `body`.
 Reuse the same key when retrying the same create request.
 
 ```ts
-await client.operation("createCustomer", {
-  body: { name: "Example Inc." },
-  idempotencyKey: "customer-import-0001",
-});
+await client.customers.create(
+  { name: "Example Inc." },
+  { idempotencyKey: "customer-import-0001" },
+);
 ```
 
 Set `tax_ids` when creating a customer or vendor. The API also accepts
@@ -115,12 +152,13 @@ clear a customer's or vendor's categories.
 Pass a unique `idempotencyKey` when creating, updating, confirming, editing
 the memo of, or deleting a journal entry. Reuse the key only to retry the
 same request. Create, update and confirm accept an optional write-only
-`period_unlock_password` in the body.
+`period_unlock_password` in the body. Confirmation places its optional
+body in the options object alongside the required key.
 
 ```ts
-await client.operation("confirmJournalEntry", {
-  path: { id: entryId },
+await client.journalEntries.confirm(entryId, {
   idempotencyKey: "confirm-entry-0001",
+  body: { period_unlock_password: unlockPassword },
 });
 ```
 

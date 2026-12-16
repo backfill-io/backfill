@@ -74,6 +74,70 @@ test("generates deterministic declarations and operation metadata from paths rel
   assert.doesNotMatch(output, /read: \{ method: .*idempotency/);
 });
 
+test("generates camel-cased resource methods and positional argument metadata", (t) => {
+  const { cwd, run } = fixture(t);
+  const paths = {
+    "/v1/sales_receipts": {
+      post: {
+        operationId: "createSalesReceipt",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+      },
+    },
+    "/v1/bank/accounts": {
+      get: {
+        operationId: "listBankAccounts",
+        deprecated: true,
+        parameters: [{ in: "query", name: "limit" }],
+      },
+    },
+  };
+  writeFileSync(path.join(cwd, "spec.json"), JSON.stringify({ paths }));
+  const result = run(["--input", "spec.json", "--output", "api.ts"]);
+  assert.equal(result.status, 0, result.stderr);
+  const output = readFileSync(path.join(cwd, "api.ts"), "utf8");
+  assert.match(output, /salesReceipts: \{\s+create: "createSalesReceipt"/);
+  assert.match(
+    output,
+    /bankAccounts: \{\s+\/\*\* @deprecated \*\/\s+list: "listBankAccounts"/,
+  );
+  assert.match(
+    output,
+    /get salesReceipts\(\).*bindResource\("salesReceipts"\)/,
+  );
+  assert.match(output, /createSalesReceipt: \{ method: .*body: "required"/);
+  assert.match(output, /listBankAccounts: \{ method: .*query: "optional"/);
+});
+
+test("rejects ambiguous or unsupported resource methods during generation", (t) => {
+  const { cwd, run } = fixture(t);
+  for (const [route, operationId, error] of [
+    ["/v1/examples/recent", "listExamples", /Duplicate operation ID/],
+    [
+      "/v1/examples/recent",
+      "listExample",
+      /Duplicate resource method: examples.list/,
+    ],
+    ["/v1/operation", "getOperation", /Invalid resource method/],
+    [
+      "/v1/examples/{name}",
+      "getExample",
+      /Unsupported resource path parameters/,
+    ],
+  ]) {
+    const paths = {
+      "/v1/examples": { get: { operationId: "listExamples" } },
+      [route]: { get: { operationId } },
+    };
+    writeFileSync(path.join(cwd, "spec.json"), JSON.stringify({ paths }));
+    const result = run(["--input", "spec.json", "--output", "api.ts"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, error);
+  }
+});
+
 test("requires values for generator options before loading the spec", (t) => {
   const { run } = fixture(t);
   for (const flag of ["--input", "--output", "--url"]) {

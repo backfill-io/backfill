@@ -8,6 +8,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const methodOverrides = {
+  listPendingBankTransactions: "listPending",
+  listBankTransactionMatches: "listMatches",
+  updateJournalEntryMemo: "updateMemo",
+  queryDatasetData: "query",
+};
+
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(dirname, "..");
 const repoRoot = path.resolve(packageRoot, "../..");
@@ -111,6 +118,7 @@ function compare(left, right) {
 
 function renderClient(spec) {
   const operations = collectOperations(spec);
+  const resources = collectResources(operations);
   const schemas = spec.components?.schemas ?? {};
 
   return `${header(spec)}
@@ -145,6 +153,20 @@ export type OperationQuery<K extends OperationId> = OperationMap[K]["query"];
 export type OperationBody<K extends OperationId> = OperationMap[K]["body"];
 export type OperationResponse<K extends OperationId> = OperationMap[K]["response"];
 
+// Each canonical operation has exactly one resource method.
+export const resourceOperations = {
+${renderResources(resources)}
+} as const satisfies Record<string, Record<string, OperationId>>;
+
+type ResourceName = keyof typeof resourceOperations;
+
+/** @internal Resource accessors for BackfillApiClient. */
+export abstract class GeneratedResources<Groups extends Record<ResourceName, unknown>> {
+  protected abstract bindResource<R extends ResourceName>(name: R): Groups[R];
+
+${resources.map(([name]) => `  get ${quoteKey(name)}() { return this.bindResource(${JSON.stringify(name)}); }`).join("\n")}
+}
+
 // Keep older call sites working without adding duplicate routes to operations.
 export const operationAliases = ${JSON.stringify(
     Object.fromEntries(
@@ -164,6 +186,8 @@ ${operations.map(renderOperationDescriptor).join("\n")}
     path: OperationMap[K]["path"];
     binary?: true;
     idempotency?: "optional" | "required";
+    query?: "optional" | "required";
+    body?: "optional" | "required";
   };
 };
 `;
@@ -220,6 +244,89 @@ function operationKey(operation) {
   return `${annotation}  ${quoteKey(operation.operationId)}`;
 }
 
+// Resource names follow collection paths. Most method names are the action
+// prefix of the operation ID. Reports keep their subject (getBalanceSheet).
+function resourceNames({ path, operationId }) {
+  const parts = path.replace(/^\/(?:v1\/)?/, "").split("/");
+  const collection =
+    parts[0] === "bank" ? parts.slice(0, 2).join("_") : parts[0];
+  const resource = collection.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+  const plural = resource.charAt(0).toUpperCase() + resource.slice(1);
+  const singular = plural.replace(/ies$/, "y").replace(/s$/, "");
+  const suffix = [plural, singular].find(
+    (name) => operationId.length > name.length && operationId.endsWith(name),
+  );
+  const method = Object.hasOwn(methodOverrides, operationId)
+    ? methodOverrides[operationId]
+    : suffix
+      ? operationId.slice(0, -suffix.length)
+      : operationId;
+  return { resource, method };
+}
+
+function collectResources(operations) {
+  const groups = new Map();
+  const ids = new Set();
+  for (const operation of operations) {
+    const { resource, method } = resourceNames(operation);
+    const { operationId } = operation;
+    if (ids.has(operationId))
+      throw new Error(`Duplicate operation ID: ${operationId}`);
+    ids.add(operationId);
+    // Positional methods take at most one ID. Never drop a new path parameter.
+    const params = operation.path.match(/\{[^}]+\}/g) ?? [];
+    if (
+      params.length !== operation.pathParams.length ||
+      params.length > 1 ||
+      (params.length &&
+        (params[0] !== "{id}" || operation.pathParams[0].name !== "id"))
+    )
+      throw new Error(
+        `Unsupported resource path parameters: ${operation.path}`,
+      );
+    if (
+      [
+        "operation",
+        "request",
+        "send",
+        "dispatch",
+        "bindResource",
+        "resourceRequest",
+        "baseUrl",
+        "token",
+        "defaultHeaders",
+        "fetchImpl",
+      ].includes(resource) ||
+      resource in Object.prototype ||
+      method in Object.prototype ||
+      !resource ||
+      !method
+    ) {
+      throw new Error(`Invalid resource method: ${resource}.${method}`);
+    }
+    if (!groups.has(resource)) groups.set(resource, new Map());
+    const group = groups.get(resource);
+    if (group.has(method))
+      throw new Error(`Duplicate resource method: ${resource}.${method}`);
+    group.set(method, operation);
+  }
+  return [...groups].sort(([a], [b]) => compare(a, b));
+}
+
+function renderResources(resources) {
+  return resources
+    .map(([resource, group]) => {
+      const methods = [...group]
+        .sort(([a], [b]) => compare(a, b))
+        .map(([method, operation]) => {
+          const doc = operation.deprecated ? "    /** @deprecated */\n" : "";
+          return `${doc}    ${quoteKey(method)}: ${JSON.stringify(operation.operationId)},`;
+        });
+      return `  ${quoteKey(resource)}: {\n${methods.join("\n")}\n  },`;
+    })
+    .join("\n");
+}
+
 function renderOperationDescriptor(operation) {
   const fields = [
     `method: ${JSON.stringify(operation.method.toUpperCase())}`,
@@ -231,6 +338,12 @@ function renderOperationDescriptor(operation) {
   );
   if (key)
     fields.push(`idempotency: "${key.required ? "required" : "optional"}"`);
+  if (operation.queryParams.length)
+    fields.push(
+      `query: "${operation.queryParams.some((p) => p.required) ? "required" : "optional"}"`,
+    );
+  if (operation.requestSchema)
+    fields.push(`body: "${operation.bodyRequired ? "required" : "optional"}"`);
   return `${operationKey(operation)}: { ${fields.join(", ")} },`;
 }
 

@@ -8,11 +8,17 @@ import type {
   OperationQuery,
   OperationResponse,
 } from "./generated/openapi.js";
-import { operationAliases, operations } from "./generated/openapi.js";
+import {
+  GeneratedResources,
+  operationAliases,
+  operations,
+  resourceOperations,
+} from "./generated/openapi.js";
 
 export * from "./generated/openapi.js";
 
 type EmptyRecord = Record<string, never>;
+type Descriptor<K extends OperationId> = (typeof operations)[K];
 type HeaderValues = Record<string, string>;
 type LegacyId = keyof typeof operationAliases;
 type ClientOperationId = OperationId | LegacyId;
@@ -54,25 +60,30 @@ type IdempotencyOptions<
         headers?: Partial<Record<KeyHeader<H>, never>> | undefined;
       };
 
+type RequestOptions<
+  K extends OperationId,
+  H extends HeaderValues,
+> = IdempotencyOptions<K, H> & {
+  headers?: H | undefined;
+  signal?: AbortSignal | undefined;
+};
+
 type OperationOptions<K extends OperationId, H extends HeaderValues> = ([
   OperationPathParams<K>,
 ] extends [EmptyRecord]
   ? { path?: never }
   : { path: OperationPathParams<K> }) &
-  ([OperationQuery<K>] extends [EmptyRecord]
-    ? { query?: never }
-    : Record<never, never> extends OperationQuery<K>
+  (Descriptor<K> extends { query: "required" }
+    ? { query: OperationQuery<K> }
+    : Descriptor<K> extends { query: "optional" }
       ? { query?: OperationQuery<K> | undefined }
-      : { query: OperationQuery<K> }) &
-  ([OperationBody<K>] extends [never]
-    ? { body?: never }
-    : undefined extends OperationBody<K>
+      : { query?: never }) &
+  (Descriptor<K> extends { body: "required" }
+    ? { body: OperationBody<K> }
+    : Descriptor<K> extends { body: "optional" }
       ? { body?: OperationBody<K> }
-      : { body: OperationBody<K> }) &
-  IdempotencyOptions<K, H> & {
-    headers?: H | undefined;
-    signal?: AbortSignal | undefined;
-  };
+      : { body?: never }) &
+  RequestOptions<K, H>;
 
 export type ApiOperationOptions<
   K extends ClientOperationId,
@@ -88,6 +99,67 @@ type OperationArguments<
     ? [operationId: K, options?: ApiOperationOptions<K, H>]
     : [operationId: K, options: ApiOperationOptions<K, H>]
   : never;
+
+// A required body is positional. Optional bodies (journal confirmation)
+// travel with the options so callers can supply a key without a placeholder.
+export type ResourceOptions<
+  K extends OperationId,
+  H extends HeaderValues = HeaderValues,
+> = RequestOptions<K, H> & {
+  path?: never;
+  query?: never;
+  binary?: never;
+  body?: Descriptor<K> extends { body: "optional" } ? OperationBody<K> : never;
+};
+
+type ResourceArguments<K extends OperationId, H extends HeaderValues> = [
+  ...([OperationPathParams<K>] extends [EmptyRecord] ? [] : [id: string]),
+  ...(Descriptor<K> extends { query: "required" }
+    ? [query: OperationQuery<K>]
+    : Descriptor<K> extends { query: "optional" }
+      ? [query?: OperationQuery<K> | undefined]
+      : []),
+  ...(Descriptor<K> extends { body: "required" }
+    ? [body: OperationBody<K>]
+    : []),
+  ...(Record<never, never> extends IdempotencyOptions<K, H>
+    ? [options?: ResourceOptions<K, H> | undefined]
+    : [options: ResourceOptions<K, H>]),
+];
+
+type DatasetQuery = OperationQuery<"queryDatasetData">;
+export interface QueryDataset {
+  <H extends HeaderValues>(
+    id: string,
+    query: DatasetQuery & { format: "csv" },
+    options?: ResourceOptions<"queryDatasetData", H>,
+  ): Promise<string>;
+  <H extends HeaderValues>(
+    id: string,
+    query?: DatasetQuery & { format?: "json" },
+    options?: ResourceOptions<"queryDatasetData", H>,
+  ): Promise<Exclude<OperationResponse<"queryDatasetData">, string>>;
+  <H extends HeaderValues>(
+    id: string,
+    query?: DatasetQuery,
+    options?: ResourceOptions<"queryDatasetData", H>,
+  ): Promise<OperationResponse<"queryDatasetData">>;
+}
+
+type ResourceMethod<K extends OperationId> = K extends "queryDatasetData"
+  ? QueryDataset
+  : <H extends HeaderValues = HeaderValues>(
+      ...args: ResourceArguments<K, H>
+    ) => Promise<OperationResponse<K>>;
+
+type ResourceMap = typeof resourceOperations;
+export type ApiResources = {
+  [R in keyof ResourceMap]: {
+    [M in keyof ResourceMap[R]]: ResourceMethod<
+      ResourceMap[R][M] & OperationId
+    >;
+  };
+};
 
 export interface BackfillApiClientOptions {
   token: string;
@@ -132,13 +204,14 @@ export class BackfillApiError extends Error {
   }
 }
 
-export class BackfillApiClient {
+export class BackfillApiClient extends GeneratedResources<ApiResources> {
   private readonly baseUrl: string;
   private readonly defaultHeaders: Record<string, string>;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly token: string;
 
   constructor(options: BackfillApiClientOptions) {
+    super();
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
     if (typeof options.token !== "string" || !options.token.trim()) {
       throw new TypeError("token must not be blank");
@@ -146,6 +219,21 @@ export class BackfillApiClient {
     this.defaultHeaders = { ...options.headers };
     this.fetchImpl = options.fetch;
     this.token = options.token.trim();
+  }
+
+  // Replace the inherited getter on first use. Detached methods keep their client.
+  protected bindResource<R extends keyof ResourceMap>(
+    name: R,
+  ): ApiResources[R] {
+    const methods = Object.fromEntries(
+      Object.entries(resourceOperations[name]).map(([method, id]) => [
+        method,
+        (...args: unknown[]) => this.resourceRequest(id, args),
+      ]),
+    ) as ApiResources[R];
+    if (Object.isExtensible(this))
+      Object.defineProperty(this, name, { value: methods });
+    return methods;
   }
 
   operation<H extends HeaderValues>(
@@ -173,6 +261,53 @@ export class BackfillApiClient {
     if (!Object.hasOwn(operations, id)) {
       throw new TypeError(`Unknown operation: ${operationId}`);
     }
+    return this.dispatch(id, options);
+  }
+
+  private async resourceRequest(
+    id: OperationId,
+    args: unknown[],
+  ): Promise<unknown> {
+    const operation = operations[id];
+    let index = 0;
+    const path = operation.path.includes("{id}")
+      ? { id: args[index++] }
+      : undefined;
+    const query =
+      "query" in operation
+        ? (args[index++] as RawRequestOptions["query"])
+        : undefined;
+    if ("query" in operation && operation.query === "required" && query == null)
+      throw new TypeError(`${id} requires a query`);
+    // A misplaced options object could put sensitive headers in the URL.
+    if (
+      query != null &&
+      ["headers", "signal", "idempotencyKey"].some((key) =>
+        Object.hasOwn(query, key),
+      )
+    )
+      throw new TypeError(`${id} takes request options after the query`);
+
+    const bodyMode = "body" in operation ? operation.body : undefined;
+    const body = bodyMode === "required" ? args[index++] : undefined;
+    if (bodyMode === "required" && body == null)
+      throw new TypeError(`${id} requires a request body`);
+
+    const options = (args[index] ?? {}) as RawRequestOptions;
+    return this.dispatch(id, {
+      path,
+      query,
+      body: bodyMode === "optional" ? options.body : body,
+      headers: options.headers,
+      signal: options.signal,
+      idempotencyKey: options.idempotencyKey,
+    });
+  }
+
+  private dispatch(
+    id: OperationId,
+    options: RawRequestOptions & { path?: unknown },
+  ): Promise<unknown> {
     const operation = operations[id];
     const path = interpolatePath(operation.path, options.path);
     return this.send(

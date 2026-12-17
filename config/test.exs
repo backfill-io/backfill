@@ -72,7 +72,8 @@ config :backfill_core, :stripe_api_key, "sk_test_fake_key"
 # ...
 # config :backfill, Backfill.Mailer, adapter: Swoosh.Adapters.Test
 config :backfill_core, Backfill.Mailer, adapter: Swoosh.Adapters.Test
-config :backfill_core, Oban, queues: false, plugins: false
+# Keep startup notifications off the database while tests take ownership of the sandbox.
+config :backfill_core, Oban, queues: false, plugins: false, notifier: Oban.Notifiers.Isolated
 
 # Ignore Ash missed notifications in tests - these occur when Ash operations happen
 # inside transactions without passing return_notifications?: true. In tests, we

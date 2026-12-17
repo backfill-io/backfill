@@ -16,9 +16,9 @@ defmodule BackfillWeb.BankAccountsLive.Views do
   alias BackfillWeb.Components.ListPage.Layout, as: ListPageLayout
 
   import BackfillWeb.Helpers.BankAccounts,
-    only: [account_type_bg: 1, account_type_icon: 1]
+    only: [account_type_bg: 1, account_type_icon: 1, transaction_display_name: 2]
 
-  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
+  import BackfillWeb.Helpers.Formatting, only: [format_currency: 2, format_date: 1]
 
   def accounts_index_view(assigns) do
     ~H"""
@@ -225,6 +225,12 @@ defmodule BackfillWeb.BankAccountsLive.Views do
 
   def account_transactions_view(assigns) do
     ~H"""
+    <.bulk_transaction_issue
+      :if={@bulk_issue}
+      transaction={@bulk_issue.transaction}
+      message={@bulk_issue.message}
+      status={@status_filter}
+    />
     <ListPageLayout.list_page_layout
       title={account_display_name(@selected_account)}
       total_count={length(@transactions)}
@@ -369,11 +375,39 @@ defmodule BackfillWeb.BankAccountsLive.Views do
 
       <:bulk_actions>
         <BulkActionBar.bulk_action_bar
+          :if={is_nil(@bulk_post)}
           selected_count={MapSet.size(@selected_ids)}
           actions={BulkOperations.bulk_actions_for_status(@status_filter)}
         />
       </:bulk_actions>
     </ListPageLayout.list_page_layout>
+    """
+  end
+
+  defp bulk_transaction_issue(assigns) do
+    ~H"""
+    <div id="bulk-transaction-issue" class="toast toast-top toast-end z-[120]" role="alert">
+      <div class="flex w-80 max-w-[calc(100vw-2rem)] gap-3 rounded-xl border border-error/50 bg-base-100 p-4 text-sm shadow-lg sm:w-96">
+        <.icon name="hero-exclamation-circle" class="size-5 shrink-0 text-error" />
+        <div class="min-w-0 flex-1">
+          <p class="line-clamp-2 font-semibold wrap-anywhere">{transaction_display_name(@transaction, "Transaction")}</p>
+          <p class="text-base-content/70">
+            {format_currency(@transaction.amount, @transaction.currency)} · {format_date(@transaction.posted_at)}
+          </p>
+          <p class="mt-2">{@message}</p>
+          <.link
+            id="review-bulk-transaction"
+            patch={~p"/banking/#{@transaction.bank_account_id}/transactions/#{@transaction.id}?status=#{@status}"}
+            class="mt-2 inline-block font-semibold text-primary underline underline-offset-2"
+          >
+            Review transaction
+          </.link>
+        </div>
+        <button type="button" class="btn btn-ghost btn-xs btn-square" phx-click="dismiss_bulk_issue" aria-label="Dismiss">
+          <.icon name="hero-x-mark" class="size-4" />
+        </button>
+      </div>
+    </div>
     """
   end
 

@@ -94,6 +94,8 @@ defmodule BackfillWeb.BankAccountsLive do
      })
      # Bulk selection
      |> assign(:selected_ids, MapSet.new())
+     |> assign(:bulk_issue, nil)
+     |> assign(:bulk_post, nil)
      |> assign(:bulk_categorizing, false)
      # Detail pane (URL-based selection)
      |> assign(:selected_transaction_id, nil)
@@ -126,9 +128,11 @@ defmodule BackfillWeb.BankAccountsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
+    socket = assign(socket, :bulk_issue, nil)
+
     socket =
       if params["account_id"] != socket.assigns[:current_bank_account_id],
-        do: assign(socket, :reconciliation, nil),
+        do: assign(socket, reconciliation: nil, selected_ids: MapSet.new()),
         else: socket
 
     case socket.assigns.live_action do
@@ -253,15 +257,11 @@ defmodule BackfillWeb.BankAccountsLive do
         socket
         |> assign(:selected_transaction_id, transaction_id)
         |> assign(:selected_transaction, transaction)
+        |> assign(:categorizing_transaction, nil)
         |> assign(:page_title, "Bank Transaction • #{transaction_title(transaction)}")
         |> assign(:categorize_form, form)
         |> assign(:active_tab, "overview")
-        |> assign(:matching_invoices, [])
-        |> assign(:selected_invoices, MapSet.new())
-        |> assign(:invoice_allocations, %{})
-        |> assign(:matching_bills, [])
-        |> assign(:selected_bills, MapSet.new())
-        |> assign(:bill_allocations, %{})
+        |> Categorization.initialize_matches(transaction)
 
       {:error, _} ->
         socket
@@ -280,6 +280,17 @@ defmodule BackfillWeb.BankAccountsLive do
   # ============================================================================
   # handle_event — navigation & misc
   # ============================================================================
+
+  # Ignore duplicate clicks and conflicting edits queued before the register became inert.
+  @impl true
+  def handle_event(event, _params, %{assigns: %{bulk_post: %{}}} = socket)
+      when event in ~w(toggle_select toggle_select_all select_all clear_selection
+                      bulk_post bulk_unpost bulk_categorize save_bulk_categorization
+                      bulk_exclude bulk_restore quick_post post_transaction save_categorization
+                      exclude_transaction restore_transaction unpost_transaction
+                      inline_update_party inline_update_account) do
+    {:noreply, socket}
+  end
 
   @impl true
   def handle_event("assistant_category", params, socket),
@@ -522,6 +533,9 @@ defmodule BackfillWeb.BankAccountsLive do
   def handle_event("clear_selection", params, socket),
     do: BulkOperations.handle_clear_selection(params, socket)
 
+  def handle_event("dismiss_bulk_issue", _params, socket),
+    do: {:noreply, assign(socket, :bulk_issue, nil)}
+
   @impl true
   def handle_event("bulk_categorize", params, socket),
     do: BulkOperations.handle_bulk_categorize(params, socket)
@@ -590,6 +604,22 @@ defmodule BackfillWeb.BankAccountsLive do
   # ============================================================================
   # handle_info callbacks
   # ============================================================================
+
+  @impl true
+  def handle_info(
+        {:bank_transaction_posting, pid, current, total},
+        %{assigns: %{bulk_post: %{pid: pid} = post}} = socket
+      ) do
+    {:noreply, assign(socket, :bulk_post, %{post | progress: {current, total}})}
+  end
+
+  def handle_info({ref, result}, %{assigns: %{bulk_post: %{ref: ref}}} = socket) do
+    Process.demonitor(ref, [:flush])
+    BulkOperations.finish_bulk_post(result, socket)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{assigns: %{bulk_post: %{ref: ref}}} = socket),
+    do: BulkOperations.finish_bulk_post(:error, socket)
 
   @impl true
   def handle_info({:put_flash, kind, msg}, socket) do
@@ -841,7 +871,21 @@ defmodule BackfillWeb.BankAccountsLive do
       </div>
 
       <%= if @selected_account do %>
-        <Views.account_transactions_view {assigns} />
+        <div class="contents" inert={@bulk_post != nil}>
+          <Views.account_transactions_view {assigns} />
+        </div>
+        <div
+          :if={@bulk_post}
+          id="bulk-post-progress"
+          role="status"
+          class="fixed bottom-4 left-1/2 -translate-x-1/2 z-[110] flex items-center gap-3 rounded-xl border border-neutral bg-base-100 px-5 py-4 text-sm font-medium shadow-xl tabular-nums"
+        >
+          <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+          <%= case @bulk_post.progress do %>
+            <% nil -> %> Posting...
+            <% {current, total} -> %> Posting {current}/{total}
+          <% end %>
+        </div>
       <% else %>
         <Views.accounts_index_view {assigns} />
       <% end %>

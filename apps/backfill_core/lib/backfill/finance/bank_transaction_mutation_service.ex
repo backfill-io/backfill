@@ -159,7 +159,13 @@ defmodule Backfill.Finance.BankTransactionMutationService do
     )
   end
 
-  @doc "Posts a caller-ordered batch while binding every item and the exact order."
+  @doc """
+  Posts a caller-ordered batch while binding every item and the exact order.
+
+  An optional `:progress_pid` receives `{:bank_transaction_posting, pid, current, total}`
+  as each item starts, including retries. Positions start at one. Only the return
+  value confirms that the group has been finalized.
+  """
   def post_batch(transactions, tenant, opts) when is_list(transactions) and is_list(opts) do
     opts = Keyword.put_new(opts, :idempotency_key, batch_idempotency_key(transactions, :post))
 
@@ -218,6 +224,10 @@ defmodule Backfill.Finance.BankTransactionMutationService do
          size,
          results
        ) do
+    if is_pid(opts[:progress_pid]) do
+      send(opts[:progress_pid], {:bank_transaction_posting, self(), position + 1, size})
+    end
+
     item_opts = batch_item_opts(opts, transaction, position, size, authority)
     item = item_authority(transaction, plan, item_opts)
     retry = accepted_retry(context, item, transaction, :post)

@@ -158,18 +158,19 @@ defmodule BackfillWeb.Canonical.CustomerLiveTest do
       {:ok, view, _html} = live(conn, ~p"/customers")
 
       html = view |> render_hook("select_record", %{"id" => customer.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/customers/#{customer.id}"
 
       assert html =~ customer.name
     end
 
-    test "selects customer via URL param", %{conn: conn, customer: customer} do
-      {:ok, _view, html} = live(conn, ~p"/customers?id=#{customer.id}")
+    test "selects customer via the detail route", %{conn: conn, customer: customer} do
+      {:ok, view, _html} = live(conn, ~p"/customers/#{customer.id}")
 
-      assert html =~ customer.name
+      assert has_element?(view, "#assistant-page-context[data-id='#{customer.id}']")
     end
 
     test "shows customer detail pane with breadcrumbs", %{conn: conn, customer: customer} do
-      {:ok, _view, html} = live(conn, ~p"/customers?id=#{customer.id}")
+      {:ok, _view, html} = live(conn, ~p"/customers/#{customer.id}")
 
       assert html =~ "Customers"
     end
@@ -394,27 +395,11 @@ defmodule BackfillWeb.Canonical.CustomerLiveTest do
     setup [:create_multiple_customers]
 
     test "handles escape key to close detail", %{conn: conn, customers: [customer | _]} do
-      {:ok, view, _html} = live(conn, ~p"/customers?id=#{customer.id}")
+      {:ok, view, _html} = live(conn, ~p"/customers/#{customer.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
       assert html =~ "Customers"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_customer]
-
-    test "redirects show route to inbox pattern", %{conn: conn, customer: customer} do
-      result = live(conn, ~p"/customers/#{customer.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/customers?id=#{customer.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ customer.name or html =~ "Customer"
-      end
     end
   end
 end

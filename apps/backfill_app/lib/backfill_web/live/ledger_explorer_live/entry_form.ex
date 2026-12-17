@@ -88,7 +88,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
         if entry.status != :draft do
           socket
           |> put_flash(:error, "Only draft entries can be edited")
-          |> push_patch(to: ~p"/ledger?entry=#{entry_id}")
+          |> push_patch(to: ~p"/ledger/entries/#{entry_id}?#{socket.assigns.entry_params}")
         else
           form_data = %{
             "entry_date" => Date.to_iso8601(entry.entry_date),
@@ -131,7 +131,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
       {:error, _} ->
         socket
         |> put_flash(:error, "Entry not found")
-        |> push_patch(to: ~p"/ledger")
+        |> push_patch(to: ~p"/ledger?#{socket.assigns.entry_params}")
     end
   end
 
@@ -186,7 +186,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
       {:error, _} ->
         socket
         |> put_flash(:error, "Entry not found")
-        |> push_patch(to: ~p"/ledger")
+        |> push_patch(to: ~p"/ledger?#{socket.assigns.entry_params}")
     end
   end
 
@@ -491,10 +491,14 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
                   # credo:disable-for-next-line Credo.Check.Refactor.Nesting
                   case save_action do
                     "save" ->
-                      {:noreply, push_patch(socket, to: ~p"/ledger?entry=#{final_entry.id}")}
+                      {:noreply,
+                       push_patch(socket,
+                         to: ~p"/ledger/entries/#{final_entry.id}?#{socket.assigns.entry_params}"
+                       )}
 
                     _close ->
-                      {:noreply, push_patch(socket, to: ~p"/ledger")}
+                      {:noreply,
+                       push_patch(socket, to: ~p"/ledger?#{socket.assigns.entry_params}")}
                   end
 
                 {:error, post_error} ->

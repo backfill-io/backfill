@@ -72,7 +72,7 @@ test("Profit & Loss filters and selects report periods outside a form", async ({
 
 test("journal line account searches stay visible and selectable by name and code", async ({ page }) => {
   const app = new AppPage(page, manifest);
-  await app.authenticate("/ledger?action=new");
+  await app.authenticate("/ledger/entries/new");
 
   for (const [index, search, account] of [
     [0, "operating ca", "1000 Operating Cash"],
@@ -95,7 +95,7 @@ test("journal line account searches stay visible and selectable by name and code
 
 test("Enter chooses the active journal account without submitting the entry", async ({ page }) => {
   const app = new AppPage(page, manifest);
-  await app.authenticate("/ledger?action=new");
+  await app.authenticate("/ledger/entries/new");
   const form = page.locator("#entry-form");
   const memo = form.getByPlaceholder("Description of this entry");
   await memo.fill("Unsaved keyboard selection");
@@ -159,12 +159,35 @@ test("Enter chooses the active journal account without submitting the entry", as
   await expect(page.locator("body")).toHaveAttribute("data-journal-submits", "0");
 });
 
+test("inbox detail links preserve the filtered list through history and reload", async ({ page }, testInfo) => {
+  const app = new AppPage(page, manifest);
+  const list = "/inbox?type=errors";
+  const detail = `/inbox/${manifest.quarantineTaskId}?type=errors`;
+  const pane = page.locator("#inbox-detail-pane");
+  await app.authenticate(list);
+  await page.locator(`#inbox-table-row-${manifest.quarantineTaskId}`).click();
+  await expect(page).toHaveURL(detail);
+  await expect(pane).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(list);
+  await expect(pane).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(detail);
+  await expect(pane).toBeVisible();
+  await page.reload();
+  await expect(page.locator("[data-phx-main]")).toHaveClass(/\bphx-connected\b/);
+  await pane.getByTitle("Close", { exact: true }).click();
+  await expect(page).toHaveURL(list);
+  await expect(pane).toHaveCount(0);
+  await app.assertClean(testInfo);
+});
+
 test("connector, import, quarantine, and audit review surfaces remain operable", async ({ page }, testInfo) => {
   const app = new AppPage(page, manifest);
   await app.authenticate("/connectors");
   await app.visit("/connectors/configure/stripe");
   await app.visit("/imports");
-  await app.visit(`/inbox?id=${manifest.quarantineTaskId}`);
+  await app.visit(`/inbox/${manifest.quarantineTaskId}`);
   await expect(page.locator("#inbox-import-error-guidance")).toBeVisible();
   await expect(page.locator("#inbox-import-replay-retired")).toContainText(
     "This historical GL mutation remains available for review but cannot be replayed without authenticated host evidence",

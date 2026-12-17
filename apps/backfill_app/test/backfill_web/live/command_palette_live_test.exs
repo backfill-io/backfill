@@ -7,6 +7,7 @@ defmodule BackfillWeb.CommandPaletteLiveTest do
 
   alias Backfill.Accounts.Authentication
   alias Backfill.AccountsFixtures
+  alias Backfill.Domains.{Import, Inbox}
   alias Backfill.FinanceFixtures
   alias Backfill.Policies.AccountingPolicy
   alias Backfill.Repo
@@ -263,6 +264,61 @@ defmodule BackfillWeb.CommandPaletteLiveTest do
         assert html =~ "#{query} selected"
         refute html =~ "#{query} unrelated"
       end)
+    end
+  end
+
+  describe "quarantine search" do
+    setup %{tenant: tenant, conn: conn} do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+
+      record =
+        Import.create_quarantine_record!(
+          %{
+            tenant_id: tenant.id,
+            workflow: "inbound.customer",
+            reason: "invalid_payload",
+            details: %{},
+            payload: %{}
+          },
+          opts
+        )
+
+      task = Inbox.get_task_for_source!("quarantine_record", record.id, opts)
+      %{record: record, task: task, opts: opts}
+    end
+
+    test "opens the inbox task associated with the quarantine record", ctx do
+      {view, _} = mount_command_palette(ctx.conn, ctx.tenant)
+      render_hook(view, "open", %{})
+      render_hook(view, "search", %{"query" => ctx.record.id})
+      assert has_element?(view, "[role=option]", ctx.record.workflow)
+
+      render_hook(view, "confirm", %{})
+      path = ~p"/inbox/#{ctx.task.id}?type=errors"
+      assert_push_event(view, "navigate", %{path: ^path})
+    end
+
+    test "without a matching task in this tenant, opens the errors list", ctx do
+      Inbox.delete_task!(ctx.task, ctx.opts)
+      {_, other, _, actor} = AccountsFixtures.admin_fixture()
+
+      Inbox.create_task!(
+        %{
+          tenant_id: other.id,
+          task_type: :import_error,
+          title: "Other tenant task",
+          source_type: "quarantine_record",
+          source_id: ctx.record.id
+        },
+        tenant: other.id,
+        actor: actor
+      )
+
+      {view, _} = mount_command_palette(ctx.conn, ctx.tenant)
+      render_hook(view, "open", %{})
+      render_hook(view, "search", %{"query" => ctx.record.id})
+      render_hook(view, "confirm", %{})
+      assert_push_event(view, "navigate", %{path: "/inbox?type=errors"})
     end
   end
 

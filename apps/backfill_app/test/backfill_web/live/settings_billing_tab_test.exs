@@ -7,12 +7,12 @@ defmodule BackfillWeb.SettingsLive.BillingRetirementTest do
 
   setup :register_and_log_in_user
 
-  test "legacy billing link opens general settings", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/settings?tab=billing&subscribed=1")
+  test "retired billing path opens general settings", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings/billing?subscribed=1")
 
     assert has_element?(view, "#settings-page")
     assert has_element?(view, "#digest-settings-form")
-    refute has_element?(view, "a[href*='tab=billing']")
+    refute has_element?(view, "a[href='/settings/billing']")
     refute has_element?(view, "[phx-click=start_checkout]")
     refute has_element?(view, "[phx-click=open_portal]")
     refute has_element?(view, "#flash-info", "Thanks for subscribing")

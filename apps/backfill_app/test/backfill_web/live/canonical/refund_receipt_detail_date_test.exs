@@ -9,8 +9,11 @@ defmodule BackfillWeb.Canonical.RefundReceiptDetailDateTest do
 
   setup [:register_and_log_in_user]
 
-  test "refund receipt details prefer the refund date and fall back to the document date", ctx do
+  test "refund receipt details prefer the refund date", ctx do
     assert displayed_date(ctx, ~U[2026-07-21 12:00:00.000000Z]) == "Jul 21, 2026"
+  end
+
+  test "refund receipt details fall back to the document date", ctx do
     assert displayed_date(ctx, nil) == "Jul 15, 2026"
   end
 

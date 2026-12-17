@@ -72,14 +72,20 @@ defmodule BackfillWeb.LocationsLiveTest do
       view = BackfillWeb.LocationsLive
 
       socket = %Phoenix.LiveView.Socket{
-        assigns: %{__changed__: %{}, selected_tenant: tenant, actor: actor, flash: %{}}
+        assigns: %{
+          __changed__: %{},
+          live_action: :edit,
+          selected_tenant: tenant,
+          actor: actor,
+          flash: %{}
+        }
       }
 
       {:ok, socket} = view.mount(%{}, %{}, socket)
 
       {:noreply, socket} =
         view.handle_params(
-          %{"search" => "Sensitive", "action" => "edit", "id" => record.id},
+          %{"search" => "Sensitive", "id" => record.id},
           "",
           socket
         )
@@ -206,7 +212,7 @@ defmodule BackfillWeb.LocationsLiveTest do
 
   describe "new location form" do
     test "opens new location form via URL", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/dimensions/locations?action=new")
+      {:ok, _view, html} = live(conn, ~p"/dimensions/locations/new")
 
       assert html =~ "New Location"
       assert html =~ "Create Location"
@@ -215,7 +221,7 @@ defmodule BackfillWeb.LocationsLiveTest do
     end
 
     test "creates a location via form", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/dimensions/locations?action=new")
+      {:ok, view, _html} = live(conn, ~p"/dimensions/locations/new")
 
       view
       |> render_hook("create_location", %{
@@ -237,7 +243,7 @@ defmodule BackfillWeb.LocationsLiveTest do
       {:ok, data} = create_manual_locations(ctx)
       parent = data[:engineering]
 
-      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions/locations?action=new")
+      {:ok, view, _html} = live(ctx.conn, ~p"/dimensions/locations/new")
 
       view
       |> render_hook("create_location", %{
@@ -261,6 +267,28 @@ defmodule BackfillWeb.LocationsLiveTest do
   describe "edit location" do
     setup :create_manual_locations
 
+    test "opening and closing the editor preserves the list filter", ctx do
+      {:ok, view, _} = live(ctx.conn, ~p"/dimensions/locations?status=active")
+
+      assert has_element?(view, "a[href='/dimensions/locations/new?status=active']")
+
+      view
+      |> element("#location-row-#{ctx.engineering.id}")
+      |> render_click()
+
+      assert_patch(view, ~p"/dimensions/locations/#{ctx.engineering.id}/edit?status=active")
+
+      assert has_element?(
+               view,
+               "#location-detail-pane a[href='/dimensions/locations?status=active']",
+               "Cancel"
+             )
+
+      view |> element("#location-detail-pane button[title=Close]") |> render_click()
+      assert_patch(view, ~p"/dimensions/locations?status=active")
+      refute has_element?(view, "#location-detail-pane")
+    end
+
     test "opens edit form for location", ctx do
       {:ok, view, _html} = live(ctx.conn, ~p"/dimensions/locations")
 
@@ -268,6 +296,7 @@ defmodule BackfillWeb.LocationsLiveTest do
       |> element("#location-row-#{ctx.engineering.id}")
       |> render_click()
 
+      assert_patch(view, ~p"/dimensions/locations/#{ctx.engineering.id}/edit")
       html = render(view)
       assert html =~ "Edit Location"
       assert html =~ "Save Changes"
@@ -278,7 +307,7 @@ defmodule BackfillWeb.LocationsLiveTest do
 
     test "opens edit form via URL", ctx do
       {:ok, _view, html} =
-        live(ctx.conn, ~p"/dimensions/locations?id=#{ctx.engineering.id}&action=edit")
+        live(ctx.conn, ~p"/dimensions/locations/#{ctx.engineering.id}/edit")
 
       assert html =~ "Edit Location"
       assert html =~ "Engineering"
@@ -286,7 +315,7 @@ defmodule BackfillWeb.LocationsLiveTest do
 
     test "updates location name", ctx do
       {:ok, view, _html} =
-        live(ctx.conn, ~p"/dimensions/locations?id=#{ctx.engineering.id}&action=edit")
+        live(ctx.conn, ~p"/dimensions/locations/#{ctx.engineering.id}/edit?status=active")
 
       view
       |> render_hook("update_location", %{
@@ -296,6 +325,7 @@ defmodule BackfillWeb.LocationsLiveTest do
         }
       })
 
+      assert_patch(view, ~p"/dimensions/locations?status=active")
       engineering_id = ctx.engineering.id
 
       updated =

@@ -30,21 +30,21 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
     end
 
     test "shows team tab for admins", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       assert has_element?(view, "h2", "Team Members")
       assert has_element?(view, "h3", "Invite Team Member")
     end
 
     test "shows accountant and viewer role options", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       assert has_element?(view, "select[name='invite[role]'] option[value='accountant']")
       assert has_element?(view, "select[name='invite[role]'] option[value='viewer']")
     end
 
     test "displays current team members", %{conn: conn, user: user} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=team")
+      {:ok, _view, html} = live(conn, ~p"/settings/team")
 
       assert html =~ user.email
       assert html =~ "Admin"
@@ -52,7 +52,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
     end
 
     test "can invite a new user", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       view
       |> form("form", %{
@@ -70,7 +70,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
     end
 
     test "can invite accountant and viewer users", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       for {email, role} <- [
             {"accountant@example.com", "accountant"},
@@ -92,7 +92,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
 
     test "shows error for duplicate invite", %{conn: conn} do
       # First invite succeeds
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       view
       |> form("form", %{
@@ -115,7 +115,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
       {_member_user, member_tenant_user} =
         AccountsFixtures.add_user_to_tenant(tenant, role: :member)
 
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       # Change role to admin
       view
@@ -135,7 +135,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
       {_member_user, member_tenant_user} =
         AccountsFixtures.add_user_to_tenant(tenant, role: :member)
 
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       view
       |> element("select[name='role-#{member_tenant_user.id}']")
@@ -169,7 +169,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
     end
 
     test "cannot demote sole admin", %{conn: conn, tenant_user: admin_tenant_user} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       # The admin user should not have a role dropdown (since they're the current user)
       refute has_element?(view, "select[name='role-#{admin_tenant_user.id}']")
@@ -180,7 +180,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
       {_member_user, member_tenant_user} =
         AccountsFixtures.add_user_to_tenant(tenant, role: :member, email: "toremove@example.com")
 
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=team")
+      {:ok, view, _html} = live(conn, ~p"/settings/team")
 
       # Click remove button
       view
@@ -220,7 +220,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
 
     test "redirects to general tab if accessing team directly", %{conn: conn} do
       # Non-admin members are redirected away from settings entirely
-      assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings?tab=team")
+      assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings/team")
     end
   end
 
@@ -230,7 +230,7 @@ defmodule BackfillWeb.Live.SettingsLiveTeamTest do
         {user, tenant, tenant_user} = AccountsFixtures.user_with_tenant_fixture(%{role: role})
         conn = build_conn() |> log_in_user(user, tenant, tenant_user)
 
-        assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings?tab=team")
+        assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings/team")
       end
     end
   end

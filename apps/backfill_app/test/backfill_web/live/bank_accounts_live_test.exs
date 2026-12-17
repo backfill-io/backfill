@@ -18,6 +18,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Resources.{CanonicalMutation, DocumentEdge}
   alias Backfill.Resources.Finance.{BankTransaction, Expense, Invoice, VendorBill}
   alias Backfill.Test.TenantRecords
+  alias Backfill.Testing.Provenance.ResourceConformance
 
   setup [:register_and_log_in_user]
 
@@ -764,6 +765,25 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
   describe "with transactions" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "view journal entry opens the posting for the transaction's document version", ctx do
+      {:ok, view, _} = live_account(ctx.conn, ctx.bank_account)
+      params = %{"id" => ctx.transaction.id}
+      assert render_hook(view, "quick_post", params) =~ "Transaction posted"
+
+      assert render_hook(view, "view_journal_entry", params) =~
+               "No journal entry for this transaction"
+
+      version_id = attempt!(ctx.tenant.id, ctx.transaction.id, :post).target_version_id
+      ResourceConformance.assert_exactly_once_effect!(ctx.tenant.id, version_id)
+
+      assert [%{canonical_document_version_id: ^version_id} = entry] =
+               Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.conn.assigns.actor)
+
+      render_hook(view, "view_journal_entry", params)
+      assert_redirect(view, ~p"/ledger/entries/#{entry.id}")
+    end
 
     test "quick post and single unpost persist authenticated exact attempts", %{
       conn: conn,

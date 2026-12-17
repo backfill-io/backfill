@@ -64,7 +64,7 @@ defmodule BackfillWeb.SettingsLiveTest do
       assert "revenue" in coverage.assigned_slots
 
       # Load the accounting tab
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=accounting")
+      {:ok, _view, html} = live(conn, ~p"/settings/accounting")
 
       # Should show the assigned slots count
       assert html =~ "2"
@@ -74,7 +74,7 @@ defmodule BackfillWeb.SettingsLiveTest do
     test "displays warning when no slots are assigned", %{conn: conn, tenant: _tenant} do
       # Don't create any accounts with slots
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=accounting")
+      {:ok, _view, html} = live(conn, ~p"/settings/accounting")
 
       # Should show action needed warning
       assert html =~ "Action needed"
@@ -115,7 +115,7 @@ defmodule BackfillWeb.SettingsLiveTest do
           tenant: tenant.id
         )
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=accounting")
+      {:ok, _view, html} = live(conn, ~p"/settings/accounting")
 
       # Document Processing Status section should exist
       assert html =~ "Document Processing Status"
@@ -125,36 +125,39 @@ defmodule BackfillWeb.SettingsLiveTest do
   end
 
   describe "tab navigation" do
-    test "switching tabs via URL param renders correct tab", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=general")
-      assert html =~ "Company Information" or html =~ "Name"
-
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=accounting")
-      assert html =~ "Accounting" or html =~ "Fiscal" or html =~ "Document Processing"
-
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=billing")
+    test "both tab switchers link to each section and patch the selected tab", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
       assert has_element?(view, "#digest-settings-form")
-      refute has_element?(view, "a[href*='tab=billing']")
+
+      for {route, label} <- [
+            {"team", "Team"},
+            {"accounting", "Accounting"},
+            {"customization", "Customization"},
+            {"ai", "AI"},
+            {"api-keys", "API Keys"},
+            {"danger", "Danger Zone"},
+            {"general", "General"}
+          ] do
+        path = ~p"/settings/#{route}"
+        assert has_element?(view, "#settings-tab-switcher a[href='#{path}']", label)
+        view |> element("#settings-page nav a[href='#{path}']", label) |> render_click()
+        assert_patch(view, path)
+        assert has_element?(view, "#settings-tab-switcher summary", label)
+        assert page_title(view) =~ "Settings • #{label}"
+      end
     end
 
-    test "sets browser title from the selected tab", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=billing")
-      assert :sys.get_state(view.pid).socket.assigns.page_title == "Settings • General"
-
-      {:ok, view, html} = live(conn, ~p"/settings?tab=data")
-      socket = :sys.get_state(view.pid).socket
-      assert socket.assigns.tab == "general"
-      assert socket.assigns.page_title == "Settings • General"
-      refute html =~ "Export All Data"
-
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=unknown")
-      socket = :sys.get_state(view.pid).socket
-      assert socket.assigns.tab == "general"
-      assert socket.assigns.page_title == "Settings • General"
+    test "unrecognized sections fall back to General", %{conn: conn} do
+      for path <- [~p"/settings/data", ~p"/settings/unknown"] do
+        {:ok, view, html} = live(conn, path)
+        assert has_element?(view, "#digest-settings-form")
+        assert page_title(view) =~ "Settings • General"
+        refute html =~ "Export All Data"
+      end
     end
 
     test "renders mobile and desktop tab switchers", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=billing")
+      {:ok, _view, html} = live(conn, ~p"/settings/general")
 
       assert html =~ ~s(id="settings-tab-switcher")
       assert html =~ "md:hidden"
@@ -170,11 +173,11 @@ defmodule BackfillWeb.SettingsLiveTest do
       conn = log_in_user(conn, member_user, tenant, tenant_user)
 
       # Non-admin users are redirected to "/" on mount via push_navigate
-      assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings?tab=general")
+      assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/settings/general")
     end
 
     test "tenant_updated message updates tenant data", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=general")
+      {:ok, view, _html} = live(conn, ~p"/settings/general")
 
       # Send a handled PubSub message type
       send(view.pid, {:tenant_updated, tenant})
@@ -206,7 +209,7 @@ defmodule BackfillWeb.SettingsLiveTest do
           role: :admin
         })
 
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=danger")
+      {:ok, view, _html} = live(conn, ~p"/settings/danger")
       html = render(view)
 
       # Should see the enabled delete button
@@ -220,7 +223,7 @@ defmodule BackfillWeb.SettingsLiveTest do
       conn: conn,
       tenant: _tenant
     } do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=danger")
+      {:ok, _view, html} = live(conn, ~p"/settings/danger")
 
       # Should see the disabled delete button
       assert html =~ "Delete Company"

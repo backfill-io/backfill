@@ -230,23 +230,19 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   def maybe_select_entry(socket, entry_id) do
     tenant_id = socket.assigns.tenant.id
 
-    case Explorer.entry(tenant_id, socket.assigns[:actor], entry_id, lines: [:account]) do
-      nil ->
-        socket
-        |> assign(:selected_entry, nil)
-        |> assign(:page_title, account_register_title(socket.assigns.account))
-
-      entry ->
-        socket
-        |> assign(:selected_entry, entry)
-        |> assign(
-          :page_title,
-          "Journal Entry • #{RecordDisplay.label(entry)}"
-        )
+    with %{id: account_id} <- socket.assigns.account,
+         %{lines: lines} = entry <-
+           Explorer.entry(tenant_id, socket.assigns[:actor], entry_id, lines: [:account]),
+         true <- Enum.any?(lines, &(&1.account_id == account_id)) do
+      socket
+      |> assign(:selected_entry, entry)
+      |> assign(:page_title, "Journal Entry • #{RecordDisplay.label(entry)}")
+    else
+      _ -> maybe_select_entry(socket, nil)
     end
   end
 
-  def register_url(socket, params) do
+  def register_url(socket, params, entry_id \\ nil) do
     params =
       params
       |> Map.put_new(:sort, socket.assigns.sort_order)
@@ -262,7 +258,11 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
       |> Map.new()
 
-    ~p"/ledger/accounts/#{socket.assigns.account_id}?#{params}"
+    if entry_id do
+      ~p"/ledger/accounts/#{socket.assigns.account_id}/entries/#{entry_id}?#{params}"
+    else
+      ~p"/ledger/accounts/#{socket.assigns.account_id}?#{params}"
+    end
   end
 
   defp account_register_title(nil), do: "Account Register"
@@ -400,30 +400,15 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   end
 
   def handle_select_entry(%{"entry-id" => entry_id}, socket) do
-    {:noreply,
-     push_patch(socket,
-       to:
-         register_url(socket, %{
-           start_date: socket.assigns.start_date,
-           end_date: socket.assigns.end_date,
-           page: socket.assigns.page,
-           sort: socket.assigns.sort_order,
-           entry: entry_id
-         })
-     )}
+    {:noreply, push_patch(socket, to: register_url(socket, current_params(socket), entry_id))}
   end
 
   def handle_close_detail(socket) do
-    {:noreply,
-     push_patch(socket,
-       to:
-         register_url(socket, %{
-           start_date: socket.assigns.start_date,
-           end_date: socket.assigns.end_date,
-           page: socket.assigns.page,
-           sort: socket.assigns.sort_order
-         })
-     )}
+    {:noreply, push_patch(socket, to: register_url(socket, current_params(socket)))}
+  end
+
+  defp current_params(socket) do
+    Map.take(socket.assigns, [:start_date, :end_date, :page])
   end
 
   def handle_toggle_date_sort(socket) do

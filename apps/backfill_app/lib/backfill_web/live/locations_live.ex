@@ -56,18 +56,23 @@ defmodule BackfillWeb.LocationsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
+    filters = filter_params(params)
+
     socket =
       socket
+      |> assign(:list_params, filters)
+      |> assign(:list_path, ~p"/dimensions/locations?#{filters}")
+      |> assign(:new_path, ~p"/dimensions/locations/new?#{filters}")
       |> assign(:search, params["search"] || "")
       |> assign(:source_filter, params["source"] || "")
       |> assign(:status_filter, params["status"] || "")
       |> load_locations()
-      |> apply_action(params["action"], params["id"])
+      |> apply_action(socket.assigns.live_action, params["id"])
 
     {:noreply, socket}
   end
 
-  defp apply_action(socket, "new", _id) do
+  defp apply_action(socket, :new, _id) do
     socket
     |> assign(:panel_mode, :new)
     |> assign(:page_title, "New Location")
@@ -75,7 +80,7 @@ defmodule BackfillWeb.LocationsLive do
     |> assign(:form_params, %{})
   end
 
-  defp apply_action(socket, "edit", id) when is_binary(id) do
+  defp apply_action(socket, :edit, id) do
     case Ledger.get_canonical_location(id, ledger_opts(socket)) do
       {:ok, loc} when not is_nil(loc) ->
         socket
@@ -93,7 +98,7 @@ defmodule BackfillWeb.LocationsLive do
     end
   end
 
-  defp apply_action(socket, _action, _id) do
+  defp apply_action(socket, :index, _id) do
     socket
     |> assign(:panel_mode, nil)
     |> assign(:page_title, "Dimensions • Locations")
@@ -102,15 +107,16 @@ defmodule BackfillWeb.LocationsLive do
 
   # ── Events ─────────────────────────────────────────────────────────
 
+  defp filter_params(params) do
+    %{}
+    |> maybe_put(:search, params["search"])
+    |> maybe_put(:source, params["source"])
+    |> maybe_put(:status, params["status"])
+  end
+
   @impl true
   def handle_event("filter_change", params, socket) do
-    filter_params =
-      %{}
-      |> maybe_put(:search, params["search"])
-      |> maybe_put(:source, params["source"])
-      |> maybe_put(:status, params["status"])
-
-    {:noreply, push_patch(socket, to: ~p"/dimensions/locations?#{filter_params}")}
+    {:noreply, push_patch(socket, to: ~p"/dimensions/locations?#{filter_params(params)}")}
   end
 
   @impl true
@@ -138,17 +144,18 @@ defmodule BackfillWeb.LocationsLive do
 
   @impl true
   def handle_event("show_new_form", _, socket) do
-    {:noreply, push_patch(socket, to: ~p"/dimensions/locations?action=new")}
+    {:noreply, push_patch(socket, to: socket.assigns.new_path)}
   end
 
   @impl true
   def handle_event("edit_location", %{"id" => id}, socket) do
-    {:noreply, push_patch(socket, to: ~p"/dimensions/locations?id=#{id}&action=edit")}
+    {:noreply,
+     push_patch(socket, to: ~p"/dimensions/locations/#{id}/edit?#{socket.assigns.list_params}")}
   end
 
   @impl true
   def handle_event("close_detail", _, socket) do
-    {:noreply, push_patch(socket, to: ~p"/dimensions/locations")}
+    {:noreply, push_patch(socket, to: socket.assigns.list_path)}
   end
 
   @impl true
@@ -175,7 +182,7 @@ defmodule BackfillWeb.LocationsLive do
          socket
          |> load_locations()
          |> put_flash(:success, "Location \"#{created.name}\" created")
-         |> push_patch(to: ~p"/dimensions/locations")}
+         |> push_patch(to: socket.assigns.list_path)}
 
       {:error, %Ash.Error.Invalid{} = error} ->
         message =
@@ -209,7 +216,7 @@ defmodule BackfillWeb.LocationsLive do
          socket
          |> load_locations()
          |> put_flash(:success, "Location \"#{updated.name}\" updated")
-         |> push_patch(to: ~p"/dimensions/locations")}
+         |> push_patch(to: socket.assigns.list_path)}
 
       {:error, %Ash.Error.Invalid{} = error} ->
         message =
@@ -282,7 +289,7 @@ defmodule BackfillWeb.LocationsLive do
          |> assign(:confirm_delete_location, nil)
          |> load_locations()
          |> put_flash(:success, "Location \"#{loc.name}\" deleted")
-         |> push_patch(to: ~p"/dimensions/locations")}
+         |> push_patch(to: socket.assigns.list_path)}
 
       {:error, error} ->
         {:noreply,
@@ -415,7 +422,7 @@ defmodule BackfillWeb.LocationsLive do
               <.dimension_tabs active_tab={:locations} />
             </div>
           </div>
-          <.link patch={~p"/dimensions/locations?action=new"} class="btn btn-primary">
+          <.link patch={@new_path} class="btn btn-primary">
             <.icon name="hero-plus" class="size-4" /> New Location
           </.link>
         </div>
@@ -547,7 +554,7 @@ defmodule BackfillWeb.LocationsLive do
           <DetailPane.detail_pane
             id="location-detail-pane"
             title={if @panel_mode == :edit, do: "Edit Location", else: "New Location"}
-            breadcrumbs={[{"Locations", ~p"/dimensions/locations"}]}
+            breadcrumbs={[{"Locations", @list_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
           >
@@ -606,7 +613,7 @@ defmodule BackfillWeb.LocationsLive do
             <:footer>
               <DetailPaneFooter.detail_pane_footer
                 form_id="location-form"
-                cancel_path={~p"/dimensions/locations"}
+                cancel_path={@list_path}
                 show_save={false}
                 save_close_label={
                   if @panel_mode == :edit, do: "Save Changes", else: "Create Location"

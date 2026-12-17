@@ -73,6 +73,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
         |> element(~s(tr[phx-value-id="#{entry.id}"]))
         |> render_click()
 
+      assert_patch(view, ~p"/ledger/entries/#{entry.id}")
       assert html =~ "Journal Lines"
       assert html =~ "Functional Debits"
       assert html =~ "Functional Credits"
@@ -81,12 +82,39 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     end
 
     test "can close entry detail view", %{conn: conn, tenant: _tenant, entry: entry} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       # Close button uses JS.hide + JS.push("close_detail"), use the close_detail event directly
       html = view |> render_click("close_detail")
 
+      assert_patch(view, ~p"/ledger")
       refute html =~ "Journal Lines"
+    end
+
+    test "entry and form paths keep filters through open, edit and close", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      entry = create_journal_entry(tenant.id, %{status: "draft"})
+      filters = %{account: hd(entry.lines).account_id, status: "draft"}
+      index = ~p"/ledger?#{filters}"
+      detail = ~p"/ledger/entries/#{entry.id}?#{filters}"
+      edit = ~p"/ledger/entries/#{entry.id}/edit?#{filters}"
+      duplicate = ~p"/ledger/entries/#{entry.id}/duplicate?#{filters}"
+      new_entry = ~p"/ledger/entries/new?#{filters}"
+
+      {:ok, view, _} = live(conn, index)
+      assert has_element?(view, "a[href='#{new_entry}']", "New Entry")
+      view |> element("tr[phx-value-id='#{entry.id}']") |> render_click()
+      assert_patch(view, detail)
+      assert has_element?(view, "a[href='#{duplicate}']", "Duplicate")
+      view |> element("a[href='#{edit}']", "Edit") |> render_click()
+      assert_patch(view, edit)
+      assert has_element?(view, "#entry-form")
+      assert has_element?(view, "a[href='#{detail}']", "Cancel")
+      render_click(view, "close_detail")
+      assert_patch(view, index)
+      refute has_element?(view, "#ledger-detail-pane")
     end
   end
 
@@ -188,7 +216,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "shows balance warning for unbalanced entries", %{conn: conn, tenant: tenant} do
       entry = create_unbalanced_entry(tenant.id)
 
-      {:ok, _view, html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       assert html =~ "Entry is unbalanced"
     end
@@ -196,7 +224,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "displays journal lines in detail view", %{conn: conn, tenant: tenant} do
       entry = create_journal_entry(tenant.id)
 
-      {:ok, _view, html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       assert html =~ "Revenue"
       assert html =~ "Inventory"
@@ -206,8 +234,8 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
   end
 
   describe "new journal entry form" do
-    test "opens new entry form via URL param", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ledger?action=new")
+    test "opens new entry form at its own route", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/new")
 
       assert html =~ "New Journal Entry"
       assert html =~ "entry_date"
@@ -222,7 +250,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: revenue_account,
       inventory_account: inventory_account
     } do
-      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/new")
 
       # Select accounts using the searchable select events (must use account UUIDs)
       view
@@ -275,7 +303,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: revenue_account,
       inventory_account: inventory_account
     } do
-      {:ok, first, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, first, _html} = live(conn, ~p"/ledger/entries/new")
       assert has_element?(first, ~s|#entry-form[phx-auto-recover="recover"]|)
 
       render_click(first, "select_line_account:0", %{"id" => revenue_account.id})
@@ -312,7 +340,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       params = recovery_params(accepted)
 
       for _attempt <- 1..2 do
-        {:ok, recovered, _html} = live(conn, ~p"/ledger?action=new")
+        {:ok, recovered, _html} = live(conn, ~p"/ledger/entries/new")
         fresh_key = socket_assigns(recovered).journal_entry_form_command.command_key
         refute fresh_key == accepted_key
 
@@ -389,7 +417,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
            revenue_account: revenue_account,
            inventory_account: inventory_account
          } do
-      {:ok, first, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, first, _html} = live(conn, ~p"/ledger/entries/new")
       render_click(first, "select_line_account:0", %{"id" => revenue_account.id})
       render_click(first, "select_line_account:1", %{"id" => inventory_account.id})
 
@@ -465,7 +493,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       ]
 
       for {token, submitted_params} <- invalid_recoveries do
-        {:ok, recovered, _html} = live(conn, ~p"/ledger?action=new")
+        {:ok, recovered, _html} = live(conn, ~p"/ledger/entries/new")
         fresh = socket_assigns(recovered)
 
         html =
@@ -492,7 +520,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: revenue_account,
       inventory_account: inventory_account
     } do
-      {:ok, first, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, first, _html} = live(conn, ~p"/ledger/entries/new")
       render_click(first, "select_line_account:0", %{"id" => revenue_account.id})
       render_click(first, "select_line_account:1", %{"id" => inventory_account.id})
 
@@ -538,7 +566,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       counts = manual_persistence_counts(tenant.id)
 
       for submitted <- forged_submissions do
-        {:ok, recovered, _html} = live(conn, ~p"/ledger?action=new")
+        {:ok, recovered, _html} = live(conn, ~p"/ledger/entries/new")
         render_hook(recovered, "recover", accepted_params)
         recovered_state = socket_assigns(recovered)
 
@@ -601,6 +629,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
         assigns: %{
           tenant: tenant,
           accounts: [debit_account, credit_account],
+          entry_params: %{},
           form_lines: [],
           editing_entry: nil,
           actor: conn.assigns.actor,
@@ -669,7 +698,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: revenue_account,
       inventory_account: inventory_account
     } do
-      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/new")
 
       {:ok, _tenant} =
         Tenants.set_closing_date(tenant, %{
@@ -727,14 +756,14 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     end
 
     test "shows balance indicator", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ledger?action=new")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/new")
 
       # Initially should show balanced (both 0)
       assert html =~ "Balanced"
     end
 
     test "can cancel new entry form", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/new")
 
       assert {:error, {:live_redirect, %{to: "/ledger"}}} =
                view
@@ -749,7 +778,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
 
       DataCase.with_rls_role(fn ->
         Repo.clear_tenant()
-        {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=edit")
+        {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}/edit")
         assert has_element?(view, "#entry-form")
         assert socket_assigns(view).editing_entry.id == entry.id
       end)
@@ -758,7 +787,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "updates draft entry with new amounts", %{conn: conn, tenant: tenant} do
       entry = create_journal_entry(tenant.id, %{status: "draft", memo: "Original memo"})
 
-      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=edit")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}/edit")
 
       # Accounts should already be selected from the entry, just update amounts
       html =
@@ -795,7 +824,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       tenant: tenant
     } do
       entry = create_journal_entry(tenant.id, %{status: "draft", memo: "Disconnected memo"})
-      {:ok, first, _html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=edit")
+      {:ok, first, _html} = live(conn, ~p"/ledger/entries/#{entry.id}/edit")
       initial = socket_assigns(first)
 
       first
@@ -854,7 +883,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       assert concurrently_updated.memo == "Concurrent authenticated memo"
       counts = manual_persistence_counts(tenant.id)
 
-      {:ok, recovered, _html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=edit")
+      {:ok, recovered, _html} = live(conn, ~p"/ledger/entries/#{entry.id}/edit")
       fresh = socket_assigns(recovered)
       html = render_hook(recovered, "recover", stale_params)
       rejected = socket_assigns(recovered)
@@ -890,7 +919,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       # Should redirect with error flash
       assert {:error,
               {:live_redirect, %{to: _, flash: %{"error" => "Only draft entries can be edited"}}}} =
-               live(conn, ~p"/ledger?entry=#{entry.id}&action=edit")
+               live(conn, ~p"/ledger/entries/#{entry.id}/edit")
     end
   end
 
@@ -898,7 +927,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "opens duplicate form with entry data", %{conn: conn, tenant: tenant} do
       entry = create_journal_entry(tenant.id, %{memo: "Original entry"})
 
-      {:ok, _view, html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=duplicate")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/#{entry.id}/duplicate")
 
       assert html =~ "Duplicate Journal Entry"
       assert html =~ "Original entry"
@@ -914,7 +943,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     } do
       entry = create_journal_entry(tenant.id, %{memo: "Original entry"})
 
-      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}&action=duplicate")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}/duplicate")
 
       # Accounts should already be populated from the duplicated entry
       render_validated_submit(view, %{
@@ -949,7 +978,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
 
   describe "add/remove lines" do
     test "can add a new line", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/ledger?action=new")
+      {:ok, view, html} = live(conn, ~p"/ledger/entries/new")
 
       # Count initial lines (should be 2) - look for line memo inputs
       initial_count = count_occurrences(html, "lines[")
@@ -966,7 +995,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     end
 
     test "can remove a line when more than 2 exist", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/new")
 
       # Add a line first
       html =
@@ -1119,23 +1148,25 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
         |> element("button[phx-click=\"view_change\"][phx-value-view=\"trial_balance\"]")
         |> render_click()
 
+      assert_patch(view, ~p"/ledger/trial-balance")
       assert html =~ "Trial Balance"
     end
 
     test "can switch back to entries view", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+      {:ok, view, _html} = live(conn, ~p"/ledger/trial-balance")
 
       html =
         view
         |> element("button[phx-click=\"view_change\"][phx-value-view=\"entries\"]")
         |> render_click()
 
+      assert_patch(view, ~p"/ledger")
       assert html =~ "Ledger Explorer"
       assert html =~ "Export"
     end
 
     test "loads trial balance view from URL", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ledger?view=trial_balance")
+      {:ok, _view, html} = live(conn, ~p"/ledger/trial-balance")
 
       assert html =~ "Trial Balance"
     end
@@ -1145,7 +1176,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "can post a draft entry from detail view", %{conn: conn, tenant: tenant} do
       entry = create_journal_entry(tenant.id, %{status: "draft", memo: "Draft to post"})
 
-      {:ok, view, html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, view, html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       # Should show post button for draft entry
       assert html =~ "Post Entry" or html =~ "phx-click=\"post_entry\""
@@ -1169,7 +1200,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       tenant: tenant
     } do
       entry = create_journal_entry(tenant.id, %{status: "draft"})
-      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       {:ok, _} =
         Tenants.set_closing_date(tenant, %{
@@ -1199,7 +1230,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
           closing_date_enforcement: :hard_block
         })
 
-      {:ok, view, _html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, view, _html} = live(conn, ~p"/ledger/entries/#{entry.id}")
       {:ok, tenant} = Tenants.set_closing_date_password(tenant, "test-close")
       {:ok, tenant} = Tenants.set_closing_date(tenant, %{closing_date_enforcement: :password})
 
@@ -1228,7 +1259,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     test "post button not shown for already posted entries", %{conn: conn, tenant: tenant} do
       entry = create_journal_entry(tenant.id, %{status: "posted"})
 
-      {:ok, _view, html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/#{entry.id}")
 
       # Should not show post button for posted entry
       refute html =~ "phx-click=\"post_entry\""
@@ -1240,7 +1271,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     } do
       entry = create_journal_entry(tenant.id, %{status: "posted"})
 
-      {:ok, view, html} = live(conn, ~p"/ledger?entry=#{entry.id}")
+      {:ok, view, html} = live(conn, ~p"/ledger/entries/#{entry.id}")
       assert html =~ "phx-click=\"reverse_entry\""
 
       html =
@@ -1279,7 +1310,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     end
 
     test "renders trial balance page", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ledger?view=trial_balance")
+      {:ok, _view, html} = live(conn, ~p"/ledger/trial-balance")
 
       assert html =~ "Trial Balance"
       # Should show as-of date selector
@@ -1287,7 +1318,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
     end
 
     test "can select as-of date", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+      {:ok, view, _html} = live(conn, ~p"/ledger/trial-balance")
 
       # Change the as-of date using the trial_balance_change event
       html =
@@ -1304,7 +1335,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: revenue,
       inventory_account: inventory
     } do
-      {:ok, view, _html} = live(conn, ~p"/ledger?view=trial_balance")
+      {:ok, view, _html} = live(conn, ~p"/ledger/trial-balance")
       selected_row = "#trial-balance-accounts tr[class~='bg-primary/10']"
       refute has_element?(view, selected_row)
 
@@ -1350,9 +1381,9 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
           entry_date: ~D[2025-01-21]
         })
 
-      activity_path = ~p"/ledger?#{%{view: "trial_balance", account_id: account.id}}"
+      activity_path = ~p"/ledger/trial-balance/#{account.id}"
       invoice_path = ~p"/invoices/#{invoice.id}"
-      entry_path = ~p"/ledger?#{%{view: "entries", entry: entry.id}}"
+      entry_path = ~p"/ledger/entries/#{entry.id}"
 
       {:ok, view, _html} = live(conn, activity_path)
 
@@ -1378,10 +1409,10 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       revenue_account: account
     } do
       entry = create_journal_entry(tenant.id, %{entry_number: "JE-MANUAL"})
-      entry_path = ~p"/ledger?#{%{view: "entries", entry: entry.id}}"
+      entry_path = ~p"/ledger/entries/#{entry.id}"
 
       {:ok, view, _html} =
-        live(conn, ~p"/ledger?#{%{view: "trial_balance", account_id: account.id}}")
+        live(conn, ~p"/ledger/trial-balance/#{account.id}")
 
       view
       |> element("td > a:only-of-type[href='#{entry_path}']", "Journal entry JE-MANUAL")
@@ -1405,7 +1436,7 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
 
   describe "account line search" do
     test "renders searchable account select for each line", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ledger?action=new")
+      {:ok, _view, html} = live(conn, ~p"/ledger/entries/new")
 
       # Verify the SearchableSelect component is rendered for line accounts
       # The component handles its own filtering internally

@@ -37,9 +37,11 @@ defmodule BackfillWeb.Components.EntityListPaneTest do
       assert config.title == "Vendors"
     end
 
-    test "vendor_bill returns correct title" do
+    test "vendor_bill uses the vendor bills routes" do
       config = EntityListPane.entity_config(:vendor_bill)
       assert config.title == "Bills"
+      assert config.path_prefix == "/vendor-bills"
+      assert config.new_path == "/vendor-bills/new"
     end
 
     test "expense returns correct title" do

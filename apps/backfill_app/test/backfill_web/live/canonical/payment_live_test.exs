@@ -326,14 +326,15 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
       {:ok, view, _html} = live(conn, ~p"/payments")
 
       html = view |> render_hook("select_record", %{"id" => payment.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/payments/#{payment.id}"
 
       assert html =~ "Payments" or html =~ payment.payment_number
     end
 
-    test "selects payment via URL param", %{conn: conn, payment: payment} do
-      {:ok, _view, html} = live(conn, ~p"/payments?id=#{payment.id}")
+    test "selects payment via the detail route", %{conn: conn, payment: payment} do
+      {:ok, view, _html} = live(conn, ~p"/payments/#{payment.id}")
 
-      assert html =~ "Payments" or html =~ payment.payment_number
+      assert has_element?(view, "#assistant-page-context[data-id='#{payment.id}']")
     end
 
     test "uses the payment source ID when no reference was supplied", %{
@@ -374,7 +375,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
     end
 
     test "closes detail pane", %{conn: conn, payment: payment} do
-      {:ok, view, _html} = live(conn, ~p"/payments?id=#{payment.id}")
+      {:ok, view, _html} = live(conn, ~p"/payments/#{payment.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -613,27 +614,11 @@ defmodule BackfillWeb.Canonical.PaymentLiveTest do
     setup [:create_multiple_payments]
 
     test "handles escape key to close detail", %{conn: conn, payments: [payment | _]} do
-      {:ok, view, _html} = live(conn, ~p"/payments?id=#{payment.id}")
+      {:ok, view, _html} = live(conn, ~p"/payments/#{payment.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
       assert html =~ "Payments"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_payment]
-
-    test "redirects show route to inbox pattern", %{conn: conn, payment: payment} do
-      result = live(conn, ~p"/payments/#{payment.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/payments?id=#{payment.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Payment" or html =~ payment.payment_number
-      end
     end
   end
 

@@ -33,7 +33,7 @@ defmodule BackfillWeb.InboxLive.ExtractionRetryAuthorizationTest do
     Application.put_env(:backfill, Backfill.AnthropicClient, api_key: " ")
     {user, tenant, _membership} = AccountsFixtures.user_with_tenant_fixture(%{role: :member})
     {task, upload} = retry_fixture(tenant)
-    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox?id=#{task.id}")
+    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox/#{task.id}")
     assert render_click(view, "retry_extraction", %{}) =~ "AI provider is not configured"
     assert_unchanged(task, upload)
   end
@@ -46,7 +46,7 @@ defmodule BackfillWeb.InboxLive.ExtractionRetryAuthorizationTest do
     assert {:error, _} =
              Inbox.dismiss_task(task, %{resolved_by_id: user.id}, tenant: tenant.id, actor: actor)
 
-    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox?id=#{task.id}")
+    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox/#{task.id}")
 
     assert render_click(view, "retry_extraction", %{}) =~
              "Your current role cannot retry document extraction"
@@ -57,7 +57,7 @@ defmodule BackfillWeb.InboxLive.ExtractionRetryAuthorizationTest do
   test "member retry starts the selected task and enqueues its upload", %{conn: conn} do
     {user, tenant, _membership} = AccountsFixtures.user_with_tenant_fixture(%{role: :member})
     {task, upload} = retry_fixture(tenant)
-    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox?id=#{task.id}")
+    {:ok, view, _html} = live(native_session(conn, user, tenant), "/inbox/#{task.id}")
 
     assert render_click(view, "retry_extraction", %{}) =~ "Retrying document extraction"
 

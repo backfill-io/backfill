@@ -138,14 +138,21 @@ defmodule BackfillWeb.ChartOfAccountsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    socket = assign(socket, :account_filters, ListFilterSpec.from_saved(:accounts, params))
+    filters = ListFilterSpec.url_params(:accounts, params)
+
+    socket =
+      socket
+      |> assign(:account_filters, ListFilterSpec.from_saved(:accounts, filters))
+      |> assign(:list_params, filters)
+      |> assign(:list_path, ~p"/ledger/accounts?#{filters}")
+      |> assign(:new_path, ~p"/ledger/accounts/new?#{filters}")
 
     socket =
       if connected?(socket) do
         socket
         |> load_accounts()
         |> load_slot_coverage()
-        |> apply_action(params["action"], params["account"], params)
+        |> apply_action(socket.assigns.live_action, params)
       else
         socket
       end
@@ -153,9 +160,8 @@ defmodule BackfillWeb.ChartOfAccountsLive do
     {:noreply, socket}
   end
 
-  defp apply_action(socket, "new", _account_id, params) do
-    parent_groups =
-      AccountOptions.grouped_account_options(socket.assigns.accounts, exclude_id: nil)
+  defp apply_action(socket, :new, params) do
+    parent_groups = parent_account_groups(socket, nil)
 
     initial_form =
       if params["default_sub_type"],
@@ -171,7 +177,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
     |> assign(:form_params, initial_form)
   end
 
-  defp apply_action(socket, "edit", account_id, _params) when is_binary(account_id) do
+  defp apply_action(socket, :edit, %{"id" => account_id}) do
     tenant_id = socket.assigns.tenant.id
 
     case Account
@@ -179,8 +185,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
          |> Ash.Query.set_tenant(tenant_id)
          |> Ash.read_one() do
       {:ok, account} when not is_nil(account) ->
-        parent_groups =
-          AccountOptions.grouped_account_options(socket.assigns.accounts, exclude_id: account.id)
+        parent_groups = parent_account_groups(socket, account.id)
 
         socket
         |> assign(:panel_mode, :edit)
@@ -199,11 +204,23 @@ defmodule BackfillWeb.ChartOfAccountsLive do
     end
   end
 
-  defp apply_action(socket, _action, _account_id, _params) do
+  defp apply_action(socket, :index, _params) do
     socket
     |> assign(:panel_mode, nil)
     |> assign(:page_title, "Chart of Accounts")
     |> assign(:editing_account, nil)
+  end
+
+  defp parent_account_groups(socket, exclude_id) do
+    # A list filter must not restrict the choices in the form.
+    accounts =
+      if socket.assigns.list_params == %{} do
+        socket.assigns.accounts
+      else
+        DirectoryList.active_accounts!(socket.assigns.tenant.id, socket.assigns[:actor])
+      end
+
+    AccountOptions.grouped_account_options(accounts, exclude_id: exclude_id)
   end
 
   @impl true
@@ -311,12 +328,12 @@ defmodule BackfillWeb.ChartOfAccountsLive do
 
   @impl true
   def handle_event("show_add_form", _, socket) do
-    {:noreply, push_patch(socket, to: ~p"/ledger/accounts?action=new")}
+    {:noreply, push_patch(socket, to: socket.assigns.new_path)}
   end
 
   @impl true
   def handle_event("close_detail", _, socket) do
-    {:noreply, push_patch(socket, to: ~p"/ledger/accounts")}
+    {:noreply, push_patch(socket, to: socket.assigns.list_path)}
   end
 
   @impl true
@@ -436,7 +453,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
           |> load_accounts()
           |> load_slot_coverage()
           |> put_flash(flash_kind, if(flash_msg, do: "#{base_msg}. #{flash_msg}", else: base_msg))
-          |> push_patch(to: ~p"/ledger/accounts")
+          |> push_patch(to: socket.assigns.list_path)
 
         {:noreply, socket}
 
@@ -455,7 +472,8 @@ defmodule BackfillWeb.ChartOfAccountsLive do
 
   @impl true
   def handle_event("edit_account", %{"id" => account_id}, socket) do
-    {:noreply, push_patch(socket, to: ~p"/ledger/accounts?account=#{account_id}&action=edit")}
+    {:noreply,
+     push_patch(socket, to: ~p"/ledger/accounts/#{account_id}/edit?#{socket.assigns.list_params}")}
   end
 
   @impl true
@@ -487,7 +505,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
           |> load_accounts()
           |> load_slot_coverage()
           |> put_flash(:success, "Account \"#{updated_account.name}\" updated successfully")
-          |> push_patch(to: ~p"/ledger/accounts")
+          |> push_patch(to: socket.assigns.list_path)
 
         {:noreply, socket}
 
@@ -604,7 +622,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
                socket.assigns.editing_account &&
                socket.assigns.editing_account.id == account.id do
             push_patch(socket,
-              to: ~p"/ledger/accounts?account=#{account.id}&action=edit"
+              to: ~p"/ledger/accounts/#{account.id}/edit?#{socket.assigns.list_params}"
             )
           else
             socket
@@ -763,7 +781,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
               </button>
             <% end %>
             <.link
-              patch={~p"/ledger/accounts?action=new"}
+              patch={@new_path}
               class="btn btn-primary btn-sm shrink-0 whitespace-nowrap"
             >
               <.icon name="hero-plus" class="size-4" /> New Account
@@ -922,7 +940,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
           <DetailPane.detail_pane
             id="account-detail-pane"
             title={if @panel_mode == :edit && @editing_account, do: @editing_account.name, else: "New Account"}
-            breadcrumbs={[{"Chart of Accounts", ~p"/ledger/accounts"}]}
+            breadcrumbs={[{"Chart of Accounts", @list_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
           >
@@ -941,7 +959,7 @@ defmodule BackfillWeb.ChartOfAccountsLive do
             <:footer>
               <DetailPaneFooter.detail_pane_footer
                 form_id="account-form"
-                cancel_path={~p"/ledger/accounts"}
+                cancel_path={@list_path}
                 show_save={false}
                 save_close_label={if @panel_mode == :edit, do: "Save Changes", else: "Create Account"}
               />

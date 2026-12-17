@@ -264,7 +264,7 @@ defmodule BackfillWeb.Api.ResponseHelpersTest do
 
   describe "deep_link/2" do
     test "generates correct paths" do
-      assert ResponseHelpers.deep_link(:journal_entry, "123") == "/journal-entries/123"
+      assert ResponseHelpers.deep_link(:journal_entry, "123") == "/ledger/entries/123"
       assert ResponseHelpers.deep_link(:invoice, "456") == "/invoices/456"
       assert ResponseHelpers.deep_link(:payment, "789") == "/payments/789"
       assert ResponseHelpers.deep_link(:bank_account, "abc") == "/banking/abc"

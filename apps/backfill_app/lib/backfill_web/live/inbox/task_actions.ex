@@ -7,8 +7,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   Public handler functions accept `(params, socket)` or `(socket)` and return
   `{:noreply, socket}` — intended to be called from `InboxLive.handle_event/3`.
 
-  Public helpers (`select_task/2`, `build_path/2`, `select_next_or_clear/1`,
-  `unsubscribe_from_task/2`) accept a socket and return a socket (not `{:noreply, socket}`).
+  Record navigation patches the URL. InboxLive.handle_params/3 applies the selection.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, connected?: 1]
   import Phoenix.Component, only: [assign: 3, to_form: 2]
@@ -36,22 +35,15 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   # Navigation handlers
   # ============================================================================
 
-  def handle_close_detail(_params, socket) do
-    {:noreply,
-     socket
-     |> assign(:detail, nil)
-     |> assign(:detail_source, nil)
-     |> clear_quarantine_detail()
-     |> assign(:page_title, "Finance Inbox")}
-  end
+  def handle_close_detail(_params, socket), do: {:noreply, patch_detail(socket, nil)}
 
   def handle_set_type_filter(%{"type" => type}, socket) do
-    path = build_path(socket, %{type: type})
+    path = build_path(socket, %{type: type, id: socket.assigns.selected_id})
     {:noreply, push_patch(socket, to: path)}
   end
 
   def handle_status_filter_change(%{"status_filter" => status}, socket) do
-    path = build_path(socket, %{status: status})
+    path = build_path(socket, %{status: status, id: socket.assigns.selected_id})
     {:noreply, push_patch(socket, to: path)}
   end
 
@@ -77,14 +69,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
-  def handle_select_record(%{"id" => id}, socket) do
-    path = build_path(socket, %{id: id})
-
-    {:noreply,
-     socket
-     |> select_task(id)
-     |> push_patch(to: path)}
-  end
+  def handle_select_record(%{"id" => id}, socket), do: {:noreply, patch_detail(socket, id)}
 
   def handle_toggle_detail_expand(socket) do
     {:noreply, assign(socket, :detail_expanded, !socket.assigns.detail_expanded)}
@@ -110,10 +95,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     socket =
       if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
-        socket
-        |> assign(:selected_id, nil)
-        |> assign(:detail, nil)
-        |> assign(:page_title, "Finance Inbox")
+        patch_detail(socket, nil)
       else
         socket
       end
@@ -144,10 +126,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     socket =
       if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
-        socket
-        |> assign(:selected_id, nil)
-        |> assign(:detail, nil)
-        |> assign(:page_title, "Finance Inbox")
+        patch_detail(socket, nil)
       else
         socket
       end
@@ -191,12 +170,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
             {:noreply,
              socket
              |> put_flash(:success, "Task resolved")
-             |> TaskFiltering.load_tasks()
-             |> assign(:detail, nil)
-             |> assign(:detail_source, nil)
-             |> clear_quarantine_detail()
-             |> assign(:selected_id, nil)
-             |> assign(:page_title, "Finance Inbox")}
+             |> patch_detail(nil)}
 
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to resolve task")}
@@ -222,12 +196,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
             {:noreply,
              socket
              |> put_flash(:success, "Task dismissed")
-             |> TaskFiltering.load_tasks()
-             |> assign(:detail, nil)
-             |> assign(:detail_source, nil)
-             |> clear_quarantine_detail()
-             |> assign(:selected_id, nil)
-             |> assign(:page_title, "Finance Inbox")}
+             |> patch_detail(nil)}
 
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to dismiss task")}
@@ -249,10 +218,8 @@ defmodule BackfillWeb.InboxLive.TaskActions do
             {:noreply,
              socket
              |> put_flash(:success, "Task re-opened")
-             |> TaskFiltering.load_tasks()
-             |> assign(:detail, reopened)
-             |> assign(:selected_id, reopened.id)
-             |> assign(:page_title, "Inbox Task • #{Views.detail_title(reopened, :inbox_task)}")}
+             |> clear_detail()
+             |> patch_detail(reopened.id)}
 
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to re-open task")}
@@ -468,40 +435,9 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   # Keyboard handlers
   # ============================================================================
 
-  def handle_keydown(%{"key" => "ArrowDown"}, socket) do
-    {:noreply, select_next(socket)}
-  end
-
-  def handle_keydown(%{"key" => "ArrowUp"}, socket) do
-    {:noreply, select_prev(socket)}
-  end
-
-  def handle_keydown(%{"key" => "j"}, socket) do
-    {:noreply, select_next(socket)}
-  end
-
-  def handle_keydown(%{"key" => "k"}, socket) do
-    {:noreply, select_prev(socket)}
-  end
-
-  def handle_keydown(%{"key" => "Enter"}, socket) do
-    if socket.assigns.selected_id == nil and socket.assigns.tasks != [] do
-      first_task = List.first(socket.assigns.tasks)
-      {:noreply, select_task(socket, first_task.id)}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  def handle_keydown(%{"key" => "Escape"}, socket) do
-    {:noreply,
-     socket
-     |> assign(:selected_id, nil)
-     |> assign(:detail, nil)
-     |> assign(:detail_source, nil)
-     |> clear_quarantine_detail()
-     |> assign(:page_title, "Finance Inbox")
-     |> unsubscribe_from_task(socket.assigns.selected_id)}
+  def handle_keydown(%{"key" => key} = params, socket)
+      when key in ["ArrowDown", "ArrowUp", "j", "k", "Enter", "Escape"] do
+    InboxKeyboard.handle_inbox_keydown(socket, params, keyboard_options(socket))
   end
 
   def handle_keydown(%{"key" => "n"}, socket) do
@@ -593,7 +529,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
       end
 
-    {:noreply, select_first_task_and_patch(socket)}
+    {:noreply, select_next_or_clear(socket)}
   end
 
   def handle_list_keydown(%{"key" => "ArrowRight"}, socket) do
@@ -606,29 +542,20 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
       end
 
-    {:noreply, select_first_task_and_patch(socket)}
+    {:noreply, select_next_or_clear(socket)}
   end
 
   def handle_list_keydown(params, socket) do
-    InboxKeyboard.handle_detail_keydown(socket, params,
+    InboxKeyboard.handle_detail_keydown(socket, params, keyboard_options(socket))
+  end
+
+  defp keyboard_options(socket) do
+    [
       items: socket.assigns.tasks,
       selected_id: socket.assigns.selected_id,
-      on_select: fn socket, id ->
-        socket
-        |> select_task(id)
-        |> push_patch(to: build_path(socket, %{id: id}))
-      end,
-      on_clear: fn socket ->
-        socket
-        |> assign(:selected_id, nil)
-        |> assign(:detail, nil)
-        |> assign(:detail_source, nil)
-        |> clear_quarantine_detail()
-        |> assign(:page_title, "Finance Inbox")
-        |> unsubscribe_from_task(socket.assigns.selected_id)
-        |> push_patch(to: build_path(socket, %{id: nil}))
-      end
-    )
+      on_select: &patch_detail/2,
+      on_clear: &patch_detail(&1, nil)
+    ]
   end
 
   def handle_toggle_shortcuts(socket) do
@@ -671,7 +598,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         |> reset_resubmit_state()
 
       {:error, _} ->
-        clear_unavailable_detail(socket)
+        clear_detail(socket)
     end
   end
 
@@ -688,7 +615,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
          ) do
       socket
     else
-      clear_unavailable_detail(socket)
+      clear_detail(socket)
     end
   end
 
@@ -733,7 +660,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     Inbox.get_task(id, tenant: tenant_id, actor: actor, authorize?: true)
   end
 
-  defp clear_unavailable_detail(socket) do
+  def clear_detail(socket) do
     socket
     |> unsubscribe_from_task(socket.assigns.selected_id)
     |> assign(:selected_id, nil)
@@ -745,67 +672,31 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   def build_path(socket, params) do
-    base_params = %{
-      type: socket.assigns.type_filter,
-      status: socket.assigns.status_filter
-    }
+    {id, changes} = Map.pop(params, :id)
 
-    query =
-      base_params
-      |> Map.merge(params)
-      |> Enum.reject(fn
-        {_k, v} when v == "" -> true
+    filters =
+      %{type: socket.assigns.type_filter, status: socket.assigns.status_filter}
+      |> Map.merge(changes)
+      |> Map.reject(fn
         {:type, "all"} -> true
         {:status, "open"} -> true
-        {:id, nil} -> true
-        _ -> false
+        {_k, value} -> value in [nil, ""]
       end)
-      |> URI.encode_query()
+      |> Map.merge(socket.assigns[:inbox_filters] || %{})
 
-    if query == "" do
-      ~p"/inbox"
-    else
-      "/inbox?#{query}"
-    end
+    if id in [nil, ""], do: ~p"/inbox?#{filters}", else: ~p"/inbox/#{id}?#{filters}"
+  end
+
+  defp patch_detail(socket, id) do
+    push_patch(socket, to: build_path(socket, %{id: id}))
   end
 
   def select_next_or_clear(socket) do
-    tasks = socket.assigns.tasks
-
-    case tasks do
-      [first | _] ->
-        select_task(socket, first.id)
-
-      [] ->
-        socket
-        |> assign(:selected_id, nil)
-        |> assign(:detail, nil)
-        |> assign(:detail_source, nil)
-        |> clear_quarantine_detail()
-        |> assign(:page_title, "Finance Inbox")
-        |> assign(:categorize_form, %{})
-    end
-  end
-
-  defp select_first_task(socket) do
     case socket.assigns.tasks do
-      [first | _] ->
-        select_task(socket, first.id)
-
-      [] ->
-        socket
-        |> assign(:selected_id, nil)
-        |> assign(:detail, nil)
-        |> assign(:detail_source, nil)
-        |> clear_quarantine_detail()
-        |> assign(:page_title, "Finance Inbox")
-        |> unsubscribe_from_task(socket.assigns.selected_id)
+      [%{id: id} | _] when id == socket.assigns.selected_id -> select_task(socket, id)
+      [first | _] -> patch_detail(socket, first.id)
+      [] -> patch_detail(socket, nil)
     end
-  end
-
-  defp select_first_task_and_patch(socket) do
-    socket = select_first_task(socket)
-    push_patch(socket, to: build_path(socket, %{id: socket.assigns.selected_id}))
   end
 
   def unsubscribe_from_task(socket, nil), do: socket
@@ -877,48 +768,12 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   defp select_next(socket) do
-    tasks = socket.assigns.tasks
-    current_id = socket.assigns.selected_id
-
-    case current_id do
-      nil ->
-        case tasks do
-          [first | _] -> select_task(socket, first.id)
-          [] -> socket
-        end
-
-      _ ->
-        ids = Enum.map(tasks, & &1.id)
-        current_index = Enum.find_index(ids, &(&1 == current_id))
-
-        if current_index && current_index < length(ids) - 1 do
-          next_id = Enum.at(ids, current_index + 1)
-          select_task(socket, next_id)
-        else
-          socket
-        end
-    end
-  end
-
-  defp select_prev(socket) do
-    tasks = socket.assigns.tasks
-    current_id = socket.assigns.selected_id
-
-    case current_id do
-      nil ->
-        socket
-
-      _ ->
-        ids = Enum.map(tasks, & &1.id)
-        current_index = Enum.find_index(ids, &(&1 == current_id))
-
-        if current_index && current_index > 0 do
-          prev_id = Enum.at(ids, current_index - 1)
-          select_task(socket, prev_id)
-        else
-          socket
-        end
-    end
+    InboxKeyboard.select_next(
+      socket,
+      socket.assigns.tasks,
+      socket.assigns.selected_id,
+      &patch_detail/2
+    )
   end
 
   defp clear_quarantine_detail(socket) do

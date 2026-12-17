@@ -15,53 +15,42 @@ defmodule BackfillWeb.SettingsLive do
     {"accounting", "Accounting"},
     {"customization", "Customization"},
     {"ai", "AI"},
-    {"api_keys", "API Keys"},
+    {"api-keys", "API Keys"},
     {"danger", "Danger Zone"}
   ]
   @tab_titles Map.new(@tabs)
 
   @impl true
-  def mount(params, _session, socket) do
-    tenant_user = socket.assigns[:current_tenant_user]
-    is_admin = tenant_user && tenant_user.role == :admin
-
-    unless is_admin do
-      {:ok, push_navigate(socket, to: "/")}
+  def mount(_params, _session, socket) do
+    if match?(%{role: :admin}, socket.assigns[:current_tenant_user]) do
+      {:ok,
+       assign(socket,
+         current_page: :settings,
+         toolbar_width: :contained,
+         tenant: socket.assigns.selected_tenant
+       )}
     else
-      tab = normalize_tab(params["tab"])
-
-      tenant = socket.assigns[:selected_tenant]
-      tenant_id = if tenant, do: tenant.id, else: nil
-
-      socket =
-        socket
-        |> assign(:page_title, page_title(tab))
-        |> assign(:current_page, :settings)
-        |> assign(:toolbar_width, :contained)
-        |> assign(:tab, tab)
-        |> assign(:tenant_id, tenant_id)
-        |> assign(:tenant, tenant)
-
-      {:ok, socket}
+      {:ok, push_navigate(socket, to: "/")}
     end
   end
 
   @impl true
   def handle_params(params, _uri, socket) do
-    tab = normalize_tab(params["tab"])
+    tab =
+      case {socket.assigns.live_action, params["route"]} do
+        {:tab, route} when is_map_key(@tab_titles, route) -> route
+        _ -> "general"
+      end
+
+    label = Map.fetch!(@tab_titles, tab)
 
     {:noreply,
-     socket
-     |> assign(:tab, tab)
-     |> assign(:page_title, page_title(tab))}
+     assign(socket, tab: tab, active_tab_label: label, page_title: "Settings • #{label}")}
   end
 
   @impl true
   def render(assigns) do
-    assigns =
-      assigns
-      |> assign(:settings_tabs, @tabs)
-      |> assign(:active_tab_label, Map.fetch!(@tab_titles, assigns.tab))
+    assigns = assign(assigns, :settings_tabs, @tabs)
 
     ~H"""
     <div id="settings-page" class="max-w-7xl mx-auto px-4 py-8" phx-hook="Clipboard">
@@ -84,7 +73,7 @@ defmodule BackfillWeb.SettingsLive do
           <ul class="dropdown-content menu z-30 mt-2 max-h-96 w-full overflow-y-auto rounded-box border border-neutral bg-base-100 p-2 shadow-lg">
             <li :for={{tab, label} <- @settings_tabs}>
               <.link
-                patch={tab_path(tab, @tenant_id)}
+                patch={~p"/settings/#{tab}"}
                 class={[
                   "justify-between",
                   @tab == tab && "active font-medium"
@@ -103,7 +92,6 @@ defmodule BackfillWeb.SettingsLive do
             tab={tab}
             current={@tab}
             label={label}
-            tenant_id={@tenant_id}
           />
         </nav>
       </div>
@@ -140,7 +128,7 @@ defmodule BackfillWeb.SettingsLive do
               current_user={@current_user}
               actor={@actor}
             />
-          <% "api_keys" -> %>
+          <% "api-keys" -> %>
             <.live_component
               module={BackfillWeb.SettingsLive.ApiKeysTab}
               id="api-keys-tab"
@@ -162,13 +150,6 @@ defmodule BackfillWeb.SettingsLive do
               current_user={@current_user}
               actor={@actor}
             />
-          <% _ -> %>
-            <.live_component
-              module={BackfillWeb.SettingsLive.GeneralTab}
-              id="general-tab"
-              tenant={@tenant}
-              actor={@actor}
-            />
         <% end %>
       </div>
     </div>
@@ -184,14 +165,6 @@ defmodule BackfillWeb.SettingsLive do
     {:noreply, put_flash(socket, kind, msg)}
   end
 
-  defp normalize_tab(tab) when is_binary(tab) do
-    if Map.has_key?(@tab_titles, tab), do: tab, else: "general"
-  end
-
-  defp normalize_tab(_tab), do: "general"
-
-  defp page_title(tab), do: "Settings • #{Map.fetch!(@tab_titles, tab)}"
-
   # ========================================
   # Shared Components
   # ========================================
@@ -199,12 +172,11 @@ defmodule BackfillWeb.SettingsLive do
   attr(:tab, :string, required: true)
   attr(:current, :string, required: true)
   attr(:label, :string, required: true)
-  attr(:tenant_id, :string, default: nil)
 
   defp tab_link(assigns) do
     ~H"""
     <.link
-      patch={tab_path(@tab, @tenant_id)}
+      patch={~p"/settings/#{@tab}"}
       class={[
         "px-4 py-3 text-sm font-medium border-b-2 transition-colors",
         @current == @tab && "border-primary text-primary",
@@ -216,8 +188,6 @@ defmodule BackfillWeb.SettingsLive do
     </.link>
     """
   end
-
-  defp tab_path(tab, _tenant_id), do: ~p"/settings?tab=#{tab}"
 
   attr(:title, :string, required: true)
   attr(:description, :string, default: nil)

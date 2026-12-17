@@ -234,7 +234,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
 
         redirect_to =
           case save_action do
-            "save" -> socket.assigns.return_to || ~p"/payments?id=#{payment.id}"
+            "save" -> socket.assigns.return_to || ~p"/payments/#{payment.id}"
             _close -> socket.assigns.return_to || ~p"/payments"
           end
 

@@ -198,7 +198,7 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
   describe "new account form" do
     test "shows new account form", %{conn: conn} do
       # Navigate directly to add form via URL
-      {:ok, _view, html} = live(conn, ~p"/ledger/accounts?action=new")
+      {:ok, _view, html} = live(conn, ~p"/ledger/accounts/new")
 
       assert html =~ "New Account"
       assert html =~ "Create Account"
@@ -206,8 +206,18 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
       assert html =~ "Account Type"
     end
 
+    test "the new account route prefills the bank type without carrying it back to the list", %{
+      conn: conn
+    } do
+      {:ok, view, _} = live(conn, ~p"/ledger/accounts/new?default_sub_type=bank")
+
+      assert has_element?(view, "#account-type-select input[type=hidden][value=bank]")
+      view |> element("#account-detail-pane button[title=Close]") |> render_click()
+      assert_patch(view, ~p"/ledger/accounts")
+    end
+
     test "closes new account form", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ledger/accounts?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/accounts/new")
 
       # Click cancel link navigates back to accounts list
       assert {:error, {:live_redirect, %{to: "/ledger/accounts"}}} =
@@ -215,7 +225,7 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
     end
 
     test "creates account via form", %{conn: conn, tenant: tenant} do
-      {:ok, view, _html} = live(conn, ~p"/ledger/accounts?action=new")
+      {:ok, view, _html} = live(conn, ~p"/ledger/accounts/new")
 
       view
       |> render_hook("create_account", %{
@@ -373,6 +383,28 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
   describe "edit account" do
     setup :create_test_accounts
 
+    test "opening and closing the editor preserves the list filter", ctx do
+      {:ok, view, _} = live(ctx.conn, ~p"/ledger/accounts?type=asset")
+
+      assert has_element?(view, "a[href='/ledger/accounts/new?type=asset']")
+
+      view
+      |> element("tr[phx-click=edit_account][phx-value-id='#{ctx.cash.id}']")
+      |> render_click()
+
+      assert_patch(view, ~p"/ledger/accounts/#{ctx.cash.id}/edit?type=asset")
+
+      assert has_element?(
+               view,
+               "#account-detail-pane a[href='/ledger/accounts?type=asset']",
+               "Cancel"
+             )
+
+      view |> element("#account-detail-pane button[title=Close]") |> render_click()
+      assert_patch(view, ~p"/ledger/accounts?type=asset")
+      refute has_element?(view, "#account-detail-pane")
+    end
+
     test "opens edit pane for account", ctx do
       {:ok, view, _html} = live(ctx.conn, ~p"/ledger/accounts")
 
@@ -381,16 +413,13 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
         |> element(~s(tr[phx-click="edit_account"][phx-value-id="#{ctx.cash.id}"]))
         |> render_click()
 
+      assert_patch(view, ~p"/ledger/accounts/#{ctx.cash.id}/edit")
       assert html =~ ctx.cash.name
       assert html =~ "Save Changes"
     end
 
     test "updates account via edit pane", ctx do
-      {:ok, view, _html} = live(ctx.conn, ~p"/ledger/accounts")
-
-      view
-      |> element(~s(tr[phx-click="edit_account"][phx-value-id="#{ctx.cash.id}"]))
-      |> render_click()
+      {:ok, view, _html} = live(ctx.conn, ~p"/ledger/accounts/#{ctx.cash.id}/edit?type=asset")
 
       html =
         view
@@ -405,6 +434,7 @@ defmodule BackfillWeb.ChartOfAccountsLiveTest do
           }
         })
 
+      assert_patch(view, ~p"/ledger/accounts?type=asset")
       assert html =~ "updated successfully" or html =~ "Updated Account Name"
     end
   end

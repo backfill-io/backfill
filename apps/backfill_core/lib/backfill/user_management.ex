@@ -444,7 +444,7 @@ defmodule Backfill.UserManagement do
       title: "Invite sent",
       body: "Invitation sent to #{email}",
       severity: :info,
-      link: "/settings?tab=team",
+      link: "/settings/team",
       user_id: inviter_user_id,
       metadata: %{invited_email: email}
     })

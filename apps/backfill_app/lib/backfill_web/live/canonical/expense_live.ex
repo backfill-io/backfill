@@ -138,23 +138,9 @@ defmodule BackfillWeb.Canonical.ExpenseLive do
           |> assign(:expense_command_key, Ecto.UUID.generate())
 
         :index ->
-          socket =
-            socket
-            |> assign(:form_mode, nil)
-            |> assign(:form, nil)
-            |> assign(:expense_command_key, nil)
-
-          case params["id"] do
-            id when id not in [nil, ""] ->
-              socket
-              |> assign(:selected_id, id)
-              |> Data.load_expense_detail(id)
-
-            _ ->
-              socket
-              |> assign(:selected_id, nil)
-              |> assign(:selected_expense, nil)
-          end
+          socket
+          |> DocumentEditor.close_form(:selected_expense)
+          |> assign(:expense_command_key, nil)
       end
 
     {:noreply, socket}

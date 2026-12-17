@@ -43,7 +43,7 @@ defmodule BackfillWeb.BankAccountsLive.Views do
           </.link>
           <.link
             :if={@is_admin}
-            navigate={~p"/ledger/accounts?action=new&default_sub_type=bank"}
+            navigate={~p"/ledger/accounts/new?default_sub_type=bank"}
             class="btn btn-ghost"
           >
             <.icon name="hero-plus" class="size-4 mr-1" /> Add Manually
@@ -185,7 +185,7 @@ defmodule BackfillWeb.BankAccountsLive.Views do
                   </td>
                   <td class="px-4 py-3 text-right">
                     <div class="flex items-center justify-end gap-1">
-                      <.link navigate={~p"/ledger/accounts?account=#{gl_account.id}&action=edit"} class="btn btn-ghost btn-sm" title="Settings">
+                      <.link navigate={~p"/ledger/accounts/#{gl_account.id}/edit"} class="btn btn-ghost btn-sm" title="Settings">
                         <.icon name="hero-cog-6-tooth" class="size-4" />
                       </.link>
                       <.link navigate={~p"/ledger/accounts/#{gl_account.id}?from=banking"} class="btn btn-ghost btn-sm" title="View Register">

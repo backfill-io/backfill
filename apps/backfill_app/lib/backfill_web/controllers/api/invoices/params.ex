@@ -53,11 +53,11 @@ defmodule BackfillWeb.Api.Invoices.Params do
     |> maybe_put(:memo, params["memo"])
     |> maybe_put(:ship_method, params["ship_method"])
     |> maybe_put(:tax_behavior, params["tax_behavior"])
-    |> maybe_put(:discount_details, params["discount_details"])
+    |> H.put_list_param(:discount_details, params["discount_details"])
     |> maybe_put(:shipping_details, params["shipping_details"])
     |> maybe_put(:billing_address, params["billing_address"])
     |> maybe_put(:shipping_address, params["shipping_address"])
-    |> maybe_put(:lines, params["lines"])
+    |> H.put_list_param(:lines, params["lines"])
     |> maybe_put(:dimensions, params["dimensions"])
     |> maybe_put(:metadata, params["metadata"])
   end

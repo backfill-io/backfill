@@ -158,6 +158,19 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
   end
 
   describe "PUT /v1/vendors/:id" do
+    test "an empty category list clears existing categories", %{conn: conn} do
+      client = api_client_fixture()
+      vendor = vendor_fixture(client.tenant, %{category_ids: ["preferred"]})
+
+      response =
+        conn
+        |> bearer_auth(client)
+        |> put("/v1/vendors/#{vendor.id}", %{"category_ids" => []})
+        |> json_response(200)
+
+      assert response["data"]["category_ids"] == "[]"
+    end
+
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
 

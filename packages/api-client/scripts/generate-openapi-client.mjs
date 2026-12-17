@@ -3,9 +3,17 @@
 // Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const methodOverrides = {
+  listPendingBankTransactions: "listPending",
+  listBankTransactionMatches: "listMatches",
+  updateJournalEntryMemo: "updateMemo",
+  queryDatasetData: "query",
+};
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(dirname, "..");
@@ -15,7 +23,7 @@ const defaultOutput = path.join(packageRoot, "src/generated/openapi.ts");
 const args = parseArgs(process.argv.slice(2));
 const spec = await loadSpec(args);
 const output = renderClient(spec);
-const outputPath = path.resolve(packageRoot, args.output ?? defaultOutput);
+const outputPath = path.resolve(args.output ?? defaultOutput);
 
 if (args.check) {
   const current = await readFile(outputPath, "utf8");
@@ -46,25 +54,26 @@ function parseArgs(argv) {
 
     if (arg === "--check") {
       parsed.check = true;
-    } else if (arg === "--input") {
-      parsed.input = argv[++index];
-    } else if (arg === "--output") {
-      parsed.output = argv[++index];
-    } else if (arg === "--url") {
-      parsed.url = argv[++index];
+    } else if (["--input", "--output", "--url"].includes(arg)) {
+      const value = argv[++index];
+      if (!value?.trim() || value.startsWith("--")) {
+        throw new Error(`${arg} requires a value`);
+      }
+      parsed[arg.slice(2)] = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
 
+  if (parsed.input && parsed.url) {
+    throw new Error("Choose only one of --input and --url");
+  }
   return parsed;
 }
 
 async function loadSpec(options) {
   if (options.input) {
-    return JSON.parse(
-      await readFile(path.resolve(repoRoot, options.input), "utf8"),
-    );
+    return JSON.parse(await readFile(options.input, "utf8"));
   }
 
   if (options.url) {
@@ -77,39 +86,56 @@ async function loadSpec(options) {
   return loadSpecFromMix();
 }
 
-function loadSpecFromMix() {
-  const code = "IO.puts(Backfill.OpenAPI.spec_json())";
-
-  const result = spawnSync("mix", ["run", "--no-start", "-e", code], {
-    cwd: path.join(repoRoot, "apps/backfill_core"),
-    encoding: "utf8",
-    maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, MIX_ENV: process.env.MIX_ENV ?? "test" },
-  });
-
-  if (result.status !== 0) {
-    process.stderr.write(result.stderr);
-    process.stdout.write(result.stdout);
-    throw new Error("Failed to build OpenAPI spec with mix run.");
+async function loadSpecFromMix() {
+  // Keep compiler output separate from the spec, even when Mix logs JSON.
+  const directory = await mkdtemp(path.join(tmpdir(), "backfill-openapi-"));
+  const output = path.join(directory, "openapi.json");
+  const code =
+    'File.write!(System.fetch_env!("BACKFILL_OPENAPI_OUTPUT"), Backfill.OpenAPI.spec_json())';
+  try {
+    const result = spawnSync("mix", ["run", "--no-start", "-e", code], {
+      cwd: path.join(repoRoot, "apps/backfill_core"),
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        MIX_ENV: process.env.MIX_ENV ?? "test",
+        BACKFILL_OPENAPI_OUTPUT: output,
+      },
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(`mix run failed with ${result.signal ?? result.status}`);
+    }
+    return JSON.parse(await readFile(output, "utf8"));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
+}
 
-  const start = result.stdout.indexOf("{");
-  if (start === -1)
-    throw new Error("mix run did not print an OpenAPI JSON object.");
-
-  return JSON.parse(result.stdout.slice(start));
+function compare(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function renderClient(spec) {
   const operations = collectOperations(spec);
+  const resources = collectResources(operations);
   const schemas = spec.components?.schemas ?? {};
 
   return `${header(spec)}
 
+// A named interface lets downstream declarations refer to the empty variant.
+// The private symbol keeps "type" in detail usable as a narrowing check.
+declare const emptyObject: unique symbol;
+export interface EmptyObject {
+  readonly [emptyObject]?: never;
+}
+type NonEmptyArray<T> = [T, ...T[]];
+type AtLeastTwo<T> = [T, T, ...T[]];
+
 export interface Components {
   schemas: {
 ${Object.entries(schemas)
-  .sort(([left], [right]) => left.localeCompare(right))
+  .sort(([left], [right]) => compare(left, right))
   .map(([name, schema]) => `    ${quoteKey(name)}: ${schemaToType(schema, 4)};`)
   .join("\n")}
   };
@@ -127,20 +153,41 @@ export type OperationQuery<K extends OperationId> = OperationMap[K]["query"];
 export type OperationBody<K extends OperationId> = OperationMap[K]["body"];
 export type OperationResponse<K extends OperationId> = OperationMap[K]["response"];
 
+// Each canonical operation has exactly one resource method.
+export const resourceOperations = {
+${renderResources(resources)}
+} as const satisfies Record<string, Record<string, OperationId>>;
+
+type ResourceName = keyof typeof resourceOperations;
+
+/** @internal Resource accessors for BackfillApiClient. */
+export abstract class GeneratedResources<Groups extends Record<ResourceName, unknown>> {
+  protected abstract bindResource<R extends ResourceName>(name: R): Groups[R];
+
+${resources.map(([name]) => `  get ${quoteKey(name)}() { return this.bindResource(${JSON.stringify(name)}); }`).join("\n")}
+}
+
+// Keep older call sites working without adding duplicate routes to operations.
+export const operationAliases = ${JSON.stringify(
+    Object.fromEntries(
+      operations
+        .filter((operation) => operation.previousId)
+        .map((operation) => [operation.previousId, operation.operationId]),
+    ),
+    null,
+    2,
+  )} as const satisfies Record<string, OperationId>;
+
 export const operations = {
-${operations
-  .map(
-    (operation) =>
-      `  ${quoteKey(operation.operationId)}: { method: ${JSON.stringify(
-        operation.method.toUpperCase(),
-      )}, path: ${JSON.stringify(operation.path)}${operation.binary ? ", binary: true" : ""} },`,
-  )
-  .join("\n")}
+${operations.map(renderOperationDescriptor).join("\n")}
 } as const satisfies {
   [K in OperationId]: {
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
     binary?: true;
+    idempotency?: "optional" | "required";
+    query?: "optional" | "required";
+    body?: "optional" | "required";
   };
 };
 `;
@@ -170,6 +217,8 @@ function collectOperations(spec) {
       operations.push({
         method,
         operationId: operation.operationId,
+        previousId: operation["x-backfill-previous-operation-id"],
+        deprecated: operation.deprecated,
         path: apiPath,
         pathParams: parameters.filter((parameter) => parameter.in === "path"),
         queryParams: parameters.filter((parameter) => parameter.in === "query"),
@@ -186,8 +235,116 @@ function collectOperations(spec) {
   }
 
   return operations.sort((left, right) =>
-    left.operationId.localeCompare(right.operationId),
+    compare(left.operationId, right.operationId),
   );
+}
+
+function operationKey(operation) {
+  const annotation = operation.deprecated ? "  /** @deprecated */\n" : "";
+  return `${annotation}  ${quoteKey(operation.operationId)}`;
+}
+
+// Resource names follow collection paths. Most method names are the action
+// prefix of the operation ID. Reports keep their subject (getBalanceSheet).
+function resourceNames({ path, operationId }) {
+  const parts = path.replace(/^\/(?:v1\/)?/, "").split("/");
+  const collection =
+    parts[0] === "bank" ? parts.slice(0, 2).join("_") : parts[0];
+  const resource = collection.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+  const plural = resource.charAt(0).toUpperCase() + resource.slice(1);
+  const singular = plural.replace(/ies$/, "y").replace(/s$/, "");
+  const suffix = [plural, singular].find(
+    (name) => operationId.length > name.length && operationId.endsWith(name),
+  );
+  const method = Object.hasOwn(methodOverrides, operationId)
+    ? methodOverrides[operationId]
+    : suffix
+      ? operationId.slice(0, -suffix.length)
+      : operationId;
+  return { resource, method };
+}
+
+function collectResources(operations) {
+  const groups = new Map();
+  const ids = new Set();
+  for (const operation of operations) {
+    const { resource, method } = resourceNames(operation);
+    const { operationId } = operation;
+    if (ids.has(operationId))
+      throw new Error(`Duplicate operation ID: ${operationId}`);
+    ids.add(operationId);
+    // Positional methods take at most one ID. Never drop a new path parameter.
+    const params = operation.path.match(/\{[^}]+\}/g) ?? [];
+    if (
+      params.length !== operation.pathParams.length ||
+      params.length > 1 ||
+      (params.length &&
+        (params[0] !== "{id}" || operation.pathParams[0].name !== "id"))
+    )
+      throw new Error(
+        `Unsupported resource path parameters: ${operation.path}`,
+      );
+    if (
+      [
+        "operation",
+        "request",
+        "send",
+        "dispatch",
+        "bindResource",
+        "resourceRequest",
+        "baseUrl",
+        "token",
+        "defaultHeaders",
+        "fetchImpl",
+      ].includes(resource) ||
+      resource in Object.prototype ||
+      method in Object.prototype ||
+      !resource ||
+      !method
+    ) {
+      throw new Error(`Invalid resource method: ${resource}.${method}`);
+    }
+    if (!groups.has(resource)) groups.set(resource, new Map());
+    const group = groups.get(resource);
+    if (group.has(method))
+      throw new Error(`Duplicate resource method: ${resource}.${method}`);
+    group.set(method, operation);
+  }
+  return [...groups].sort(([a], [b]) => compare(a, b));
+}
+
+function renderResources(resources) {
+  return resources
+    .map(([resource, group]) => {
+      const methods = [...group]
+        .sort(([a], [b]) => compare(a, b))
+        .map(([method, operation]) => {
+          const doc = operation.deprecated ? "    /** @deprecated */\n" : "";
+          return `${doc}    ${quoteKey(method)}: ${JSON.stringify(operation.operationId)},`;
+        });
+      return `  ${quoteKey(resource)}: {\n${methods.join("\n")}\n  },`;
+    })
+    .join("\n");
+}
+
+function renderOperationDescriptor(operation) {
+  const fields = [
+    `method: ${JSON.stringify(operation.method.toUpperCase())}`,
+    `path: ${JSON.stringify(operation.path)}`,
+  ];
+  if (operation.binary) fields.push("binary: true");
+  const key = operation.headerParams.find(
+    (param) => param.name?.toLowerCase() === "idempotency-key",
+  );
+  if (key)
+    fields.push(`idempotency: "${key.required ? "required" : "optional"}"`);
+  if (operation.queryParams.length)
+    fields.push(
+      `query: "${operation.queryParams.some((p) => p.required) ? "required" : "optional"}"`,
+    );
+  if (operation.requestSchema)
+    fields.push(`body: "${operation.bodyRequired ? "required" : "optional"}"`);
+  return `${operationKey(operation)}: { ${fields.join(", ")} },`;
 }
 
 function successResponseTypes(responses) {
@@ -215,7 +372,7 @@ function renderOperationType(operation) {
       (operation.bodyRequired ? "" : " | undefined")
     : "never";
 
-  return `  ${quoteKey(operation.operationId)}: {
+  return `${operationKey(operation)}: {
     method: ${JSON.stringify(operation.method.toUpperCase())};
     path: ${JSON.stringify(operation.path)};
     pathParams: ${paramsToType(operation.pathParams, true, 4)};
@@ -245,7 +402,8 @@ function paramsToType(parameters, allRequired, indentLevel) {
 }
 
 function schemaToType(schema, indentLevel = 0) {
-  if (!schema) return "unknown";
+  if (schema === false) return "never";
+  if (schema == null || schema === true) return "unknown";
   if (schema.$ref) return refToType(schema.$ref);
 
   if (schema.allOf) {
@@ -255,24 +413,33 @@ function schemaToType(schema, indentLevel = 0) {
   }
 
   if (schema.oneOf || schema.anyOf) {
-    const variants = (schema.oneOf ?? schema.anyOf)
-      .map((part) => {
-        // A branch can require a property declared only on the parent.
-        if (schema.properties && part.required) {
-          const inherited = Object.fromEntries(
-            part.required.map((name) => [name, schema.properties[name] ?? {}]),
-          );
-          return schemaToType(
-            { ...part, properties: { ...inherited, ...part.properties } },
-            indentLevel,
-          );
-        }
-        return schemaToType(part, indentLevel);
-      })
-      .join(" | ");
+    const branches = schema.oneOf ?? schema.anyOf;
+    const variants = branches.map((part) => {
+      // Closed branches must also exclude sibling keys on non-literal inputs.
+      if (part.additionalProperties === false && part.properties) {
+        const excluded = Object.fromEntries(
+          branches.flatMap((branch) =>
+            Object.keys(branch.properties ?? {}).map((key) => [key, false]),
+          ),
+        );
+        part = { ...part, properties: { ...excluded, ...part.properties } };
+      }
+      // A branch can require a property declared only on the parent.
+      if (schema.properties && part.required) {
+        const inherited = Object.fromEntries(
+          part.required.map((name) => [name, schema.properties[name] ?? {}]),
+        );
+        return schemaToType(
+          { ...part, properties: { ...inherited, ...part.properties } },
+          indentLevel,
+        );
+      }
+      return schemaToType(part, indentLevel);
+    });
+    const union = [...new Set(variants)].join(" | ");
     return schema.properties
-      ? `${objectToType(schema, indentLevel)} & (${variants})`
-      : variants;
+      ? `${objectToType(schema, indentLevel)} & (${union})`
+      : union;
   }
 
   if (schema.enum) {
@@ -287,25 +454,25 @@ function schemaToType(schema, indentLevel = 0) {
 }
 
 function schemaTypeToTypeScript(schema, type, indentLevel) {
-  if (schema.properties && (!type || type === "object"))
+  if (!type && (schema.properties || schema.additionalProperties !== undefined))
     return objectToType(schema, indentLevel);
 
   switch (type) {
     case "null":
       return "null";
-    case "array":
-      return `Array<${schemaToType(schema.items ?? {}, indentLevel)}>`;
+    case "array": {
+      const items = schemaToType(schema.items ?? {}, indentLevel);
+      if (schema.minItems === 1) return `NonEmptyArray<${items}>`;
+      if (schema.minItems === 2) return `AtLeastTwo<${items}>`;
+      return `Array<${items}>`;
+    }
     case "boolean":
       return "boolean";
     case "integer":
     case "number":
       return "number";
     case "object":
-      if (schema.maxProperties === 0) return "Record<string, never>";
-      if (schema.additionalProperties) {
-        return `Record<string, ${schemaToType(schema.additionalProperties, indentLevel)}>`;
-      }
-      return "Record<string, unknown>";
+      return objectToType(schema, indentLevel);
     case "string":
       return "string";
     default:
@@ -314,15 +481,19 @@ function schemaTypeToTypeScript(schema, type, indentLevel) {
 }
 
 function objectToType(schema, indentLevel) {
+  if (schema.maxProperties === 0) return "EmptyObject";
   const required = new Set(schema.required ?? []);
   const entries = Object.entries(schema.properties ?? {});
 
-  if (entries.length === 0) return "Record<string, unknown>";
+  if (entries.length === 0) {
+    if (schema.additionalProperties === false) return "EmptyObject";
+    return `Record<string, ${schemaToType(schema.additionalProperties, indentLevel)}>`;
+  }
 
   const indentText = indent(indentLevel);
   const childIndent = indent(indentLevel + 2);
   const fields = entries
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => compare(left, right))
     .map(([name, property]) => {
       const optional = required.has(name) ? "" : "?";
       return `${childIndent}${quoteKey(name)}${optional}: ${schemaToType(
@@ -332,7 +503,9 @@ function objectToType(schema, indentLevel) {
     })
     .join("\n");
 
-  return `{\n${fields}\n${indentText}}`;
+  const extra =
+    schema.additionalProperties === true ? " & Record<string, unknown>" : "";
+  return `{\n${fields}\n${indentText}}${extra}`;
 }
 
 function refToType(ref) {

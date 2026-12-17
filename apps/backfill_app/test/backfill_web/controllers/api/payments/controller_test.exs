@@ -318,6 +318,18 @@ defmodule BackfillWeb.Api.Payments.ControllerTest do
   end
 
   describe "POST /v1/payments" do
+    test "rejects payments without an occurrence timestamp", %{conn: conn} do
+      client = api_client_fixture()
+
+      conn =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/payments", Map.delete(payment_create_payload(), "occurred_at"))
+
+      assert %{"details" => %{"occurred_at" => ["can't be blank"]}} = json_response(conn, 422)
+      assert TenantRecords.count(client.tenant.id, Payment) == 0
+    end
+
     test "creates a payment via ingest pipeline", %{conn: conn} do
       client = api_client_fixture()
       connection = tenant_connection_fixture(client.tenant)

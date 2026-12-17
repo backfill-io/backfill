@@ -309,6 +309,30 @@ defmodule BackfillWeb.Api.RefundReceipts.ControllerTest do
   end
 
   describe "PUT /v1/refund_receipts/:id" do
+    test "preserves omitted lists and clears lines and fees on explicit empty lists", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      line = %{"line_key" => "refund-line", "line_ref" => "refund-line", "amount" => "100.00"}
+
+      receipt =
+        refund_receipt_fixture(client.tenant, %{lines: [line], fee_details: [%{"amount" => "0"}]})
+
+      path = "/v1/refund_receipts/#{receipt.id}"
+      conn = bearer_auth(conn, client)
+
+      assert %{"data" => %{"lines" => [_], "fee_details" => [_]}} =
+               conn |> put(path, %{"memo" => "Keep lines"}) |> json_response(200)
+
+      edits = %{"lines" => [], "fee_details" => []}
+
+      assert %{"data" => %{"lines" => [], "fee_details" => []}} =
+               conn |> put(path, edits) |> json_response(200)
+
+      assert %{"data" => %{"lines" => [], "fee_details" => []}} =
+               conn |> get(path) |> json_response(200)
+    end
+
     test "updates a refund receipt", %{conn: conn} do
       client = api_client_fixture()
       receipt = refund_receipt_fixture(client.tenant, %{document_number: "RR-OLD"})

@@ -219,6 +219,10 @@ jobs:
       - name: Check generated API client package
         run: pnpm check:packages
 
+      - name: Test the API client tarball from a clean checkout
+        working-directory: packages/api-client
+        run: npm run test:pack
+
       - name: Verify and test the generated API client
         run: |
           pnpm --filter @backfill-io/api-client check:generated

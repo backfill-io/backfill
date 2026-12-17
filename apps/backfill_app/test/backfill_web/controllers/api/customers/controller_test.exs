@@ -203,6 +203,34 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
   end
 
   describe "PUT /v1/customers/:id" do
+    test "updates the legacy exemption and status together only when supplied", %{conn: conn} do
+      client = api_client_fixture()
+
+      customer =
+        customer_fixture(client.tenant, %{
+          "tax_exempt_status" => "pending",
+          "category_ids" => ["retail"]
+        })
+
+      path = "/v1/customers/#{customer.id}"
+      conn = bearer_auth(conn, client)
+
+      update = fn body ->
+        updated = conn |> put(path, body) |> json_response(200)
+        assert conn |> get(path) |> json_response(200) == updated
+        updated["data"]
+      end
+
+      assert %{"tax_exempt_status" => "pending", "category_ids" => "[]"} =
+               update.(%{"category_ids" => []})
+
+      assert %{"tax_exempt" => "true", "tax_exempt_status" => "exempt"} =
+               update.(%{"tax_exempt" => true})
+
+      assert %{"tax_exempt" => "false", "tax_exempt_status" => "none"} =
+               update.(%{"tax_exempt" => false})
+    end
+
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
 

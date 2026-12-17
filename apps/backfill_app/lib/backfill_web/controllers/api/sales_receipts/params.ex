@@ -33,7 +33,8 @@ defmodule BackfillWeb.Api.SalesReceipts.Params do
     |> H.put_payload_default("revenue_account_id", record.revenue_account_id)
     |> H.put_payload_default("deposit_to_account_id", record.deposit_account_id)
     |> H.put_payload_default("memo", record.description)
-    |> H.put_payload_default("lines", [])
+    |> H.put_payload_default("lines", latest_payload["line_items"] || [])
+    |> Map.delete("line_items")
     |> H.merge_string_attrs(normalize_update_params(params))
     |> maybe_put_memo(params["description"] || params["memo"])
   end
@@ -53,11 +54,11 @@ defmodule BackfillWeb.Api.SalesReceipts.Params do
     |> maybe_put(:description, params["description"] || params["memo"])
     |> maybe_put(:revenue_account_id, params["revenue_account_id"])
     |> maybe_put(
-      :deposit_account_id,
+      :deposit_to_account_id,
       params["deposit_to_account_id"] || params["deposit_account_id"]
     )
     |> maybe_put(:metadata, params["metadata"])
-    |> maybe_put(:lines, params["lines"] || params["line_items"])
+    |> H.put_list_param(:lines, params["lines"] || params["line_items"])
   end
 
   defp maybe_put_memo(payload, memo) when memo in [nil, ""], do: payload

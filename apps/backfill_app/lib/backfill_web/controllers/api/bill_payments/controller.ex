@@ -131,7 +131,8 @@ defmodule BackfillWeb.Api.BillPayments.Controller do
       {:ok, record} ->
         tenant = conn.assigns.current_tenant
 
-        with {:ok, latest_payload} <-
+        with :ok <- Params.validate_update_params(params),
+             {:ok, latest_payload} <-
                BillPaymentsControllerPayloads.fetch_latest_payload(id, tenant_id, actor),
              payload = Params.normalize_update_payload(record, latest_payload, params),
              {:ok, provenance} <-

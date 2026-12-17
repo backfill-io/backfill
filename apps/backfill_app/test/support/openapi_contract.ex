@@ -20,6 +20,10 @@ defmodule BackfillWeb.OpenAPIContract do
   @impl Plug
   defdelegate init(opts), to: Endpoint
 
+  defdelegate path(path), to: Endpoint
+  defdelegate url(), to: Endpoint
+  defdelegate static_path(path), to: Endpoint
+
   @impl Plug
   def call(conn, opts) do
     conn = Endpoint.call(conn, opts)

@@ -346,9 +346,25 @@ defmodule BackfillWeb.Api.SalesReceipts.ControllerTest do
   end
 
   describe "PUT /v1/sales_receipts/:id" do
+    test "keeps omitted lines and persists an explicitly empty line_items list", %{conn: conn} do
+      client = api_client_fixture()
+      receipt = versioned_sales_receipt_fixture(client)
+      path = "/v1/sales_receipts/#{receipt.id}"
+      conn = bearer_auth(conn, client)
+
+      assert %{"data" => %{"lines" => [_]}} =
+               conn |> put(path, %{"memo" => "Keep lines"}) |> json_response(200)
+
+      assert %{"data" => %{"lines" => []}} =
+               conn |> put(path, %{"line_items" => []}) |> json_response(200)
+
+      assert %{"data" => %{"lines" => []}} = conn |> get(path) |> json_response(200)
+    end
+
     test "updates projected resource-backed fields", %{conn: conn} do
       client = api_client_fixture()
       receipt = versioned_sales_receipt_fixture(client)
+      new_deposit_account = account_fixture(client.tenant, "asset", "cash")
 
       conn =
         conn
@@ -359,6 +375,7 @@ defmodule BackfillWeb.Api.SalesReceipts.ControllerTest do
           "tax_amount" => "30.00",
           "discount_amount" => "5.00",
           "memo" => "Updated via API",
+          "deposit_to_account_id" => new_deposit_account.id,
           "sales_rep_id" => "rep_update",
           "ship_method" => "pickup"
         })
@@ -367,6 +384,7 @@ defmodule BackfillWeb.Api.SalesReceipts.ControllerTest do
       assert response["object"] == "sales_receipt"
       assert response["id"] == receipt.id
       assert response["data"]["memo"] == "Updated via API"
+      assert response["data"]["deposit_to_account_id"] == new_deposit_account.id
       assert response["data"]["sales_rep_id"] == "rep_update"
       assert response["data"]["ship_method"] == "pickup"
       assert Decimal.equal?(Decimal.new(response["data"]["total_amount"]), Decimal.new("300.00"))
@@ -375,6 +393,7 @@ defmodule BackfillWeb.Api.SalesReceipts.ControllerTest do
       assert Decimal.equal?(Decimal.new(response["data"]["discount_amount"]), Decimal.new("5.00"))
 
       stored = TenantRecords.get!(client.tenant.id, SalesReceipt, receipt.id)
+      assert stored.deposit_account_id == new_deposit_account.id
       assert Decimal.equal?(stored.subtotal, Decimal.new("275.00"))
       assert Decimal.equal?(stored.tax_amount, Decimal.new("30.00"))
       assert Decimal.equal?(stored.discount_amount, Decimal.new("5.00"))

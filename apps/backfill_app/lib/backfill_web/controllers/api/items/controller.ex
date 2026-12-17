@@ -11,12 +11,19 @@ defmodule BackfillWeb.Api.Items.Controller do
     [scope: "finance:write"] when action in [:create, :update, :delete]
   )
 
+  # Updating or deleting an existing item also loads it under its read policy.
+  plug(
+    BackfillWeb.Plugs.RequireScope,
+    [scope: "finance:read"] when action in [:index, :show, :update, :delete]
+  )
+
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
 
   alias Backfill.Contracts.Surface.Item, as: Contract
   alias Backfill.Domains.Finance
+  alias Backfill.Inbound.AccountRefs
   alias Backfill.Resources.Finance.Item
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.Items.Params, as: ItemsControllerParams
@@ -25,6 +32,7 @@ defmodule BackfillWeb.Api.Items.Controller do
 
   action_fallback(BackfillWeb.Api.FallbackController)
   @object_name "item"
+  @account_fields ~w(revenue_account_id expense_account_id asset_account_id cogs_account_id)
   @sort_fields %{
     "created_at" => :inserted_at,
     "name" => :name,
@@ -88,7 +96,8 @@ defmodule BackfillWeb.Api.Items.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
+    with :ok <- validate_accounts(params, tenant_id),
+         {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
       case Finance.create_canonical_item(ingest_params,
              tenant: tenant_id,
              actor: actor
@@ -121,30 +130,25 @@ defmodule BackfillWeb.Api.Items.Controller do
         {:error, {:not_found, "Item not found"}}
 
       {:ok, record} ->
-        case ItemsControllerParams.normalize_update_params(params) do
-          {:ok, update_attrs} ->
-            case Ash.update(record, update_attrs,
-                   action: :update,
-                   actor: actor,
-                   tenant: tenant_id
-                 ) do
-              {:ok, updated} ->
-                conn
-                |> put_status(:ok)
-                |> json(
-                  H.serialize_projected_record(
-                    updated,
-                    @object_name,
-                    ItemsControllerProjection.project_item(updated)
-                  )
-                )
+        with :ok <- validate_accounts(params, tenant_id),
+             {:ok, update_attrs} <- ItemsControllerParams.normalize_update_params(params),
+             {:ok, updated} <-
+               Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
+          conn
+          |> put_status(:ok)
+          |> json(
+            H.serialize_projected_record(
+              updated,
+              @object_name,
+              ItemsControllerProjection.project_item(updated)
+            )
+          )
+        else
+          {:error, {:invalid_payload, _}} = error ->
+            error
 
-              {:error, error} ->
-                {:error, {:invalid_payload, H.format_ash_error(error)}}
-            end
-
-          {:error, errors} ->
-            {:error, {:invalid_payload, errors}}
+          {:error, error} ->
+            {:error, {:invalid_payload, H.format_ash_error(error)}}
         end
 
       {:error, _} ->
@@ -176,5 +180,24 @@ defmodule BackfillWeb.Api.Items.Controller do
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch item"}}
     end
+  end
+
+  # Validate references for an authorized write without requiring account read access.
+  defp validate_accounts(params, tenant_id) do
+    accounts = Map.take(params, @account_fields)
+
+    if Enum.all?(accounts, fn {_, id} -> is_nil(id) or is_binary(id) end) and
+         AccountRefs.validate_existence(tenant_id, account_refs(accounts)) == :ok do
+      :ok
+    else
+      {:error, {:invalid_payload, %{accounts: "Invalid item account reference"}}}
+    end
+  end
+
+  defp account_refs(accounts) do
+    accounts
+    |> Enum.map(fn {field, id} -> {field, String.trim(id || "")} end)
+    |> Enum.reject(fn {_, id} -> id == "" end)
+    |> Enum.uniq_by(&elem(&1, 1))
   end
 end

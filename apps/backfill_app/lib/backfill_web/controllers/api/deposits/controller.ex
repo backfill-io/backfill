@@ -19,10 +19,10 @@ defmodule BackfillWeb.Api.Deposits.Controller do
   alias Backfill.Inbound.Finance.DepositWorkflow
   alias Backfill.Resources.Finance.Deposit
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.Deposits.Params, as: Params
   alias BackfillWeb.Api.Deposits.Payloads, as: DepositsControllerPayloads
   alias BackfillWeb.Api.Deposits.Projection, as: DepositsControllerProjection
   alias BackfillWeb.Api.Deposits.Query, as: DepositsControllerQuery
-  alias BackfillWeb.Api.Deposits.Params, as: Params
 
   action_fallback(BackfillWeb.Api.FallbackController)
   @object_name "deposit"
@@ -123,10 +123,10 @@ defmodule BackfillWeb.Api.Deposits.Controller do
   end
 
   # Updating the status to "void" invokes the deposit's void action.
-  # credo:disable-for-next-line Credo.Check.Refactor.Nesting
   def update(conn, %{"id" => id} = params) do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
+    status = params["status"]
 
     case Deposit
          |> filter(id == ^id)
@@ -134,33 +134,29 @@ defmodule BackfillWeb.Api.Deposits.Controller do
       {:ok, nil} ->
         {:error, {:not_found, "Deposit not found"}}
 
-      {:ok, record} ->
-        if params["status"] in ["void", :void] do
+      {:ok, record} when status in ["void", :void] ->
+        if Map.drop(params, ["id", "status"]) == %{} do
           semantic_action(conn, record, :void)
         else
-          latest_payload =
-            DepositsControllerPayloads.fetch_latest_payload(record.id, tenant_id, actor)
+          {:error, {:invalid_payload, %{status: "void must be sent without other edits"}}}
+        end
 
-          payload = Params.normalize_update_payload(record, latest_payload, params)
+      {:ok, record} ->
+        latest_payload =
+          DepositsControllerPayloads.fetch_latest_payload(record.id, tenant_id, actor)
 
-          result =
-            with {:ok, provenance} <-
-                   actor_provenance(conn, :update, target_document_id: record.id) do
-              DepositWorkflow.process(conn.assigns.current_tenant, payload,
-                actor: actor,
-                actor_provenance: provenance,
-                quarantine?: false
-              )
-            end
+        payload = Params.normalize_update_payload(record, latest_payload, params)
 
-          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
-          case result do
-            {:ok, %{document_id: updated_id}} ->
-              render_deposit(conn, :ok, tenant_id, actor, updated_id)
-
-            {:error, error} ->
-              mutation_error(error)
-          end
+        with {:ok, provenance} <- actor_provenance(conn, :update, target_document_id: record.id),
+             {:ok, %{document_id: updated_id}} <-
+               DepositWorkflow.process(conn.assigns.current_tenant, payload,
+                 actor: actor,
+                 actor_provenance: provenance,
+                 quarantine?: false
+               ) do
+          render_deposit(conn, :ok, tenant_id, actor, updated_id)
+        else
+          {:error, error} -> mutation_error(error)
         end
 
       {:error, _} ->

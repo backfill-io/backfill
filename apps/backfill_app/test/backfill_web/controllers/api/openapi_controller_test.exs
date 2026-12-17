@@ -9,6 +9,21 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
   @example_uuid "7f9c2e8a-4d3b-4f6a-9a71-2f4c9c6c2b1a"
 
+  test "API tests dispatch through the contract validator" do
+    assert @endpoint == BackfillWeb.OpenAPIContract
+    assert @endpoint.path("/v1/invoices") == BackfillWeb.Endpoint.path("/v1/invoices")
+  end
+
+  test "invoice responses allow a stored date or an original timestamp" do
+    due_at =
+      Backfill.OpenAPI.spec()["components"]["schemas"]["InvoiceRecord"]["properties"]["due_at"]
+
+    schema = ExJsonSchema.Schema.resolve(due_at)
+    assert :ok = ExJsonSchema.Validator.validate(schema, "2026-07-23")
+    assert :ok = ExJsonSchema.Validator.validate(schema, "2026-07-23T12:00:00Z")
+    assert {:error, _} = ExJsonSchema.Validator.validate(schema, "not a date")
+  end
+
   describe "GET /openapi.json" do
     test "returns valid OpenAPI 3.1 spec", %{conn: conn} do
       conn = get(conn, "/openapi.json")
@@ -239,6 +254,14 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       conn = get(conn, "/openapi.json")
       %{"paths" => paths} = json_response(conn, 200)
 
+      assert paths["/v1/items"]["post"]["x-backfill-required-scopes"] == ["finance:write"]
+
+      for method <- ~w(put delete) do
+        operation = paths["/v1/items/{id}"][method]
+        assert operation["x-backfill-required-scopes"] == ["finance:read", "finance:write"]
+        assert operation["x-backfill-scope-mode"] == "all"
+      end
+
       assert get_in(paths, ["/v1/invoices", "get", "x-backfill-required-scopes"]) == [
                "finance:read"
              ]
@@ -409,6 +432,21 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
       assert ExJsonSchema.Validator.valid_fragment?(root, items, legacy)
       refute ExJsonSchema.Validator.valid_fragment?(root, items, Map.delete(legacy, "legacy"))
+    end
+
+    test "item write examples include decimal costs and inventory", %{conn: conn} do
+      paths = get(conn, "/openapi.json") |> json_response(200) |> Map.fetch!("paths")
+
+      for operation <- [paths["/v1/items"]["post"], paths["/v1/items/{id}"]["put"]] do
+        example = operation["requestBody"]["content"]["application/json"]["example"]
+        [location] = example["locations"]
+
+        for item <- [example, location], key <- ~w(quantity_on_hand reorder_point) do
+          assert {%Decimal{}, ""} = Decimal.parse(item[key])
+        end
+
+        assert {%Decimal{}, ""} = Decimal.parse(example["purchase_cost"])
+      end
     end
 
     test "operation examples match their published JSON schemas", %{conn: conn} do
@@ -794,6 +832,31 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       assert Map.has_key?(schemas["SalesReceiptRecord"]["properties"], "subtotal")
     end
 
+    test "customer and vendor updates omit tax fields accepted only on create", %{conn: conn} do
+      conn = get(conn, "/openapi.json")
+      %{"components" => %{"schemas" => schemas}} = json_response(conn, 200)
+
+      for {entity, create_only} <- [
+            {"Customer",
+             ~w(tax_exempt_status tax_exempt_reason tax_exemption_certificate tax_ids)},
+            {"Vendor", ~w(tax_ids)}
+          ] do
+        create = schemas["#{entity}Input"]["properties"]
+        update = schemas["#{entity}UpdateInput"]
+        record = schemas["#{entity}Record"]["properties"]
+
+        for field <- create_only do
+          assert Map.has_key?(create, field)
+          assert Map.has_key?(record, field)
+        end
+
+        assert update["properties"] == Map.drop(create, create_only)
+        assert update["required"] == []
+      end
+
+      assert schemas["CustomerUpdateInput"]["properties"]["tax_exempt"]["type"] == "boolean"
+    end
+
     test "CreditMemo write schemas expose only root correction authority", %{conn: conn} do
       conn = get(conn, "/openapi.json")
       %{"components" => %{"schemas" => schemas}} = json_response(conn, 200)
@@ -806,13 +869,10 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       refute "void" in get_in(create, ["properties", "approval_status", "enum"])
       refute Map.has_key?(create["properties"], "invoice_id")
 
-      assert get_in(update, ["properties", "status", "enum"]) == [
-               "open",
-               "partially_applied",
-               "applied"
-             ]
-
-      refute "void" in get_in(update, ["properties", "approval_status", "enum"])
+      assert "string" in create["properties"]["memo"]["type"]
+      assert update["properties"]["memo"]["type"] == ["string", "null"]
+      refute Map.has_key?(update["properties"], "status")
+      refute Map.has_key?(update["properties"], "approval_status")
       refute Map.has_key?(update["properties"], "invoice_id")
       assert update["required"] == []
     end

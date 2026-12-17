@@ -17,6 +17,7 @@ defmodule BackfillWeb.Api.Vendors.Controller do
   import Backfill.MapUtils, only: [maybe_put: 3]
 
   alias Backfill.Contracts.Surface.Vendor, as: Contract
+  alias Backfill.Domains.Ledger
   alias Backfill.Resources.Finance.Vendor
   alias BackfillWeb.Api.ControllerHelpers, as: H
 
@@ -76,7 +77,7 @@ defmodule BackfillWeb.Api.Vendors.Controller do
     actor = conn.assigns.actor
 
     with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
-      case Backfill.Domains.Ledger.create_canonical_vendor(ingest_params,
+      case Ledger.create_canonical_vendor(ingest_params,
              tenant: tenant_id,
              actor: actor
            ) do
@@ -111,7 +112,7 @@ defmodule BackfillWeb.Api.Vendors.Controller do
           |> maybe_put(:company_name, params["company_name"])
           |> maybe_put(:default_expense_account_id, params["default_expense_account_id"])
           |> maybe_put(:accounts_payable_account_id, params["accounts_payable_account_id"])
-          |> maybe_put(:category_ids, params["category_ids"])
+          |> H.put_list_param(:category_ids, params["category_ids"])
           |> maybe_put(:metadata, params["metadata"])
           |> maybe_put(:address, params["address"])
 

@@ -102,12 +102,12 @@ defmodule BackfillWeb.Api.Customers.Controller do
         |> maybe_put(:email, params["email"])
         |> maybe_put(:phone, params["phone"])
         |> maybe_put(:currency, params["currency"])
-        |> maybe_put(:tax_exempt, params["tax_exempt"])
+        |> put_tax_exempt(params["tax_exempt"])
         |> maybe_put(:description, params["description"])
         |> maybe_put(:credit_limit, params["credit_limit"])
         |> maybe_put(:sales_rep_id, params["sales_rep_id"])
         |> maybe_put(:price_level_id, params["price_level_id"])
-        |> maybe_put(:category_ids, params["category_ids"])
+        |> H.put_list_param(:category_ids, params["category_ids"])
         |> maybe_put(:metadata, params["metadata"])
         |> maybe_put(:address, params["address"])
         |> maybe_put(:billing_address, params["billing_address"])
@@ -141,6 +141,14 @@ defmodule BackfillWeb.Api.Customers.Controller do
       end
     end
   end
+
+  defp put_tax_exempt(attrs, value) when is_boolean(value) do
+    attrs
+    |> Map.put(:tax_exempt, value)
+    |> Map.put(:tax_exempt_status, if(value, do: :exempt, else: :none))
+  end
+
+  defp put_tax_exempt(attrs, value), do: maybe_put(attrs, :tax_exempt, value)
 
   defp fetch_customer(id, tenant_id, actor) do
     case Finance.get_canonical_customer(id,

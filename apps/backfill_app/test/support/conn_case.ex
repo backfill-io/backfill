@@ -24,11 +24,12 @@ defmodule BackfillWeb.ConnCase do
 
   using do
     quote do
+      use BackfillWeb, :verified_routes
+
+      # VerifiedRoutes sets @endpoint, so select the contract wrapper afterwards.
       @endpoint if String.contains?(Atom.to_string(__MODULE__), ".Api."),
                   do: BackfillWeb.OpenAPIContract,
                   else: BackfillWeb.Endpoint
-
-      use BackfillWeb, :verified_routes
 
       # Import conveniences for testing with connections
       import Plug.Conn

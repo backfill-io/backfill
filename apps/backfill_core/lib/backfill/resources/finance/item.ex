@@ -50,7 +50,8 @@ defmodule Backfill.Resources.Finance.Item do
   require Ash.Query
 
   @canonical_fields ~w(
-    name description sku type unit_label revenue_account_id expense_account_id
+    name description sku type unit_label quantity_on_hand reorder_point
+    revenue_account_id expense_account_id
     cogs_account_id preferred_vendor_id class_id subsidiary_id
   )a
 

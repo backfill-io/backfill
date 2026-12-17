@@ -3,14 +3,23 @@
 // Do not edit by hand. Run: pnpm --filter @backfill-io/api-client generate
 
 
+// A named interface lets downstream declarations refer to the empty variant.
+// The private symbol keeps "type" in detail usable as a narrowing check.
+declare const emptyObject: unique symbol;
+export interface EmptyObject {
+  readonly [emptyObject]?: never;
+}
+type NonEmptyArray<T> = [T, ...T[]];
+type AtLeastTwo<T> = [T, T, ...T[]];
+
 export interface Components {
   schemas: {
     AccountInput: {
+      account_id?: string;
       active?: boolean;
       code?: string;
       description?: string;
       name: string;
-      parent_name?: string;
       slot?: string;
       sub_type?: string;
       subsidiary_id?: string;
@@ -250,6 +259,7 @@ export interface Components {
       form_1099_type?: string;
       is_1099_eligible?: boolean;
       metadata?: Record<string, unknown>;
+      payment_account_id?: string;
       payment_date?: string;
       payment_method?: string;
       payment_method_details?: Record<string, unknown>;
@@ -311,7 +321,7 @@ export interface Components {
       vendor_id: string;
     };
     BillPaymentUpdateInput: {
-      allocations?: Array<{
+      allocations?: NonEmptyArray<{
         allocated_on?: string;
         allocation_id?: string;
         amount: string;
@@ -435,6 +445,7 @@ export interface Components {
         taxable_amount?: string;
         unit_amount?: string;
       }>;
+      memo?: string | null;
       metadata?: Record<string, unknown>;
       reason_code?: string;
       status: "open";
@@ -533,7 +544,6 @@ export interface Components {
       updated_at?: string;
     };
     CreditMemoUpdateInput: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected";
       currency?: string;
       customer_id?: string;
       dimensions?: Record<string, unknown>;
@@ -610,9 +620,9 @@ export interface Components {
         taxable_amount?: string;
         unit_amount?: string;
       }>;
+      memo?: string | null;
       metadata?: Record<string, unknown>;
       reason_code?: string;
-      status?: "open" | "partially_applied" | "applied";
       total_amount?: string;
     };
     CustomerInput: {
@@ -677,10 +687,6 @@ export interface Components {
       sales_rep_id?: string;
       shipping_address?: Record<string, unknown>;
       tax_exempt?: boolean;
-      tax_exempt_reason?: string;
-      tax_exempt_status?: "none" | "exempt" | "pending" | "reverse_charge";
-      tax_exemption_certificate?: Record<string, unknown>;
-      tax_ids?: Array<Record<string, unknown>>;
     };
     DeletedEnvelope: {
       deleted: true;
@@ -697,7 +703,6 @@ export interface Components {
       deposit_date?: string;
       deposit_to_account_code?: string;
       deposit_to_account_id: string;
-      dimensions?: Record<string, unknown>;
       document_number?: string;
       lines?: Array<{
         account_code?: string;
@@ -764,14 +769,10 @@ export interface Components {
       updated_at?: string;
     };
     DepositUpdateInput: {
-      cashback_account_id?: string;
       cashback_amount?: string;
-      cashback_memo?: string;
       currency?: string;
       deposit_date?: string;
-      deposit_to_account_code?: string;
       deposit_to_account_id?: string;
-      dimensions?: Record<string, unknown>;
       document_number?: string;
       lines?: Array<{
         account_code?: string;
@@ -794,8 +795,19 @@ export interface Components {
       }>;
       memo?: string;
       metadata?: Record<string, unknown>;
-      status?: "pending" | "deposited" | "void";
+      status?: "pending" | "deposited";
       total_amount?: string;
+    } | {
+      cashback_amount?: never;
+      currency?: never;
+      deposit_date?: never;
+      deposit_to_account_id?: never;
+      document_number?: never;
+      lines?: never;
+      memo?: never;
+      metadata?: never;
+      status: "void";
+      total_amount?: never;
     };
     ErrorResponse: {
       code: string;
@@ -985,79 +997,14 @@ export interface Components {
       category?: string;
       currency?: string;
       description?: string;
-      dimensions?: Record<string, unknown>;
       document_date?: string;
       effective_date?: string;
       expense_account_code?: string;
       expense_account_id?: string;
       expense_date?: string;
-      form_1099_type?: string;
-      is_1099_eligible?: boolean;
-      lines?: Array<{
-        amount?: string;
-        amount_includes_tax?: boolean;
-        class_id?: string;
-        description?: string;
-        detail?: {
-          account_id?: string;
-          basis_amount?: string;
-          class_id?: string;
-          discount_amount?: string;
-          discount_percent?: string;
-          item_id?: string;
-          location_id?: string;
-          metadata?: Record<string, unknown>;
-          product?: Record<string, unknown>;
-          quantity?: string;
-          sku?: string;
-          subtotal_amount?: string;
-          type: "item" | "discount" | "subtotal" | "description_only";
-          unit_amount?: string;
-        };
-        dimensions?: Record<string, unknown>;
-        expense_account_code?: string;
-        expense_account_id?: string;
-        line_key?: string;
-        line_number?: number;
-        line_type?: "product" | "service" | "discount" | "tax" | "shipping" | "subtotal" | "description_only";
-        location_id?: string;
-        metadata?: Record<string, unknown>;
-        quantity?: string;
-        tax_amount?: string;
-        tax_code?: string;
-        tax_details?: Array<{
-          allocation_ref?: string;
-          amount_includes_tax: boolean;
-          fulfillment_ref?: string;
-          jurisdiction_code?: string;
-          jurisdiction_level?: string;
-          jurisdiction_name?: string;
-          metadata?: Record<string, unknown>;
-          provider_detail_ref?: string;
-          provider_key?: string;
-          provider_tax_rate_ref?: string;
-          rate?: string;
-          ship_from_ref?: string;
-          ship_to_ref?: string;
-          tax_amount: string;
-          tax_code?: string;
-          tax_detail_ref: string;
-          tax_name?: string;
-          tax_type?: string;
-          taxability_reason?: string;
-          taxable_amount?: string;
-        }>;
-        tax_exempt_reason?: string;
-        tax_rate?: string;
-        tax_status?: "taxable" | "exempt" | "zero_rated" | "reverse_charge" | "not_applicable";
-        taxable_amount?: string;
-      }>;
       metadata?: Record<string, unknown>;
       payment_account_id?: string;
       payment_method?: string;
-      payment_method_details?: Record<string, unknown>;
-      payment_method_type?: "check" | "credit_card" | "ach" | "cash" | "wire" | "other";
-      status?: string;
       tax_amount?: string;
       vendor_id?: string;
       vendor_name?: string;
@@ -1452,7 +1399,7 @@ export interface Components {
       effective_date?: string;
       entry_date: string;
       entry_number?: string;
-      lines: Array<{
+      lines: AtLeastTwo<{
         account_code?: string;
         account_id: string;
         class_id?: string;
@@ -1487,10 +1434,12 @@ export interface Components {
       entry_number: string | null;
       functional_currency: string | null;
       functional_totals: {
+        available?: never;
         balanced: boolean;
         credits: string;
         currency: string | null;
         debits: string;
+        reason?: never;
       } | {
         available: false;
         balanced: null;
@@ -1552,7 +1501,7 @@ export interface Components {
       effective_date?: string;
       entry_date?: string;
       entry_number?: string;
-      lines?: Array<{
+      lines?: AtLeastTwo<{
         account_code?: string;
         account_id: string;
         class_id?: string;
@@ -1629,7 +1578,7 @@ export interface Components {
       memo?: string;
       metadata?: Record<string, unknown>;
       net_amount?: string;
-      occurred_at?: string;
+      occurred_at: string;
       payment_method?: string;
       payment_method_details?: Record<string, unknown>;
       payment_method_type?: "check" | "credit_card" | "ach" | "cash" | "wire" | "other";
@@ -1860,7 +1809,6 @@ export interface Components {
       expires_at?: string;
       issued_at?: string;
       metadata?: Record<string, unknown>;
-      status?: "draft" | "open" | "accepted" | "expired" | "void";
       total_amount?: string;
     };
     RecordEnvelope: {
@@ -2069,7 +2017,6 @@ export interface Components {
       settlement_currency?: string;
       shipping_address?: Record<string, unknown>;
       source_currency?: string;
-      status?: "pending" | "succeeded" | "failed" | "canceled";
       subsidiary_id?: string;
       subtotal?: string;
       tax_amount?: string;
@@ -2139,7 +2086,6 @@ export interface Components {
       total_amount?: string;
     };
     SalesReceiptInput: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       currency: string;
       customer_id?: string;
       deposit_to_account_code?: string;
@@ -2223,7 +2169,6 @@ export interface Components {
       revenue_account_id?: string;
       sales_rep_id?: string;
       ship_method?: string;
-      status?: string;
       total_amount: string;
     };
     SalesReceiptRecord: {
@@ -2324,15 +2269,9 @@ export interface Components {
       updated_at?: string;
     };
     SalesReceiptUpdateInput: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       currency?: string;
       customer_id?: string;
-      deposit_to_account_code?: string;
       deposit_to_account_id?: string;
-      dimensions?: Record<string, unknown>;
-      document_date?: string;
-      document_number?: string;
-      effective_date?: string;
       line_items?: Array<{
         account_code?: string;
         account_id?: string;
@@ -2399,20 +2338,15 @@ export interface Components {
         taxable_amount?: string;
         unit_amount?: string;
       }>;
-      location_id?: string;
       memo?: string;
       metadata?: Record<string, unknown>;
-      payment_method?: string;
       receipt_date?: string;
-      register_id?: string;
       revenue_account_id?: string;
       sales_rep_id?: string;
       ship_method?: string;
-      status?: string;
       total_amount?: string;
     };
     VendorBillInput: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       bill_date?: string;
       currency: string;
       dimensions?: Record<string, unknown>;
@@ -2492,7 +2426,6 @@ export interface Components {
       }>;
       metadata?: Record<string, unknown>;
       purchase_order_id?: string;
-      status?: "draft" | "pending_approval" | "approved" | "rejected" | "void" | "open" | "paid" | "unpaid" | "partially_paid" | "overdue";
       total_amount: string;
       vendor_id: string;
     };
@@ -2535,7 +2468,7 @@ export interface Components {
           subtotal_amount?: string;
           type: "item" | "discount" | "subtotal" | "description_only";
           unit_amount?: string;
-        } | Record<string, never>;
+        } | EmptyObject;
         dimensions?: Record<string, unknown>;
         discount_amount?: string;
         line_key?: string;
@@ -2589,87 +2522,13 @@ export interface Components {
       vendor_id: string;
     };
     VendorBillUpdateInput: {
-      approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       bill_date?: string;
       currency?: string;
-      dimensions?: Record<string, unknown>;
       document_date?: string;
       document_number?: string;
       due_date?: string;
       effective_date?: string;
-      form_1099_type?: string;
-      is_1099_eligible?: boolean;
-      lines?: Array<{
-        account_code?: string;
-        account_id?: string;
-        amount?: string;
-        amount_includes_tax?: boolean;
-        billable?: boolean;
-        class_id?: string;
-        currency?: string;
-        customer_id?: string;
-        description?: string;
-        detail?: {
-          account_id?: string;
-          basis_amount?: string;
-          class_id?: string;
-          discount_amount?: string;
-          discount_percent?: string;
-          item_id?: string;
-          location_id?: string;
-          metadata?: Record<string, unknown>;
-          product?: Record<string, unknown>;
-          quantity?: string;
-          sku?: string;
-          subtotal_amount?: string;
-          type: "item" | "discount" | "subtotal" | "description_only";
-          unit_amount?: string;
-        };
-        dimensions?: Record<string, unknown>;
-        discount_amount?: string;
-        line_key?: string;
-        line_number?: number;
-        line_ref?: string;
-        line_type?: "product" | "service" | "discount" | "tax" | "shipping" | "subtotal" | "description_only";
-        location_id?: string;
-        metadata?: Record<string, unknown>;
-        product?: Record<string, unknown>;
-        product_id?: string;
-        quantity?: string;
-        sku?: string;
-        tax_amount?: string;
-        tax_code?: string;
-        tax_details?: Array<{
-          allocation_ref?: string;
-          amount_includes_tax: boolean;
-          fulfillment_ref?: string;
-          jurisdiction_code?: string;
-          jurisdiction_level?: string;
-          jurisdiction_name?: string;
-          metadata?: Record<string, unknown>;
-          provider_detail_ref?: string;
-          provider_key?: string;
-          provider_tax_rate_ref?: string;
-          rate?: string;
-          ship_from_ref?: string;
-          ship_to_ref?: string;
-          tax_amount: string;
-          tax_code?: string;
-          tax_detail_ref: string;
-          tax_name?: string;
-          tax_type?: string;
-          taxability_reason?: string;
-          taxable_amount?: string;
-        }>;
-        tax_exempt_reason?: string;
-        tax_rate?: string;
-        tax_status?: "taxable" | "exempt" | "zero_rated" | "reverse_charge" | "not_applicable";
-        taxable_amount?: string;
-        unit_amount?: string;
-      }>;
       metadata?: Record<string, unknown>;
-      purchase_order_id?: string;
-      status?: "draft" | "pending_approval" | "approved" | "rejected" | "void" | "open" | "paid" | "unpaid" | "partially_paid" | "overdue";
       total_amount?: string;
       vendor_id?: string;
     };
@@ -2775,7 +2634,6 @@ export interface Components {
       metadata?: Record<string, unknown>;
       name?: string;
       phone?: string;
-      tax_ids?: Array<Record<string, unknown>>;
     };
   };
 }
@@ -2919,18 +2777,7 @@ export interface OperationMap {
       "Idempotency-Key"?: string;
     };
     body: {
-      accounts: Array<{
-        account_id?: string;
-        active?: boolean;
-        code?: string;
-        description?: string;
-        name: string;
-        parent_name?: string;
-        slot?: string;
-        sub_type?: string;
-        subsidiary_id?: string;
-        type: "asset" | "liability" | "equity" | "revenue" | "expense";
-      }>;
+      accounts: NonEmptyArray<ComponentSchemas["AccountInput"]>;
     };
     response: {
       data: {
@@ -2978,6 +2825,7 @@ export interface OperationMap {
     };
   };
 
+  /** @deprecated */
   confirmInvoice: {
     method: "POST";
     path: "/v1/invoices/{id}/confirm";
@@ -3303,23 +3151,23 @@ export interface OperationMap {
     };
     response: {
       data: {
-        active?: boolean;
-        created_at?: string | null;
-        end_date?: string | null;
-        end_type?: "never" | "on_date" | "after_count";
-        entity_type?: "invoice" | "vendor_bill";
-        id?: string;
-        last_run_at?: string | null;
-        max_occurrences?: number | null;
-        mode?: "scheduled" | "reminder";
-        name?: string;
-        next_run_at?: string | null;
-        occurrence_count?: number;
-        payload?: Record<string, unknown>;
-        schedule?: string;
-        schedule_label?: string;
-        start_date?: string | null;
-        updated_at?: string | null;
+        active: boolean;
+        created_at: string | null;
+        end_date: string | null;
+        end_type: "never" | "on_date" | "after_count";
+        entity_type: "invoice" | "vendor_bill";
+        id: string;
+        last_run_at: string | null;
+        max_occurrences: number | null;
+        mode: "scheduled" | "reminder";
+        name: string;
+        next_run_at: string | null;
+        occurrence_count: number;
+        payload: Record<string, unknown>;
+        schedule: string;
+        schedule_label: string;
+        start_date: string | null;
+        updated_at: string | null;
       };
       id: string;
       object: "recurring_template";
@@ -3437,16 +3285,16 @@ export interface OperationMap {
     };
     response: {
       data: {
-        created_at?: string;
-        description?: string | null;
-        event_types?: Array<string>;
-        last_failure_at?: string | null;
-        last_success_at?: string | null;
-        secret?: string;
-        secret_prefix?: string;
-        status?: string;
-        updated_at?: string;
-        url?: string;
+        created_at: string;
+        description: string | null;
+        event_types: Array<string>;
+        last_failure_at: string | null;
+        last_success_at: string | null;
+        secret: string;
+        secret_prefix: string;
+        status: string;
+        updated_at: string;
+        url: string;
       };
       id: string;
       object: "webhook_endpoint";
@@ -3496,7 +3344,12 @@ export interface OperationMap {
       "Idempotency-Key"?: string;
     };
     body: never;
-    response: ComponentSchemas["DeletedEnvelope"];
+    response: {
+      deleted: true;
+      deletion_mode: "tombstoned";
+      id: string;
+      object: "bill_payment";
+    };
   };
 
   deleteCreditMemo: {
@@ -4678,7 +4531,7 @@ export interface OperationMap {
     };
   };
 
-  listAccount: {
+  listAccounts: {
     method: "GET";
     path: "/v1/accounts";
     pathParams: Record<string, never>;
@@ -4756,7 +4609,7 @@ export interface OperationMap {
     };
   };
 
-  listBankAccount: {
+  listBankAccounts: {
     method: "GET";
     path: "/v1/bank/accounts";
     pathParams: Record<string, never>;
@@ -4773,31 +4626,6 @@ export interface OperationMap {
         data: ComponentSchemas["BankAccountRecord"];
         id: string;
         object: "bank_account";
-      }>;
-      object: "list";
-      pagination: ComponentSchemas["Pagination"];
-    };
-  };
-
-  listBankTransaction: {
-    method: "GET";
-    path: "/v1/bank/transactions";
-    pathParams: Record<string, never>;
-    query: {
-      limit?: number;
-      page?: number;
-      sort?: string;
-      bank_account_id?: string;
-      start_date?: string;
-      end_date?: string;
-      status?: "pending" | "posted" | "reconciled" | "excluded";
-    };
-    body: never;
-    response: {
-      data: Array<{
-        data: ComponentSchemas["BankTransactionRecord"];
-        id: string;
-        object: "bank_transaction";
       }>;
       object: "list";
       pagination: ComponentSchemas["Pagination"];
@@ -4837,7 +4665,32 @@ export interface OperationMap {
     };
   };
 
-  listBankTransfer: {
+  listBankTransactions: {
+    method: "GET";
+    path: "/v1/bank/transactions";
+    pathParams: Record<string, never>;
+    query: {
+      limit?: number;
+      page?: number;
+      sort?: string;
+      bank_account_id?: string;
+      start_date?: string;
+      end_date?: string;
+      status?: "pending" | "posted" | "reconciled" | "excluded";
+    };
+    body: never;
+    response: {
+      data: Array<{
+        data: ComponentSchemas["BankTransactionRecord"];
+        id: string;
+        object: "bank_transaction";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
+  };
+
+  listBankTransfers: {
     method: "GET";
     path: "/v1/bank_transfers";
     pathParams: Record<string, never>;
@@ -4863,7 +4716,7 @@ export interface OperationMap {
     };
   };
 
-  listBillPayment: {
+  listBillPayments: {
     method: "GET";
     path: "/v1/bill_payments";
     pathParams: Record<string, never>;
@@ -4885,7 +4738,7 @@ export interface OperationMap {
     };
   };
 
-  listCreditMemo: {
+  listCreditMemos: {
     method: "GET";
     path: "/v1/credit_memos";
     pathParams: Record<string, never>;
@@ -4908,7 +4761,7 @@ export interface OperationMap {
     };
   };
 
-  listCustomer: {
+  listCustomers: {
     method: "GET";
     path: "/v1/customers";
     pathParams: Record<string, never>;
@@ -4956,7 +4809,7 @@ export interface OperationMap {
     };
   };
 
-  listDeposit: {
+  listDeposits: {
     method: "GET";
     path: "/v1/deposits";
     pathParams: Record<string, never>;
@@ -4980,7 +4833,7 @@ export interface OperationMap {
     };
   };
 
-  listExpense: {
+  listExpenses: {
     method: "GET";
     path: "/v1/expenses";
     pathParams: Record<string, never>;
@@ -5004,7 +4857,7 @@ export interface OperationMap {
     };
   };
 
-  listInvoice: {
+  listInvoices: {
     method: "GET";
     path: "/v1/invoices";
     pathParams: Record<string, never>;
@@ -5029,7 +4882,7 @@ export interface OperationMap {
     };
   };
 
-  listItem: {
+  listItems: {
     method: "GET";
     path: "/v1/items";
     pathParams: Record<string, never>;
@@ -5052,7 +4905,7 @@ export interface OperationMap {
     };
   };
 
-  listJournalEntry: {
+  listJournalEntries: {
     method: "GET";
     path: "/v1/journal_entries";
     pathParams: Record<string, never>;
@@ -5076,7 +4929,7 @@ export interface OperationMap {
     };
   };
 
-  listPayment: {
+  listPayments: {
     method: "GET";
     path: "/v1/payments";
     pathParams: Record<string, never>;
@@ -5129,7 +4982,7 @@ export interface OperationMap {
     };
   };
 
-  listPurchaseOrder: {
+  listPurchaseOrders: {
     method: "GET";
     path: "/v1/purchase_orders";
     pathParams: Record<string, never>;
@@ -5154,7 +5007,7 @@ export interface OperationMap {
     };
   };
 
-  listQuote: {
+  listQuotes: {
     method: "GET";
     path: "/v1/quotes";
     pathParams: Record<string, never>;
@@ -5195,23 +5048,23 @@ export interface OperationMap {
     response: {
       data: Array<{
         data: {
-          active?: boolean;
-          created_at?: string | null;
-          end_date?: string | null;
-          end_type?: "never" | "on_date" | "after_count";
-          entity_type?: "invoice" | "vendor_bill";
-          id?: string;
-          last_run_at?: string | null;
-          max_occurrences?: number | null;
-          mode?: "scheduled" | "reminder";
-          name?: string;
-          next_run_at?: string | null;
-          occurrence_count?: number;
-          payload?: Record<string, unknown>;
-          schedule?: string;
-          schedule_label?: string;
-          start_date?: string | null;
-          updated_at?: string | null;
+          active: boolean;
+          created_at: string | null;
+          end_date: string | null;
+          end_type: "never" | "on_date" | "after_count";
+          entity_type: "invoice" | "vendor_bill";
+          id: string;
+          last_run_at: string | null;
+          max_occurrences: number | null;
+          mode: "scheduled" | "reminder";
+          name: string;
+          next_run_at: string | null;
+          occurrence_count: number;
+          payload: Record<string, unknown>;
+          schedule: string;
+          schedule_label: string;
+          start_date: string | null;
+          updated_at: string | null;
         };
         id: string;
         object: "recurring_template";
@@ -5226,7 +5079,7 @@ export interface OperationMap {
     };
   };
 
-  listRefundReceipt: {
+  listRefundReceipts: {
     method: "GET";
     path: "/v1/refund_receipts";
     pathParams: Record<string, never>;
@@ -5252,7 +5105,7 @@ export interface OperationMap {
     };
   };
 
-  listSalesOrder: {
+  listSalesOrders: {
     method: "GET";
     path: "/v1/sales_orders";
     pathParams: Record<string, never>;
@@ -5277,7 +5130,7 @@ export interface OperationMap {
     };
   };
 
-  listSalesReceipt: {
+  listSalesReceipts: {
     method: "GET";
     path: "/v1/sales_receipts";
     pathParams: Record<string, never>;
@@ -5299,29 +5152,7 @@ export interface OperationMap {
     };
   };
 
-  listVendor: {
-    method: "GET";
-    path: "/v1/vendors";
-    pathParams: Record<string, never>;
-    query: {
-      limit?: number;
-      page?: number;
-      sort?: string;
-      name?: string;
-    };
-    body: never;
-    response: {
-      data: Array<{
-        data: ComponentSchemas["VendorRecord"];
-        id: string;
-        object: "vendor";
-      }>;
-      object: "list";
-      pagination: ComponentSchemas["Pagination"];
-    };
-  };
-
-  listVendorBill: {
+  listVendorBills: {
     method: "GET";
     path: "/v1/vendor_bills";
     pathParams: Record<string, never>;
@@ -5343,7 +5174,7 @@ export interface OperationMap {
     };
   };
 
-  listVendorCredit: {
+  listVendorCredits: {
     method: "GET";
     path: "/v1/vendor_credits";
     pathParams: Record<string, never>;
@@ -5370,6 +5201,28 @@ export interface OperationMap {
     };
   };
 
+  listVendors: {
+    method: "GET";
+    path: "/v1/vendors";
+    pathParams: Record<string, never>;
+    query: {
+      limit?: number;
+      page?: number;
+      sort?: string;
+      name?: string;
+    };
+    body: never;
+    response: {
+      data: Array<{
+        data: ComponentSchemas["VendorRecord"];
+        id: string;
+        object: "vendor";
+      }>;
+      object: "list";
+      pagination: ComponentSchemas["Pagination"];
+    };
+  };
+
   listWebhookEndpoints: {
     method: "GET";
     path: "/v1/webhook_endpoints";
@@ -5383,15 +5236,15 @@ export interface OperationMap {
     response: {
       data: Array<{
         data: {
-          created_at?: string;
-          description?: string | null;
-          event_types?: Array<string>;
-          last_failure_at?: string | null;
-          last_success_at?: string | null;
-          secret_prefix?: string;
-          status?: string;
-          updated_at?: string;
-          url?: string;
+          created_at: string;
+          description: string | null;
+          event_types: Array<string>;
+          last_failure_at: string | null;
+          last_success_at: string | null;
+          secret_prefix: string;
+          status: string;
+          updated_at: string;
+          url: string;
         };
         id: string;
         object: "webhook_endpoint";
@@ -5406,7 +5259,7 @@ export interface OperationMap {
     };
   };
 
-  mark_paidInvoice: {
+  markPaidInvoice: {
     method: "POST";
     path: "/v1/invoices/{id}/mark_paid";
     pathParams: {
@@ -6123,82 +5976,354 @@ export type OperationQuery<K extends OperationId> = OperationMap[K]["query"];
 export type OperationBody<K extends OperationId> = OperationMap[K]["body"];
 export type OperationResponse<K extends OperationId> = OperationMap[K]["response"];
 
+// Each canonical operation has exactly one resource method.
+export const resourceOperations = {
+  accounts: {
+    bulkCreate: "bulkCreateAccounts",
+    create: "createAccount",
+    get: "getAccount",
+    list: "listAccounts",
+    update: "updateAccount",
+  },
+  attachments: {
+    create: "createAttachment",
+    delete: "deleteAttachment",
+    download: "downloadAttachment",
+    get: "getAttachment",
+    list: "listAttachments",
+  },
+  bankAccounts: {
+    get: "getBankAccount",
+    list: "listBankAccounts",
+    sync: "syncBankAccount",
+  },
+  bankTransactions: {
+    batchCategorize: "batchCategorizeBankTransactions",
+    categorize: "categorizeBankTransaction",
+    get: "getBankTransaction",
+    list: "listBankTransactions",
+    listMatches: "listBankTransactionMatches",
+    listPending: "listPendingBankTransactions",
+    reconcile: "reconcileBankTransaction",
+    unreconcile: "unreconcileBankTransaction",
+  },
+  bankTransfers: {
+    create: "createBankTransfer",
+    delete: "deleteBankTransfer",
+    get: "getBankTransfer",
+    list: "listBankTransfers",
+    update: "updateBankTransfer",
+  },
+  billPayments: {
+    create: "createBillPayment",
+    delete: "deleteBillPayment",
+    get: "getBillPayment",
+    list: "listBillPayments",
+    update: "updateBillPayment",
+  },
+  creditMemos: {
+    approve: "approveCreditMemo",
+    create: "createCreditMemo",
+    delete: "deleteCreditMemo",
+    get: "getCreditMemo",
+    list: "listCreditMemos",
+    reject: "rejectCreditMemo",
+    submit: "submitCreditMemo",
+    update: "updateCreditMemo",
+    void: "voidCreditMemo",
+  },
+  customers: {
+    create: "createCustomer",
+    delete: "deleteCustomer",
+    get: "getCustomer",
+    list: "listCustomers",
+    update: "updateCustomer",
+  },
+  datasets: {
+    export: "exportDataset",
+    get: "getDataset",
+    list: "listDatasets",
+    query: "queryDatasetData",
+  },
+  deposits: {
+    create: "createDeposit",
+    delete: "deleteDeposit",
+    get: "getDeposit",
+    list: "listDeposits",
+    update: "updateDeposit",
+  },
+  expenses: {
+    approve: "approveExpense",
+    create: "createExpense",
+    delete: "deleteExpense",
+    get: "getExpense",
+    list: "listExpenses",
+    reject: "rejectExpense",
+    submit: "submitExpense",
+    update: "updateExpense",
+    void: "voidExpense",
+  },
+  invoices: {
+    approve: "approveInvoice",
+    /** @deprecated */
+    confirm: "confirmInvoice",
+    create: "createInvoice",
+    delete: "deleteInvoice",
+    get: "getInvoice",
+    list: "listInvoices",
+    markPaid: "markPaidInvoice",
+    reject: "rejectInvoice",
+    submit: "submitInvoice",
+    update: "updateInvoice",
+    void: "voidInvoice",
+  },
+  items: {
+    create: "createItem",
+    delete: "deleteItem",
+    get: "getItem",
+    list: "listItems",
+    update: "updateItem",
+  },
+  journalEntries: {
+    confirm: "confirmJournalEntry",
+    create: "createJournalEntry",
+    delete: "deleteJournalEntry",
+    get: "getJournalEntry",
+    list: "listJournalEntries",
+    update: "updateJournalEntry",
+    updateMemo: "updateJournalEntryMemo",
+  },
+  payments: {
+    confirm: "confirmPayment",
+    create: "createPayment",
+    get: "getPayment",
+    list: "listPayments",
+  },
+  purchaseOrders: {
+    create: "createPurchaseOrder",
+    delete: "deletePurchaseOrder",
+    get: "getPurchaseOrder",
+    list: "listPurchaseOrders",
+    update: "updatePurchaseOrder",
+  },
+  quotes: {
+    create: "createQuote",
+    delete: "deleteQuote",
+    get: "getQuote",
+    list: "listQuotes",
+    update: "updateQuote",
+  },
+  recurringTemplates: {
+    create: "createRecurringTemplate",
+    list: "listRecurringTemplates",
+  },
+  refundReceipts: {
+    create: "createRefundReceipt",
+    delete: "deleteRefundReceipt",
+    get: "getRefundReceipt",
+    list: "listRefundReceipts",
+    update: "updateRefundReceipt",
+  },
+  reports: {
+    exportBalanceSheet: "exportBalanceSheet",
+    exportBalanceSheetPdf: "exportBalanceSheetPdf",
+    exportCashFlow: "exportCashFlow",
+    exportCashFlowPdf: "exportCashFlowPdf",
+    exportIncomeStatement: "exportIncomeStatement",
+    exportIncomeStatementPdf: "exportIncomeStatementPdf",
+    exportTrialBalance: "exportTrialBalance",
+    getBalanceSheet: "getBalanceSheet",
+    getCashFlow: "getCashFlow",
+    getIncomeStatement: "getIncomeStatement",
+    getTrialBalance: "getTrialBalance",
+  },
+  salesOrders: {
+    create: "createSalesOrder",
+    delete: "deleteSalesOrder",
+    get: "getSalesOrder",
+    list: "listSalesOrders",
+    update: "updateSalesOrder",
+  },
+  salesReceipts: {
+    approve: "approveSalesReceipt",
+    create: "createSalesReceipt",
+    delete: "deleteSalesReceipt",
+    get: "getSalesReceipt",
+    list: "listSalesReceipts",
+    reject: "rejectSalesReceipt",
+    submit: "submitSalesReceipt",
+    update: "updateSalesReceipt",
+    void: "voidSalesReceipt",
+  },
+  vendorBills: {
+    approve: "approveVendorBill",
+    create: "createVendorBill",
+    delete: "deleteVendorBill",
+    get: "getVendorBill",
+    list: "listVendorBills",
+    reject: "rejectVendorBill",
+    submit: "submitVendorBill",
+    update: "updateVendorBill",
+    void: "voidVendorBill",
+  },
+  vendorCredits: {
+    create: "createVendorCredit",
+    delete: "deleteVendorCredit",
+    get: "getVendorCredit",
+    list: "listVendorCredits",
+    update: "updateVendorCredit",
+  },
+  vendors: {
+    create: "createVendor",
+    delete: "deleteVendor",
+    get: "getVendor",
+    list: "listVendors",
+    update: "updateVendor",
+  },
+  webhookEndpoints: {
+    create: "createWebhookEndpoint",
+    delete: "deleteWebhookEndpoint",
+    list: "listWebhookEndpoints",
+  },
+} as const satisfies Record<string, Record<string, OperationId>>;
+
+type ResourceName = keyof typeof resourceOperations;
+
+/** @internal Resource accessors for BackfillApiClient. */
+export abstract class GeneratedResources<Groups extends Record<ResourceName, unknown>> {
+  protected abstract bindResource<R extends ResourceName>(name: R): Groups[R];
+
+  get accounts() { return this.bindResource("accounts"); }
+  get attachments() { return this.bindResource("attachments"); }
+  get bankAccounts() { return this.bindResource("bankAccounts"); }
+  get bankTransactions() { return this.bindResource("bankTransactions"); }
+  get bankTransfers() { return this.bindResource("bankTransfers"); }
+  get billPayments() { return this.bindResource("billPayments"); }
+  get creditMemos() { return this.bindResource("creditMemos"); }
+  get customers() { return this.bindResource("customers"); }
+  get datasets() { return this.bindResource("datasets"); }
+  get deposits() { return this.bindResource("deposits"); }
+  get expenses() { return this.bindResource("expenses"); }
+  get invoices() { return this.bindResource("invoices"); }
+  get items() { return this.bindResource("items"); }
+  get journalEntries() { return this.bindResource("journalEntries"); }
+  get payments() { return this.bindResource("payments"); }
+  get purchaseOrders() { return this.bindResource("purchaseOrders"); }
+  get quotes() { return this.bindResource("quotes"); }
+  get recurringTemplates() { return this.bindResource("recurringTemplates"); }
+  get refundReceipts() { return this.bindResource("refundReceipts"); }
+  get reports() { return this.bindResource("reports"); }
+  get salesOrders() { return this.bindResource("salesOrders"); }
+  get salesReceipts() { return this.bindResource("salesReceipts"); }
+  get vendorBills() { return this.bindResource("vendorBills"); }
+  get vendorCredits() { return this.bindResource("vendorCredits"); }
+  get vendors() { return this.bindResource("vendors"); }
+  get webhookEndpoints() { return this.bindResource("webhookEndpoints"); }
+}
+
+// Keep older call sites working without adding duplicate routes to operations.
+export const operationAliases = {
+  "listAccount": "listAccounts",
+  "listBankAccount": "listBankAccounts",
+  "listBankTransaction": "listBankTransactions",
+  "listBankTransfer": "listBankTransfers",
+  "listBillPayment": "listBillPayments",
+  "listCreditMemo": "listCreditMemos",
+  "listCustomer": "listCustomers",
+  "listDeposit": "listDeposits",
+  "listExpense": "listExpenses",
+  "listInvoice": "listInvoices",
+  "listItem": "listItems",
+  "listJournalEntry": "listJournalEntries",
+  "listPayment": "listPayments",
+  "listPurchaseOrder": "listPurchaseOrders",
+  "listQuote": "listQuotes",
+  "listRefundReceipt": "listRefundReceipts",
+  "listSalesOrder": "listSalesOrders",
+  "listSalesReceipt": "listSalesReceipts",
+  "listVendorBill": "listVendorBills",
+  "listVendorCredit": "listVendorCredits",
+  "listVendor": "listVendors",
+  "mark_paidInvoice": "markPaidInvoice"
+} as const satisfies Record<string, OperationId>;
+
 export const operations = {
-  approveCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/approve" },
-  approveExpense: { method: "POST", path: "/v1/expenses/{id}/approve" },
-  approveInvoice: { method: "POST", path: "/v1/invoices/{id}/approve" },
-  approveSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/approve" },
-  approveVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/approve" },
-  batchCategorizeBankTransactions: { method: "POST", path: "/v1/bank/transactions/batch" },
-  bulkCreateAccounts: { method: "POST", path: "/v1/accounts/bulk" },
-  categorizeBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/categorize" },
-  confirmInvoice: { method: "POST", path: "/v1/invoices/{id}/confirm" },
-  confirmJournalEntry: { method: "POST", path: "/v1/journal_entries/{id}/confirm" },
-  confirmPayment: { method: "POST", path: "/v1/payments/{id}/confirm" },
-  createAccount: { method: "POST", path: "/v1/accounts" },
-  createAttachment: { method: "POST", path: "/v1/attachments" },
-  createBankTransfer: { method: "POST", path: "/v1/bank_transfers" },
-  createBillPayment: { method: "POST", path: "/v1/bill_payments" },
-  createCreditMemo: { method: "POST", path: "/v1/credit_memos" },
-  createCustomer: { method: "POST", path: "/v1/customers" },
-  createDeposit: { method: "POST", path: "/v1/deposits" },
-  createExpense: { method: "POST", path: "/v1/expenses" },
-  createInvoice: { method: "POST", path: "/v1/invoices" },
-  createItem: { method: "POST", path: "/v1/items" },
-  createJournalEntry: { method: "POST", path: "/v1/journal_entries" },
-  createPayment: { method: "POST", path: "/v1/payments" },
-  createPurchaseOrder: { method: "POST", path: "/v1/purchase_orders" },
-  createQuote: { method: "POST", path: "/v1/quotes" },
-  createRecurringTemplate: { method: "POST", path: "/v1/recurring_templates" },
-  createRefundReceipt: { method: "POST", path: "/v1/refund_receipts" },
-  createSalesOrder: { method: "POST", path: "/v1/sales_orders" },
-  createSalesReceipt: { method: "POST", path: "/v1/sales_receipts" },
-  createVendor: { method: "POST", path: "/v1/vendors" },
-  createVendorBill: { method: "POST", path: "/v1/vendor_bills" },
-  createVendorCredit: { method: "POST", path: "/v1/vendor_credits" },
-  createWebhookEndpoint: { method: "POST", path: "/v1/webhook_endpoints" },
-  deleteAttachment: { method: "DELETE", path: "/v1/attachments/{id}" },
-  deleteBankTransfer: { method: "DELETE", path: "/v1/bank_transfers/{id}" },
-  deleteBillPayment: { method: "DELETE", path: "/v1/bill_payments/{id}" },
-  deleteCreditMemo: { method: "DELETE", path: "/v1/credit_memos/{id}" },
+  approveCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/approve", idempotency: "optional" },
+  approveExpense: { method: "POST", path: "/v1/expenses/{id}/approve", idempotency: "optional" },
+  approveInvoice: { method: "POST", path: "/v1/invoices/{id}/approve", idempotency: "optional" },
+  approveSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/approve", idempotency: "optional" },
+  approveVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/approve", idempotency: "optional" },
+  batchCategorizeBankTransactions: { method: "POST", path: "/v1/bank/transactions/batch", idempotency: "optional", body: "required" },
+  bulkCreateAccounts: { method: "POST", path: "/v1/accounts/bulk", idempotency: "optional", body: "required" },
+  categorizeBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/categorize", idempotency: "optional", body: "required" },
+  /** @deprecated */
+  confirmInvoice: { method: "POST", path: "/v1/invoices/{id}/confirm", idempotency: "optional" },
+  confirmJournalEntry: { method: "POST", path: "/v1/journal_entries/{id}/confirm", idempotency: "required", body: "optional" },
+  confirmPayment: { method: "POST", path: "/v1/payments/{id}/confirm", idempotency: "optional" },
+  createAccount: { method: "POST", path: "/v1/accounts", idempotency: "optional", body: "required" },
+  createAttachment: { method: "POST", path: "/v1/attachments", idempotency: "optional", body: "required" },
+  createBankTransfer: { method: "POST", path: "/v1/bank_transfers", idempotency: "optional", body: "required" },
+  createBillPayment: { method: "POST", path: "/v1/bill_payments", idempotency: "optional", body: "required" },
+  createCreditMemo: { method: "POST", path: "/v1/credit_memos", idempotency: "optional", body: "required" },
+  createCustomer: { method: "POST", path: "/v1/customers", idempotency: "optional", body: "required" },
+  createDeposit: { method: "POST", path: "/v1/deposits", idempotency: "optional", body: "required" },
+  createExpense: { method: "POST", path: "/v1/expenses", idempotency: "optional", body: "required" },
+  createInvoice: { method: "POST", path: "/v1/invoices", idempotency: "optional", body: "required" },
+  createItem: { method: "POST", path: "/v1/items", idempotency: "optional", body: "required" },
+  createJournalEntry: { method: "POST", path: "/v1/journal_entries", idempotency: "required", body: "required" },
+  createPayment: { method: "POST", path: "/v1/payments", idempotency: "optional", body: "required" },
+  createPurchaseOrder: { method: "POST", path: "/v1/purchase_orders", idempotency: "optional", body: "required" },
+  createQuote: { method: "POST", path: "/v1/quotes", idempotency: "optional", body: "required" },
+  createRecurringTemplate: { method: "POST", path: "/v1/recurring_templates", idempotency: "optional", body: "required" },
+  createRefundReceipt: { method: "POST", path: "/v1/refund_receipts", idempotency: "optional", body: "required" },
+  createSalesOrder: { method: "POST", path: "/v1/sales_orders", idempotency: "optional", body: "required" },
+  createSalesReceipt: { method: "POST", path: "/v1/sales_receipts", idempotency: "optional", body: "required" },
+  createVendor: { method: "POST", path: "/v1/vendors", idempotency: "optional", body: "required" },
+  createVendorBill: { method: "POST", path: "/v1/vendor_bills", idempotency: "optional", body: "required" },
+  createVendorCredit: { method: "POST", path: "/v1/vendor_credits", idempotency: "optional", body: "required" },
+  createWebhookEndpoint: { method: "POST", path: "/v1/webhook_endpoints", idempotency: "optional", body: "required" },
+  deleteAttachment: { method: "DELETE", path: "/v1/attachments/{id}", query: "required" },
+  deleteBankTransfer: { method: "DELETE", path: "/v1/bank_transfers/{id}", idempotency: "optional" },
+  deleteBillPayment: { method: "DELETE", path: "/v1/bill_payments/{id}", idempotency: "optional" },
+  deleteCreditMemo: { method: "DELETE", path: "/v1/credit_memos/{id}", idempotency: "optional" },
   deleteCustomer: { method: "DELETE", path: "/v1/customers/{id}" },
-  deleteDeposit: { method: "DELETE", path: "/v1/deposits/{id}" },
-  deleteExpense: { method: "DELETE", path: "/v1/expenses/{id}" },
-  deleteInvoice: { method: "DELETE", path: "/v1/invoices/{id}" },
+  deleteDeposit: { method: "DELETE", path: "/v1/deposits/{id}", idempotency: "optional" },
+  deleteExpense: { method: "DELETE", path: "/v1/expenses/{id}", idempotency: "optional" },
+  deleteInvoice: { method: "DELETE", path: "/v1/invoices/{id}", idempotency: "optional" },
   deleteItem: { method: "DELETE", path: "/v1/items/{id}" },
-  deleteJournalEntry: { method: "DELETE", path: "/v1/journal_entries/{id}" },
+  deleteJournalEntry: { method: "DELETE", path: "/v1/journal_entries/{id}", idempotency: "required" },
   deletePurchaseOrder: { method: "DELETE", path: "/v1/purchase_orders/{id}" },
   deleteQuote: { method: "DELETE", path: "/v1/quotes/{id}" },
-  deleteRefundReceipt: { method: "DELETE", path: "/v1/refund_receipts/{id}" },
+  deleteRefundReceipt: { method: "DELETE", path: "/v1/refund_receipts/{id}", idempotency: "optional" },
   deleteSalesOrder: { method: "DELETE", path: "/v1/sales_orders/{id}" },
-  deleteSalesReceipt: { method: "DELETE", path: "/v1/sales_receipts/{id}" },
+  deleteSalesReceipt: { method: "DELETE", path: "/v1/sales_receipts/{id}", idempotency: "optional" },
   deleteVendor: { method: "DELETE", path: "/v1/vendors/{id}" },
-  deleteVendorBill: { method: "DELETE", path: "/v1/vendor_bills/{id}" },
-  deleteVendorCredit: { method: "DELETE", path: "/v1/vendor_credits/{id}" },
+  deleteVendorBill: { method: "DELETE", path: "/v1/vendor_bills/{id}", idempotency: "optional" },
+  deleteVendorCredit: { method: "DELETE", path: "/v1/vendor_credits/{id}", idempotency: "optional" },
   deleteWebhookEndpoint: { method: "DELETE", path: "/v1/webhook_endpoints/{id}" },
-  downloadAttachment: { method: "GET", path: "/v1/attachments/{id}/download", binary: true },
-  exportBalanceSheet: { method: "POST", path: "/v1/reports/balance_sheet/export" },
-  exportBalanceSheetPdf: { method: "POST", path: "/v1/reports/balance_sheet/export_pdf" },
-  exportCashFlow: { method: "POST", path: "/v1/reports/cash_flow/export" },
-  exportCashFlowPdf: { method: "POST", path: "/v1/reports/cash_flow/export_pdf" },
-  exportDataset: { method: "POST", path: "/v1/datasets/{id}/export" },
-  exportIncomeStatement: { method: "POST", path: "/v1/reports/income_statement/export" },
-  exportIncomeStatementPdf: { method: "POST", path: "/v1/reports/income_statement/export_pdf" },
-  exportTrialBalance: { method: "POST", path: "/v1/reports/trial_balance/export" },
+  downloadAttachment: { method: "GET", path: "/v1/attachments/{id}/download", binary: true, query: "required" },
+  exportBalanceSheet: { method: "POST", path: "/v1/reports/balance_sheet/export", idempotency: "optional", query: "required" },
+  exportBalanceSheetPdf: { method: "POST", path: "/v1/reports/balance_sheet/export_pdf", idempotency: "optional", query: "required" },
+  exportCashFlow: { method: "POST", path: "/v1/reports/cash_flow/export", idempotency: "optional", query: "required" },
+  exportCashFlowPdf: { method: "POST", path: "/v1/reports/cash_flow/export_pdf", idempotency: "optional", query: "required" },
+  exportDataset: { method: "POST", path: "/v1/datasets/{id}/export", idempotency: "optional" },
+  exportIncomeStatement: { method: "POST", path: "/v1/reports/income_statement/export", idempotency: "optional", query: "required" },
+  exportIncomeStatementPdf: { method: "POST", path: "/v1/reports/income_statement/export_pdf", idempotency: "optional", query: "required" },
+  exportTrialBalance: { method: "POST", path: "/v1/reports/trial_balance/export", idempotency: "optional", query: "required" },
   getAccount: { method: "GET", path: "/v1/accounts/{id}" },
-  getAttachment: { method: "GET", path: "/v1/attachments/{id}" },
-  getBalanceSheet: { method: "GET", path: "/v1/reports/balance_sheet" },
+  getAttachment: { method: "GET", path: "/v1/attachments/{id}", query: "required" },
+  getBalanceSheet: { method: "GET", path: "/v1/reports/balance_sheet", query: "required" },
   getBankAccount: { method: "GET", path: "/v1/bank/accounts/{id}" },
   getBankTransaction: { method: "GET", path: "/v1/bank/transactions/{id}" },
   getBankTransfer: { method: "GET", path: "/v1/bank_transfers/{id}" },
   getBillPayment: { method: "GET", path: "/v1/bill_payments/{id}" },
-  getCashFlow: { method: "GET", path: "/v1/reports/cash_flow" },
+  getCashFlow: { method: "GET", path: "/v1/reports/cash_flow", query: "required" },
   getCreditMemo: { method: "GET", path: "/v1/credit_memos/{id}" },
   getCustomer: { method: "GET", path: "/v1/customers/{id}" },
   getDataset: { method: "GET", path: "/v1/datasets/{id}" },
   getDeposit: { method: "GET", path: "/v1/deposits/{id}" },
   getExpense: { method: "GET", path: "/v1/expenses/{id}" },
-  getIncomeStatement: { method: "GET", path: "/v1/reports/income_statement" },
+  getIncomeStatement: { method: "GET", path: "/v1/reports/income_statement", query: "required" },
   getInvoice: { method: "GET", path: "/v1/invoices/{id}" },
   getItem: { method: "GET", path: "/v1/items/{id}" },
   getJournalEntry: { method: "GET", path: "/v1/journal_entries/{id}" },
@@ -6208,80 +6333,83 @@ export const operations = {
   getRefundReceipt: { method: "GET", path: "/v1/refund_receipts/{id}" },
   getSalesOrder: { method: "GET", path: "/v1/sales_orders/{id}" },
   getSalesReceipt: { method: "GET", path: "/v1/sales_receipts/{id}" },
-  getTrialBalance: { method: "GET", path: "/v1/reports/trial_balance" },
+  getTrialBalance: { method: "GET", path: "/v1/reports/trial_balance", query: "required" },
   getVendor: { method: "GET", path: "/v1/vendors/{id}" },
   getVendorBill: { method: "GET", path: "/v1/vendor_bills/{id}" },
   getVendorCredit: { method: "GET", path: "/v1/vendor_credits/{id}" },
-  listAccount: { method: "GET", path: "/v1/accounts" },
-  listAttachments: { method: "GET", path: "/v1/attachments" },
-  listBankAccount: { method: "GET", path: "/v1/bank/accounts" },
-  listBankTransaction: { method: "GET", path: "/v1/bank/transactions" },
+  listAccounts: { method: "GET", path: "/v1/accounts", query: "optional" },
+  listAttachments: { method: "GET", path: "/v1/attachments", query: "required" },
+  listBankAccounts: { method: "GET", path: "/v1/bank/accounts", query: "optional" },
   listBankTransactionMatches: { method: "GET", path: "/v1/bank/transactions/{id}/matches" },
-  listBankTransfer: { method: "GET", path: "/v1/bank_transfers" },
-  listBillPayment: { method: "GET", path: "/v1/bill_payments" },
-  listCreditMemo: { method: "GET", path: "/v1/credit_memos" },
-  listCustomer: { method: "GET", path: "/v1/customers" },
-  listDatasets: { method: "GET", path: "/v1/datasets" },
-  listDeposit: { method: "GET", path: "/v1/deposits" },
-  listExpense: { method: "GET", path: "/v1/expenses" },
-  listInvoice: { method: "GET", path: "/v1/invoices" },
-  listItem: { method: "GET", path: "/v1/items" },
-  listJournalEntry: { method: "GET", path: "/v1/journal_entries" },
-  listPayment: { method: "GET", path: "/v1/payments" },
-  listPendingBankTransactions: { method: "GET", path: "/v1/bank/transactions/pending" },
-  listPurchaseOrder: { method: "GET", path: "/v1/purchase_orders" },
-  listQuote: { method: "GET", path: "/v1/quotes" },
-  listRecurringTemplates: { method: "GET", path: "/v1/recurring_templates" },
-  listRefundReceipt: { method: "GET", path: "/v1/refund_receipts" },
-  listSalesOrder: { method: "GET", path: "/v1/sales_orders" },
-  listSalesReceipt: { method: "GET", path: "/v1/sales_receipts" },
-  listVendor: { method: "GET", path: "/v1/vendors" },
-  listVendorBill: { method: "GET", path: "/v1/vendor_bills" },
-  listVendorCredit: { method: "GET", path: "/v1/vendor_credits" },
-  listWebhookEndpoints: { method: "GET", path: "/v1/webhook_endpoints" },
-  mark_paidInvoice: { method: "POST", path: "/v1/invoices/{id}/mark_paid" },
-  queryDatasetData: { method: "GET", path: "/v1/datasets/{id}/data" },
-  reconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/reconcile" },
-  rejectCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/reject" },
-  rejectExpense: { method: "POST", path: "/v1/expenses/{id}/reject" },
-  rejectInvoice: { method: "POST", path: "/v1/invoices/{id}/reject" },
-  rejectSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/reject" },
-  rejectVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/reject" },
-  submitCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/submit" },
-  submitExpense: { method: "POST", path: "/v1/expenses/{id}/submit" },
-  submitInvoice: { method: "POST", path: "/v1/invoices/{id}/submit" },
-  submitSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/submit" },
-  submitVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/submit" },
-  syncBankAccount: { method: "POST", path: "/v1/bank/accounts/{id}/sync" },
-  unreconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/unreconcile" },
-  updateAccount: { method: "PUT", path: "/v1/accounts/{id}" },
-  updateBankTransfer: { method: "PUT", path: "/v1/bank_transfers/{id}" },
-  updateBillPayment: { method: "PUT", path: "/v1/bill_payments/{id}" },
-  updateCreditMemo: { method: "PUT", path: "/v1/credit_memos/{id}" },
-  updateCustomer: { method: "PUT", path: "/v1/customers/{id}" },
-  updateDeposit: { method: "PUT", path: "/v1/deposits/{id}" },
-  updateExpense: { method: "PUT", path: "/v1/expenses/{id}" },
-  updateInvoice: { method: "PUT", path: "/v1/invoices/{id}" },
-  updateItem: { method: "PUT", path: "/v1/items/{id}" },
-  updateJournalEntry: { method: "PUT", path: "/v1/journal_entries/{id}" },
-  updateJournalEntryMemo: { method: "PATCH", path: "/v1/journal_entries/{id}/memo" },
-  updatePurchaseOrder: { method: "PUT", path: "/v1/purchase_orders/{id}" },
-  updateQuote: { method: "PUT", path: "/v1/quotes/{id}" },
-  updateRefundReceipt: { method: "PUT", path: "/v1/refund_receipts/{id}" },
-  updateSalesOrder: { method: "PUT", path: "/v1/sales_orders/{id}" },
-  updateSalesReceipt: { method: "PUT", path: "/v1/sales_receipts/{id}" },
-  updateVendor: { method: "PUT", path: "/v1/vendors/{id}" },
-  updateVendorBill: { method: "PUT", path: "/v1/vendor_bills/{id}" },
-  updateVendorCredit: { method: "PUT", path: "/v1/vendor_credits/{id}" },
-  voidCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/void" },
-  voidExpense: { method: "POST", path: "/v1/expenses/{id}/void" },
-  voidInvoice: { method: "POST", path: "/v1/invoices/{id}/void" },
-  voidSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/void" },
-  voidVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/void" },
+  listBankTransactions: { method: "GET", path: "/v1/bank/transactions", query: "optional" },
+  listBankTransfers: { method: "GET", path: "/v1/bank_transfers", query: "optional" },
+  listBillPayments: { method: "GET", path: "/v1/bill_payments", query: "optional" },
+  listCreditMemos: { method: "GET", path: "/v1/credit_memos", query: "optional" },
+  listCustomers: { method: "GET", path: "/v1/customers", query: "optional" },
+  listDatasets: { method: "GET", path: "/v1/datasets", query: "optional" },
+  listDeposits: { method: "GET", path: "/v1/deposits", query: "optional" },
+  listExpenses: { method: "GET", path: "/v1/expenses", query: "optional" },
+  listInvoices: { method: "GET", path: "/v1/invoices", query: "optional" },
+  listItems: { method: "GET", path: "/v1/items", query: "optional" },
+  listJournalEntries: { method: "GET", path: "/v1/journal_entries", query: "optional" },
+  listPayments: { method: "GET", path: "/v1/payments", query: "optional" },
+  listPendingBankTransactions: { method: "GET", path: "/v1/bank/transactions/pending", query: "optional" },
+  listPurchaseOrders: { method: "GET", path: "/v1/purchase_orders", query: "optional" },
+  listQuotes: { method: "GET", path: "/v1/quotes", query: "optional" },
+  listRecurringTemplates: { method: "GET", path: "/v1/recurring_templates", query: "optional" },
+  listRefundReceipts: { method: "GET", path: "/v1/refund_receipts", query: "optional" },
+  listSalesOrders: { method: "GET", path: "/v1/sales_orders", query: "optional" },
+  listSalesReceipts: { method: "GET", path: "/v1/sales_receipts", query: "optional" },
+  listVendorBills: { method: "GET", path: "/v1/vendor_bills", query: "optional" },
+  listVendorCredits: { method: "GET", path: "/v1/vendor_credits", query: "optional" },
+  listVendors: { method: "GET", path: "/v1/vendors", query: "optional" },
+  listWebhookEndpoints: { method: "GET", path: "/v1/webhook_endpoints", query: "optional" },
+  markPaidInvoice: { method: "POST", path: "/v1/invoices/{id}/mark_paid", idempotency: "optional" },
+  queryDatasetData: { method: "GET", path: "/v1/datasets/{id}/data", query: "optional" },
+  reconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/reconcile", idempotency: "optional" },
+  rejectCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/reject", idempotency: "optional" },
+  rejectExpense: { method: "POST", path: "/v1/expenses/{id}/reject", idempotency: "optional" },
+  rejectInvoice: { method: "POST", path: "/v1/invoices/{id}/reject", idempotency: "optional" },
+  rejectSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/reject", idempotency: "optional" },
+  rejectVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/reject", idempotency: "optional" },
+  submitCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/submit", idempotency: "optional" },
+  submitExpense: { method: "POST", path: "/v1/expenses/{id}/submit", idempotency: "optional" },
+  submitInvoice: { method: "POST", path: "/v1/invoices/{id}/submit", idempotency: "optional" },
+  submitSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/submit", idempotency: "optional" },
+  submitVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/submit", idempotency: "optional" },
+  syncBankAccount: { method: "POST", path: "/v1/bank/accounts/{id}/sync", idempotency: "optional" },
+  unreconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/unreconcile", idempotency: "optional" },
+  updateAccount: { method: "PUT", path: "/v1/accounts/{id}", body: "required" },
+  updateBankTransfer: { method: "PUT", path: "/v1/bank_transfers/{id}", idempotency: "optional", body: "required" },
+  updateBillPayment: { method: "PUT", path: "/v1/bill_payments/{id}", idempotency: "optional", body: "required" },
+  updateCreditMemo: { method: "PUT", path: "/v1/credit_memos/{id}", idempotency: "optional", body: "required" },
+  updateCustomer: { method: "PUT", path: "/v1/customers/{id}", body: "required" },
+  updateDeposit: { method: "PUT", path: "/v1/deposits/{id}", idempotency: "optional", body: "required" },
+  updateExpense: { method: "PUT", path: "/v1/expenses/{id}", idempotency: "optional", body: "required" },
+  updateInvoice: { method: "PUT", path: "/v1/invoices/{id}", idempotency: "optional", body: "required" },
+  updateItem: { method: "PUT", path: "/v1/items/{id}", body: "required" },
+  updateJournalEntry: { method: "PUT", path: "/v1/journal_entries/{id}", idempotency: "required", body: "required" },
+  updateJournalEntryMemo: { method: "PATCH", path: "/v1/journal_entries/{id}/memo", idempotency: "required", body: "required" },
+  updatePurchaseOrder: { method: "PUT", path: "/v1/purchase_orders/{id}", body: "required" },
+  updateQuote: { method: "PUT", path: "/v1/quotes/{id}", body: "required" },
+  updateRefundReceipt: { method: "PUT", path: "/v1/refund_receipts/{id}", idempotency: "optional", body: "required" },
+  updateSalesOrder: { method: "PUT", path: "/v1/sales_orders/{id}", body: "required" },
+  updateSalesReceipt: { method: "PUT", path: "/v1/sales_receipts/{id}", idempotency: "optional", body: "required" },
+  updateVendor: { method: "PUT", path: "/v1/vendors/{id}", body: "required" },
+  updateVendorBill: { method: "PUT", path: "/v1/vendor_bills/{id}", idempotency: "optional", body: "required" },
+  updateVendorCredit: { method: "PUT", path: "/v1/vendor_credits/{id}", idempotency: "optional", body: "required" },
+  voidCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/void", idempotency: "optional" },
+  voidExpense: { method: "POST", path: "/v1/expenses/{id}/void", idempotency: "optional" },
+  voidInvoice: { method: "POST", path: "/v1/invoices/{id}/void", idempotency: "optional" },
+  voidSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/void", idempotency: "optional" },
+  voidVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/void", idempotency: "optional" },
 } as const satisfies {
   [K in OperationId]: {
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
     binary?: true;
+    idempotency?: "optional" | "required";
+    query?: "optional" | "required";
+    body?: "optional" | "required";
   };
 };

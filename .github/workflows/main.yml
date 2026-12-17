@@ -184,7 +184,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/ci-credo/baseline
-          key: credo-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ steps.credo-base.outputs.commit }}-${{ hashFiles('mix.lock', '.credo.exs', 'scripts/credo_diff.exs') }}
+          key: credo-${{ runner.os }}-${{ runner.arch }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ steps.credo-base.outputs.commit }}-${{ hashFiles('mix.lock', '.credo.exs', 'scripts/credo_diff.exs', 'scripts/credo/*.ex', 'apps/backfill_core/lib/backfill/harness/ash_*.ex') }}
 
       # This is the same routine quality command used locally. Full strict Credo
       # still has a pre-existing backlog, so the shared command gates the diff.

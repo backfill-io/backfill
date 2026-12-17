@@ -330,9 +330,19 @@ defmodule BackfillWeb.Api.CreditMemos.Controller do
        when reason in @credit_memo_input_provenance_errors,
        do: credit_memo_input_error()
 
+  # Rejection validates the locked memo inside the writer transaction, which
+  # can roll back with the invalid changeset instead of an Ash.Error.Invalid.
+  defp credit_memo_mutation_error(%Ash.Changeset{
+         resource: CreditMemo,
+         action: %{name: :reject},
+         errors: [%Ash.Error.Changes.InvalidAttribute{field: :approval_status}]
+       }) do
+    credit_memo_lifecycle_conflict()
+  end
+
   defp credit_memo_mutation_error(%Ash.Error.Invalid{} = detail) do
     if Enum.any?(detail.errors, &(Map.get(&1, :field) == :approval_status)) do
-      {:error, {:conflict, "Credit memo lifecycle action is not valid for its current state"}}
+      credit_memo_lifecycle_conflict()
     else
       {:error, {:invalid_payload, H.format_ash_error(detail)}}
     end
@@ -348,7 +358,7 @@ defmodule BackfillWeb.Api.CreditMemos.Controller do
 
       is_binary(reason) and
           String.contains?(reason, @credit_memo_lifecycle_conflict_messages) ->
-        {:error, {:conflict, "Credit memo lifecycle action is not valid for its current state"}}
+        credit_memo_lifecycle_conflict()
 
       true ->
         credit_memo_server_error()
@@ -367,6 +377,10 @@ defmodule BackfillWeb.Api.CreditMemos.Controller do
     do: credit_memo_mutation_error(detail)
 
   defp credit_memo_mutation_error(_reason), do: credit_memo_server_error()
+
+  defp credit_memo_lifecycle_conflict do
+    {:error, {:conflict, "Credit memo lifecycle action is not valid for its current state"}}
+  end
 
   defp credit_memo_conflict_error,
     do:

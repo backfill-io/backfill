@@ -1068,6 +1068,36 @@ defmodule BackfillWeb.Api.CreditMemos.ControllerTest do
       assert response["data"]["approval_status"] == "approved"
     end
 
+    test "rejecting a draft credit memo returns a conflict without changing the memo", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      memo = provenance_credit_memo_fixture(conn, client)
+
+      rejected =
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", Ecto.UUID.generate())
+        |> post("/v1/credit_memos/#{memo.id}/reject")
+
+      assert %{"status" => "error", "code" => "conflict", "message" => message} =
+               json_response(rejected, 409)
+
+      assert message =~ "lifecycle action is not valid"
+
+      response =
+        build_conn()
+        |> bearer_auth(client)
+        |> get("/v1/credit_memos/#{memo.id}")
+        |> json_response(200)
+
+      assert response["id"] == memo.id
+      assert response["data"]["approval_status"] == "draft"
+      assert response["data"]["status"] == "open"
+      assert TenantRecords.count(client.tenant.id, CanonicalVersion) == 1
+      assert TenantRecords.count(client.tenant.id, CanonicalMutation) == 1
+    end
+
     test "rejects a pending credit memo", %{conn: conn} do
       client = api_client_fixture()
 

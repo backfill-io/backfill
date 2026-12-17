@@ -23,8 +23,8 @@ defmodule Backfill.Platform.AppRoutesTest do
       assert {:ok, "/vendors/vendor+one%2Ftwo"} = AppRoutes.path(:vendor, id: "vendor one/two")
     end
 
-    test "builds journal entry paths with entry query param" do
-      assert {:ok, "/ledger?entry=je-1"} = AppRoutes.path(:journal_entry, %{id: "je-1"})
+    test "builds journal entry paths" do
+      assert {:ok, "/ledger/entries/je-1"} = AppRoutes.path(:journal_entry, %{id: "je-1"})
     end
 
     test "appends query params and drops nils" do
@@ -46,7 +46,7 @@ defmodule Backfill.Platform.AppRoutesTest do
     end
 
     test "journal entry id wins when query also includes entry" do
-      assert {:ok, "/ledger?entry=je-1"} =
+      assert {:ok, "/ledger/entries/je-1"} =
                AppRoutes.path(:journal_entry, %{id: "je-1"}, query: %{entry: "custom"})
     end
 

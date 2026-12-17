@@ -394,7 +394,7 @@ defmodule BackfillWeb.Components.Nav do
               <.nav_item
                 label="Company"
                 icon="hero-building-office-2"
-                href={~p"/settings"}
+                href={~p"/settings/general"}
                 active={@current_page == :settings}
               />
               <.nav_item

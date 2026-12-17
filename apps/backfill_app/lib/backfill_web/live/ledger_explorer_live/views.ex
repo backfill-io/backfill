@@ -143,7 +143,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
             show_save_modal={@show_save_modal}
             compact={true}
           />
-          <.link :if={@view == :entries} patch={~p"/ledger?action=new"} class="btn btn-primary btn-sm px-2 md:px-4" title="New Entry">
+          <.link :if={@view == :entries} patch={~p"/ledger/entries/new?#{@entry_params}"} class="btn btn-primary btn-sm px-2 md:px-4" title="New Entry">
             <.icon name="hero-plus" class="size-4" />
             <span class="hidden md:inline">New Entry</span>
           </.link>
@@ -346,7 +346,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                         {txn.source_document.label}
                       </.link>
                       <.link
-                        patch={~p"/ledger?#{%{view: "entries", entry: txn.entry_id}}"}
+                        patch={~p"/ledger/entries/#{txn.entry_id}"}
                         class={[
                           "block text-xs hover:underline",
                           if(txn.source_document, do: "text-base-content/70", else: "font-medium text-primary")
@@ -618,7 +618,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         <DetailPane.detail_pane
           id="ledger-detail-pane"
           title={panel_title(@panel_mode, @editing_entry, @selected_entry)}
-          breadcrumbs={[{"Ledger", ~p"/ledger?view=entries"}]}
+          breadcrumbs={[{"Ledger", ~p"/ledger?#{@entry_params}"}]}
           expanded={@detail_expanded}
           on_toggle_expand="toggle_detail_expand"
         >
@@ -642,7 +642,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
           <:footer>
             <DetailPaneFooter.detail_pane_footer
               form_id="entry-form"
-              cancel_path={panel_close_path(@panel_mode, @editing_entry, @selected_entry)}
+              cancel_path={panel_close_path(@selected_entry, @entry_params)}
               save_label="Save Draft"
               save_close_label="Post Entry"
             />
@@ -653,7 +653,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
           <DetailPane.detail_pane
             id="ledger-detail-pane"
             title={"Journal Entry • #{RecordDisplay.label(@selected_entry)}"}
-            breadcrumbs={[{"Ledger", ~p"/ledger?view=entries"}]}
+            breadcrumbs={[{"Ledger", ~p"/ledger?#{@entry_params}"}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
           >
@@ -668,7 +668,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                   <.icon name="hero-trash" class="size-4" /> Delete
                 </button>
                 <.link
-                  patch={~p"/ledger?entry=#{@selected_entry.id}&action=edit"}
+                  patch={~p"/ledger/entries/#{@selected_entry.id}/edit?#{@entry_params}"}
                   class="btn btn-ghost btn-sm"
                 >
                   <.icon name="hero-pencil" class="size-4" /> Edit
@@ -692,7 +692,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                 </button>
               <% end %>
               <.link
-                patch={~p"/ledger?entry=#{@selected_entry.id}&action=duplicate"}
+                patch={~p"/ledger/entries/#{@selected_entry.id}/duplicate?#{@entry_params}"}
                 class="btn btn-ghost btn-sm"
               >
                 <.icon name="hero-document-duplicate" class="size-4" /> Duplicate
@@ -1451,15 +1451,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   defp panel_title(:duplicate, _, _), do: "Duplicate Journal Entry"
   defp panel_title(_, _, _), do: "Journal Entry"
 
-  defp panel_close_path(:new, _, _), do: ~p"/ledger"
-
-  defp panel_close_path(:edit, editing_entry, _),
-    do: ~p"/ledger?entry=#{editing_entry && editing_entry.id}"
-
-  defp panel_close_path(:duplicate, _, selected_entry),
-    do: ~p"/ledger?entry=#{selected_entry && selected_entry.id}"
-
-  defp panel_close_path(_, _, _), do: ~p"/ledger"
+  defp panel_close_path(nil, params), do: ~p"/ledger?#{params}"
+  defp panel_close_path(entry, params), do: ~p"/ledger/entries/#{entry.id}?#{params}"
 
   defp filter_account_options(accounts) do
     BackfillWeb.Helpers.AccountOptions.hierarchical_account_options(accounts)

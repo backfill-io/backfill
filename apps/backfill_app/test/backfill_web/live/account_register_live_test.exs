@@ -171,31 +171,49 @@ defmodule BackfillWeb.AccountRegisterLiveTest do
       assert html =~ "Cash Account" or html =~ "Account Register"
     end
 
-    test "select_entry and close_detail navigate via URL", %{
+    test "entry paths retain the account, register filters and banking context", %{
       conn: conn,
       account: account,
       journal_entry: je
     } do
-      {:ok, view, _html} = live(conn, ~p"/ledger/accounts/#{account.id}")
+      date = Date.to_iso8601(je.entry_date)
 
-      # Find and click a select_entry element
-      entry_selector = "[phx-click='select_entry']"
+      params = %{
+        start_date: date,
+        end_date: date,
+        page: 1,
+        sort: "asc",
+        status: "posted",
+        from: "banking"
+      }
 
-      if has_element?(view, entry_selector) do
-        view |> element(entry_selector) |> render_click()
-        html = render(view)
-        # Should show some detail or the entry remains selected
-        assert html =~ "Cash Account" or html =~ "detail" or html =~ "#{je.id}"
+      index = ~p"/ledger/accounts/#{account.id}?#{params}"
+      detail = ~p"/ledger/accounts/#{account.id}/entries/#{je.id}?#{params}"
+      {:ok, view, _} = live(conn, index)
 
-        # Close the detail
-        if has_element?(view, "[phx-click='close_detail']") do
-          view |> element("[phx-click='close_detail']") |> render_click()
-          refute render(view) =~ "detail-panel-open"
-        end
-      else
-        # No selectable entries rendered (no line items matched register query)
-        assert true
-      end
+      view |> element("tr[phx-value-entry-id='#{je.id}']") |> render_click()
+      assert_patch(view, detail)
+
+      assert has_element?(
+               view,
+               "#register-entry-detail a[href='/ledger/entries/#{je.id}']",
+               "Open in Ledger"
+             )
+
+      {:ok, reloaded, _} = live(conn, detail)
+      assert has_element?(reloaded, "#register-entry-detail", je.memo)
+      render_click(reloaded, "close_detail")
+      assert_patch(reloaded, index)
+      refute has_element?(reloaded, "#register-entry-detail")
+    end
+
+    test "a nested entry must have a line on the requested account", ctx do
+      other = ReconciliationFixtures.gl_account!(ctx.tenant)
+
+      {:ok, view, _} =
+        live(ctx.conn, ~p"/ledger/accounts/#{other.id}/entries/#{ctx.journal_entry.id}")
+
+      refute has_element?(view, "#register-entry-detail")
     end
 
     test "the status selector displays drafts without changing the book balance", ctx do

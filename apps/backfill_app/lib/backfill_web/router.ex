@@ -357,12 +357,26 @@ defmodule BackfillWeb.Router do
       live("/vendor-credits/:id/apply", Canonical.ApplyVendorCreditLive, :apply)
 
       live("/items", Canonical.ItemLive, :index)
+      live("/items/new", Canonical.ItemLive, :new)
       live("/items/:id", Canonical.ItemLive, :show)
+      live("/items/:id/edit", Canonical.ItemLive, :edit)
 
       live("/inbox", InboxLive, :index)
+      live("/inbox/:id", InboxLive, :show)
+
       live("/ledger", LedgerExplorerLive, :index)
+      live("/ledger/entries/new", LedgerExplorerLive, :new)
+      live("/ledger/entries/:id", LedgerExplorerLive, :show)
+      live("/ledger/entries/:id/edit", LedgerExplorerLive, :edit)
+      live("/ledger/entries/:id/duplicate", LedgerExplorerLive, :duplicate)
+      live("/ledger/trial-balance", LedgerExplorerLive, :trial_balance)
+      live("/ledger/trial-balance/:account_id", LedgerExplorerLive, :trial_balance_account)
       live("/ledger/accounts", ChartOfAccountsLive, :index)
+      live("/ledger/accounts/new", ChartOfAccountsLive, :new)
+      live("/ledger/accounts/:id/edit", ChartOfAccountsLive, :edit)
       live("/ledger/accounts/:id", AccountRegisterLive, :index)
+      live("/ledger/accounts/:id/entries/:entry_id", AccountRegisterLive, :show_entry)
+
       live("/reports", ReportsLive.Index, :index)
       live("/reports/profit-and-loss", ReportsLive.ProfitAndLoss, :index)
       live("/reports/profit-and-loss-by-class", ReportsLive.ProfitAndLossByClass, :index)
@@ -396,14 +410,19 @@ defmodule BackfillWeb.Router do
 
       # Dimensions — classes and locations (tabbed)
       live("/dimensions", ClassesLive, :index)
+      live("/dimensions/new", ClassesLive, :new)
       live("/dimensions/locations", LocationsLive, :index)
+      live("/dimensions/locations/new", LocationsLive, :new)
+      live("/dimensions/locations/:id/edit", LocationsLive, :edit)
+      live("/dimensions/:id/edit", ClassesLive, :edit)
 
       live("/policies", PolicyLibraryLive, :tenant)
       live("/policies/new", PolicyEditorLive, :tenant_new)
       live("/policies/:id/edit", PolicyEditorLive, :tenant_edit)
 
       # Settings
-      live("/settings", SettingsLive, :tenant)
+      live("/settings", SettingsLive, :index)
+      live("/settings/:route", SettingsLive, :tab)
 
       # Audit Log (company-admin-only, enforced in mount)
       live("/audit-log", AuditLogLive, :index)

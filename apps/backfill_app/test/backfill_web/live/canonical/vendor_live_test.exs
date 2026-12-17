@@ -127,24 +127,25 @@ defmodule BackfillWeb.Canonical.VendorLiveTest do
       {:ok, view, _html} = live(conn, ~p"/vendors")
 
       html = view |> render_hook("select_record", %{"id" => vendor.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/vendors/#{vendor.id}"
 
       assert html =~ vendor.name
     end
 
-    test "selects vendor via URL param", %{conn: conn, vendor: vendor} do
-      {:ok, _view, html} = live(conn, ~p"/vendors?id=#{vendor.id}")
+    test "selects vendor via the detail route", %{conn: conn, vendor: vendor} do
+      {:ok, view, _html} = live(conn, ~p"/vendors/#{vendor.id}")
 
-      assert html =~ vendor.name
+      assert has_element?(view, "#assistant-page-context[data-id='#{vendor.id}']")
     end
 
     test "shows vendor detail pane with breadcrumbs", %{conn: conn, vendor: vendor} do
-      {:ok, _view, html} = live(conn, ~p"/vendors?id=#{vendor.id}")
+      {:ok, _view, html} = live(conn, ~p"/vendors/#{vendor.id}")
 
       assert html =~ "Vendors"
     end
 
     test "closes detail pane", %{conn: conn, vendor: vendor} do
-      {:ok, view, _html} = live(conn, ~p"/vendors?id=#{vendor.id}")
+      {:ok, view, _html} = live(conn, ~p"/vendors/#{vendor.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -364,7 +365,7 @@ defmodule BackfillWeb.Canonical.VendorLiveTest do
     setup [:create_multiple_vendors]
 
     test "handles escape key to close detail", %{conn: conn, vendors: [vendor | _]} do
-      {:ok, view, _html} = live(conn, ~p"/vendors?id=#{vendor.id}")
+      {:ok, view, _html} = live(conn, ~p"/vendors/#{vendor.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
@@ -494,22 +495,6 @@ defmodule BackfillWeb.Canonical.VendorLiveTest do
       {:ok, _view, html} = live(conn, ~p"/vendors/#{vendor.id}")
 
       refute html =~ "Credit Balance"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_vendor]
-
-    test "redirects show route to inbox pattern", %{conn: conn, vendor: vendor} do
-      result = live(conn, ~p"/vendors/#{vendor.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/vendors?id=#{vendor.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ vendor.name or html =~ "Vendor"
-      end
     end
   end
 end

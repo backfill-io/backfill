@@ -38,9 +38,9 @@ defmodule BackfillWeb.InboxLive.TaskActionsTest do
       assert result =~ "status=resolved"
     end
 
-    test "includes additional params from map" do
+    test "uses the path for a task selection" do
       result = TaskActions.build_path(mock_socket("all", "open"), %{id: "task-123"})
-      assert result =~ "id=task-123"
+      assert result == "/inbox/task-123"
     end
 
     test "excludes nil id param" do
@@ -61,7 +61,7 @@ defmodule BackfillWeb.InboxLive.TaskActionsTest do
 
     test "builds path starting with /inbox" do
       result = TaskActions.build_path(mock_socket("transactions", "dismissed"), %{id: "abc"})
-      assert String.starts_with?(result, "/inbox")
+      assert result == "/inbox/abc?status=dismissed&type=transactions"
     end
   end
 end

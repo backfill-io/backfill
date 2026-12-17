@@ -14,7 +14,7 @@ defmodule BackfillWeb.SettingsExchangeRatesTest do
     {user, tenant, tenant_user, _actor} = AccountsFixtures.admin_fixture()
     conn = log_in_user(conn, user, tenant, tenant_user)
 
-    {:ok, view, _html} = live(conn, ~p"/settings?tab=accounting")
+    {:ok, view, _html} = live(conn, ~p"/settings/accounting")
 
     refute has_element?(view, "#accounting-exchange-rates")
     refute has_element?(view, "a[href='/settings/currency-operations']")
@@ -25,7 +25,7 @@ defmodule BackfillWeb.SettingsExchangeRatesTest do
     {:ok, tenant} = CurrencyCapability.transition(tenant.id, :foreign_documents)
     conn = log_in_user(conn, user, tenant, tenant_user)
 
-    {:ok, view, _html} = live(conn, ~p"/settings?tab=accounting")
+    {:ok, view, _html} = live(conn, ~p"/settings/accounting")
 
     view
     |> form("#exchange-rate-form", %{
@@ -93,7 +93,7 @@ defmodule BackfillWeb.SettingsExchangeRatesTest do
     {:ok, tenant} = CurrencyCapability.transition(tenant.id, :foreign_documents)
     conn = log_in_user(conn, user, tenant, tenant_user)
 
-    {:ok, view, _html} = live(conn, ~p"/settings?tab=accounting")
+    {:ok, view, _html} = live(conn, ~p"/settings/accounting")
 
     assert has_element?(
              view,
@@ -122,6 +122,6 @@ defmodule BackfillWeb.SettingsExchangeRatesTest do
     conn = log_in_user(conn, user, tenant, tenant_user)
 
     assert {:error, {:live_redirect, %{to: "/"}}} =
-             live(conn, ~p"/settings?tab=accounting")
+             live(conn, ~p"/settings/accounting")
   end
 end

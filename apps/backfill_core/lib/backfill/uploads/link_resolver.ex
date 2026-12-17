@@ -94,7 +94,7 @@ defmodule Backfill.Uploads.LinkResolver do
              %{
                type: :inbox_task,
                label: task.title,
-               path: "/inbox?id=#{task.id}",
+               path: "/inbox/#{task.id}",
                status: task.status
              }}
         end

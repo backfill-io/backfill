@@ -102,8 +102,8 @@ defmodule BackfillWeb.AssistantCards do
           {if @proposal.kind == :payment, do: "Record payment", else: "Approve & post"}
         </button>
         <.link :if={@show_links and @proposal.kind == :journal_entry and @proposal.status == :draft}
-          navigate={if @proposal.result["task_id"], do: "/inbox?id=#{@proposal.result["task_id"]}", else: "/assistant/review/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
-        <.link :if={@show_links && @proposal.result["task_id"]} navigate={"/inbox?id=#{@proposal.result["task_id"]}"}
+          navigate={if @proposal.result["task_id"], do: ~p"/inbox/#{@proposal.result["task_id"]}", else: "/assistant/review/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
+        <.link :if={@show_links && @proposal.result["task_id"]} navigate={~p"/inbox/#{@proposal.result["task_id"]}"}
           class="btn btn-sm btn-ghost">Review in Inbox</.link>
       </div>
     </section>

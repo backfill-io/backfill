@@ -189,7 +189,7 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
   describe "semantic lifecycle actions" do
     test "auto-post records ordered submit and approve occurrences", context do
       expense = create_covered_expense!(context, "auto-post", true)
-      {:ok, view, _html} = live(context.conn, ~p"/expenses?id=#{expense.id}")
+      {:ok, view, _html} = live(context.conn, ~p"/expenses/#{expense.id}")
 
       render_hook(view, "submit_expense", %{
         "actor_id" => "forged",
@@ -213,14 +213,14 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       void_expense = create_covered_expense!(context, "void", false)
 
       {:ok, approve_view, _html} =
-        live(context.conn, ~p"/expenses?id=#{approve_expense.id}")
+        live(context.conn, ~p"/expenses/#{approve_expense.id}")
 
       render_hook(approve_view, "approve_expense", %{})
 
-      {:ok, reject_view, _html} = live(context.conn, ~p"/expenses?id=#{reject_expense.id}")
+      {:ok, reject_view, _html} = live(context.conn, ~p"/expenses/#{reject_expense.id}")
       render_hook(reject_view, "reject_expense", %{})
 
-      {:ok, void_view, _html} = live(context.conn, ~p"/expenses?id=#{void_expense.id}")
+      {:ok, void_view, _html} = live(context.conn, ~p"/expenses/#{void_expense.id}")
       render_hook(void_view, "void_expense", %{})
 
       assert semantic_operation(context.tenant.id, approve_expense.id, "approve") == :patch

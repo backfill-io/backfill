@@ -18,6 +18,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Resources.{CanonicalMutation, DocumentEdge}
   alias Backfill.Resources.Finance.{BankTransaction, Expense, Invoice, VendorBill}
   alias Backfill.Test.TenantRecords
+  alias Backfill.Testing.Provenance.ResourceConformance
 
   setup [:register_and_log_in_user]
 
@@ -765,6 +766,25 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   describe "with transactions" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
 
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "view journal entry opens the posting for the transaction's document version", ctx do
+      {:ok, view, _} = live_account(ctx.conn, ctx.bank_account)
+      params = %{"id" => ctx.transaction.id}
+      assert render_hook(view, "quick_post", params) =~ "Transaction posted"
+
+      assert render_hook(view, "view_journal_entry", params) =~
+               "No journal entry for this transaction"
+
+      version_id = attempt!(ctx.tenant.id, ctx.transaction.id, :post).target_version_id
+      ResourceConformance.assert_exactly_once_effect!(ctx.tenant.id, version_id)
+
+      assert [%{canonical_document_version_id: ^version_id} = entry] =
+               Ledger.list_journal_entries!(tenant: ctx.tenant.id, actor: ctx.conn.assigns.actor)
+
+      render_hook(view, "view_journal_entry", params)
+      assert_redirect(view, ~p"/ledger/entries/#{entry.id}")
+    end
+
     test "quick post and single unpost persist authenticated exact attempts", %{
       conn: conn,
       bank_account: bank_account,
@@ -1432,6 +1452,109 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   describe "bulk selection" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
 
+    test "an uncategorized item links to its form and leaves the other items selected after posting",
+         %{bank_account: bank, transaction: ready, expense_gl_account: expense} = context do
+      {:ok, transaction: missing} =
+        context
+        |> Map.put(:transaction_categorization, nil)
+        |> Map.put(:bank_transaction_attrs, %{
+          description: "Office supplies",
+          posted_at: ~U[2026-10-12 12:00:00Z]
+        })
+        |> create_bank_transaction()
+
+      {:ok, view, _html} = live_account(context.conn, bank)
+      select_transactions(view, [ready.id, missing.id])
+      view |> element("button[phx-click='bulk_post']") |> render_click()
+
+      for text <- [
+            "Office supplies",
+            "-$50.00",
+            "Oct 12, 2026",
+            "Choose an account to categorize"
+          ] do
+        assert has_element?(view, "#bulk-transaction-issue[role=alert]", text)
+      end
+
+      refute has_element?(view, "#bulk-transaction-issue", missing.id)
+      refute has_element?(view, "#bulk-transaction-issue", "categorization_required")
+      refute has_element?(view, "#bulk-post-progress")
+      assert Banking.get_bank_transaction!(ready.id, tenant: context.tenant.id).status == :pending
+
+      view |> element("#review-bulk-transaction") |> render_click()
+      assert_patch(view, ~p"/banking/#{bank.id}/transactions/#{missing.id}?status=pending")
+      refute has_element?(view, "#bulk-transaction-issue")
+      view |> element("#detail-account-select-input") |> render_focus()
+
+      view
+      |> element("#detail-account-select-dropdown [phx-value-id='#{expense.id}']")
+      |> render_click()
+
+      view |> element("#detail-pane button[phx-click='post_transaction']") |> render_click()
+
+      assert has_element?(view, "#transactions-table-row-#{ready.id} input[checked]")
+
+      assert Banking.get_bank_transaction!(missing.id, tenant: context.tenant.id).status ==
+               :posted
+
+      view |> element("button[phx-click='bulk_post']") |> render_click()
+      await_bulk_post(view)
+      assert has_element?(view, "#flash-success", "Posted 1 transaction")
+      refute has_element?(view, "#flash-success", "Transaction posted")
+    end
+
+    test "reviewing a payment shows matches without applying any",
+         %{conn: conn, tenant: tenant} = context do
+      amount = Decimal.new("100.00")
+      actor = conn.assigns.actor
+      invoice = create_invoice!(tenant, actor, context.revenue_gl_account.id, amount)
+      vendor = create_vendor!(tenant, "payment-vendor", "Test Merchant")
+      bill = create_vendor_bill!(tenant, actor, vendor.id, context.expense_gl_account.id, amount)
+
+      for {type, value, selector} <- [
+            {"invoice_payment", amount, "[phx-value-source-id='#{invoice.id}']"},
+            {"bill_payment", Decimal.negate(amount),
+             "[phx-value-match-key='vendor_bill:#{bill.id}']"}
+          ] do
+        {:ok, transaction: payment} =
+          context
+          |> Map.put(:transaction_categorization, nil)
+          |> Map.put(:bank_transaction_attrs, %{amount: value, transaction_type: type})
+          |> create_bank_transaction()
+
+        {:ok, view, _html} = live_account(conn, context.bank_account)
+        select_transactions(view, [payment.id])
+        view |> element("button[phx-click='bulk_post']") |> render_click()
+        assert has_element?(view, "#bulk-transaction-issue", "Match this payment")
+        view |> element("#review-bulk-transaction") |> render_click()
+        assert has_element?(view, "#detail-pane input#{selector}:not([checked])")
+      end
+    end
+
+    test "a posting plan error identifies the transaction and restores the controls", context do
+      {:ok, transaction: invalid} =
+        create_bank_transaction(
+          Map.put(context, :bank_transaction_attrs, %{
+            description: "Incoming payment",
+            amount: Decimal.new("45.00")
+          })
+        )
+
+      {:ok, view, _html} = live_account(context.conn, context.bank_account)
+      select_transactions(view, [context.transaction.id, invalid.id])
+      render_hook(view, "bulk_post", %{})
+      await_bulk_post(view)
+
+      assert has_element?(view, "#bulk-transaction-issue", "Incoming payment")
+      assert has_element?(view, "#bulk-transaction-issue", "Posted 0 of 2")
+      assert has_element?(view, "#bulk-transaction-issue", "transaction type")
+      assert has_element?(view, "#review-bulk-transaction[href*='#{invalid.id}']")
+      refute has_element?(view, "#bulk-post-progress")
+      assert has_element?(view, "button[phx-click='bulk_post']")
+      view |> element("button[phx-click='clear_selection']") |> render_click()
+      refute has_element?(view, "#bulk-transaction-issue")
+    end
+
     test "bulk post and unpost bind ordered items to one authenticated group",
          %{
            conn: conn,
@@ -1448,16 +1571,39 @@ defmodule BackfillWeb.BankAccountsLiveTest do
         view |> render_hook("toggle_select", %{"id" => transaction.id})
       end
 
-      assert view |> render_hook("bulk_post", %{}) =~ "Posted 2 transactions"
-
       ordered_transactions = Enum.sort_by([first, second], & &1.id)
+      item_keys = Enum.with_index(ordered_transactions, fn txn, index -> "#{index}:#{txn.id}" end)
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backfill, :repo, :query],
+          &__MODULE__.pause_posting_item/4,
+          {item_keys, self()}
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      assert has_element?(view, "button[phx-click='bulk_post']", "Posting...")
+      view |> element("button[phx-click='bulk_post']") |> render_click()
+
+      for current <- 1..2 do
+        assert_receive {:posting, worker}, 5_000
+        assert has_element?(view, "#bulk-post-progress[role=status]", "Posting #{current}/2")
+        refute has_element?(view, "button[phx-click='bulk_post']")
+        render_hook(view, "bulk_post", %{})
+        assert :sys.get_state(view.pid).socket.assigns.bulk_post.pid == worker
+        send(worker, :resume_posting)
+      end
+
+      await_bulk_post(view)
+      assert has_element?(view, "#flash-success", "Posted 2 transactions")
+      refute has_element?(view, "#bulk-post-progress")
+
       post_attempts = Enum.map(ordered_transactions, &attempt!(tenant.id, &1.id, :post))
       assert post_attempts |> Enum.map(& &1.mutation_group_id) |> Enum.uniq() |> length() == 1
 
-      assert Enum.map(post_attempts, & &1.item_key) ==
-               ordered_transactions
-               |> Enum.with_index()
-               |> Enum.map(fn {transaction, index} -> "#{index}:#{transaction.id}" end)
+      assert Enum.map(post_attempts, & &1.item_key) == item_keys
 
       assert Enum.all?(post_attempts, fn attempt ->
                attempt.group_kind == :ui and
@@ -1544,10 +1690,8 @@ defmodule BackfillWeb.BankAccountsLiveTest do
         "category" => "Register category"
       })
 
-      render_hook(view, "save_bulk_categorization", %{})
-
-      assert :sys.get_state(view.pid).socket.assigns.flash["warning"] ==
-               "Categorized 1 transactions, 2 failed"
+      view |> form("#bulk-categorize-form") |> render_submit()
+      assert has_element?(view, "#flash-error", "Categorized 1 of 3 transactions. 2 failed.")
 
       assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).category ==
                "Register category"
@@ -1584,7 +1728,10 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
       on_exit(fn -> :telemetry.detach(handler) end)
 
-      assert render_hook(view, "bulk_post", %{}) =~ "Transaction #{other.id} is not eligible"
+      render_hook(view, "bulk_post", %{})
+      assert has_element?(view, "#flash-error", "unavailable in this account")
+      refute has_element?(view, "#flash-error", other.id)
+      refute has_element?(view, "#review-bulk-transaction")
       assert_received {:transaction_read, params}
       assert Enum.any?(params, &(is_list(&1) and Enum.sort(&1) == Enum.sort(ids)))
       refute_received {:transaction_read, _}
@@ -1602,7 +1749,10 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert render_hook(other_view, "quick_post", %{"id" => other.id}) =~ "Transaction posted"
 
       select_transactions(view, [own.id, other.id])
-      assert render_hook(view, "bulk_unpost", %{}) =~ "Transaction #{other.id} is not eligible"
+      render_hook(view, "bulk_unpost", %{})
+      assert has_element?(view, "#flash-error", "unavailable in this account")
+      refute has_element?(view, "#flash-error", other.id)
+      refute has_element?(view, "#review-bulk-transaction")
       assert Banking.get_bank_transaction!(own.id, tenant: tenant.id).status == :posted
       assert Banking.get_bank_transaction!(other.id, tenant: tenant.id).status == :posted
     end
@@ -1611,6 +1761,37 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   defp select_transactions(view, ids) do
     for id <- ids, do: render_hook(view, "toggle_select", %{"id" => id})
   end
+
+  defp await_bulk_post(view) do
+    if post = :sys.get_state(view.pid).socket.assigns.bulk_post do
+      ref = Process.monitor(post.pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 10_000
+    end
+  end
+
+  # Pause each item at its attempt lookup so even fast runs can inspect the live counter.
+  def pause_posting_item(
+        _,
+        _,
+        %{
+          source: "bank_transaction_mutation_attempts",
+          query: "SELECT" <> _,
+          cast_params: params
+        },
+        {keys, test}
+      ) do
+    if Enum.any?(keys, &(&1 in params)) do
+      send(test, {:posting, self()})
+
+      receive do
+        :resume_posting -> :ok
+      after
+        5_000 -> :timeout
+      end
+    end
+  end
+
+  def pause_posting_item(_, _, _, _), do: :ok
 
   def track_transaction_read(
         _,
@@ -1984,19 +2165,38 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   describe "bulk categorization" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
 
-    test "opens bulk categorize panel", %{
-      conn: conn,
-      bank_account: bank_account,
-      transaction: transaction
-    } do
-      {:ok, view, _html} = live_account(conn, bank_account)
+    test "the footer submits the bulk form with a loading label and confirms the count",
+         context do
+      {:ok, transaction: second} = create_bank_transaction(context)
+      {:ok, view, _html} = live_account(context.conn, context.bank_account)
+      select_transactions(view, [context.transaction.id, second.id])
+      view |> element("button[phx-click='bulk_categorize']") |> render_click()
 
-      # Select a transaction first
-      view |> render_hook("toggle_select", %{"id" => transaction.id})
+      assert has_element?(
+               view,
+               "#bulk-categorize-submit[type=submit][form=bulk-categorize-form]:not([phx-click])",
+               "Categorize 2 Transactions"
+             )
 
-      html = view |> render_hook("bulk_categorize", %{})
+      assert has_element?(view, "#bulk-categorize-submit .hidden", "Categorizing...")
+      view |> element("#bulk-account-select-input") |> render_focus()
 
-      assert html =~ "expense" or html =~ "bulk" or html =~ "Categorize"
+      view
+      |> element(
+        "#bulk-account-select-dropdown [phx-value-id='#{context.expense_gl_account.id}']"
+      )
+      |> render_click()
+
+      view |> form("#bulk-categorize-form", category: "Office supplies") |> render_change()
+      view |> form("#bulk-categorize-form") |> render_submit()
+
+      refute has_element?(view, "#bulk-categorize-panel")
+      assert has_element?(view, "#flash-success", "Categorized 2 transactions")
+
+      for txn <- [context.transaction, second] do
+        assert Banking.get_bank_transaction!(txn.id, tenant: context.tenant.id).category ==
+                 "Office supplies"
+      end
     end
 
     test "closes bulk categorize panel", %{

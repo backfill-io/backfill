@@ -76,6 +76,7 @@ defmodule BackfillWeb.AccountRegisterLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
+    entry_id = if socket.assigns.live_action == :show_entry, do: params["entry_id"]
     from_banking = params["from"] == "banking"
     account = socket.assigns.account
 
@@ -89,7 +90,7 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> Data.maybe_update_sort(params)
       |> Data.maybe_update_status(params)
       |> Data.load_transactions()
-      |> Data.maybe_select_entry(params["entry"])
+      |> Data.maybe_select_entry(entry_id)
 
     {:noreply, socket}
   end

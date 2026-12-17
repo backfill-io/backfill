@@ -850,7 +850,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
     setup [:create_multiple_invoices]
 
     test "handles escape key to close detail", %{conn: conn, invoices: [invoice | _]} do
-      {:ok, view, _html} = live(conn, ~p"/invoices?id=#{invoice.id}")
+      {:ok, view, _html} = live(conn, ~p"/invoices/#{invoice.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
@@ -984,7 +984,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveTest do
     end
   end
 
-  describe "show route redirect" do
+  describe "show route" do
     setup [:create_invoice]
 
     test "renders the invoice detail page for the show route", %{conn: conn, invoice: invoice} do

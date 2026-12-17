@@ -401,7 +401,9 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
             msg -> "Transaction posted. #{msg}"
           end
 
-        finish_standard_post(socket, :success, message)
+        socket
+        |> deselect_posted(transaction.id)
+        |> finish_standard_post(:success, message)
 
       {:error, {:post, _transaction, reason}} ->
         finish_standard_post(
@@ -410,6 +412,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
           "Posting failed; no changes were applied: #{inspect(reason)}"
         )
     end
+  end
+
+  defp deselect_posted(socket, id) do
+    assign(socket, :selected_ids, MapSet.delete(socket.assigns.selected_ids, id))
   end
 
   defp finish_standard_post(socket, flash_kind, message) do
@@ -439,22 +445,33 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
         "save_as_rule" => false
       }
 
-      socket =
-        socket
-        |> assign(:categorizing_transaction, transaction)
-        |> assign(:categorize_form, form)
-        |> assign(:matching_invoices, [])
-        |> assign(:selected_invoices, MapSet.new())
-        |> assign(:invoice_allocations, %{})
-        |> assign(:matching_bills, [])
-        |> assign(:selected_bills, MapSet.new())
-        |> assign(:bill_allocations, %{})
-
-      {:noreply, maybe_load_matches_for_type(socket, nil, form["transaction_type"])}
+      {:noreply,
+       socket
+       |> assign(:categorizing_transaction, transaction)
+       |> assign(:categorize_form, form)
+       |> initialize_matches(transaction)}
     else
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Transaction not found")}
     end
+  end
+
+  def initialize_matches(socket, transaction) do
+    socket = clear_matches(socket)
+
+    if transaction.status == :pending,
+      do: maybe_load_matches_for_type(socket, nil, transaction.transaction_type),
+      else: socket
+  end
+
+  defp clear_matches(socket) do
+    socket
+    |> assign(:matching_invoices, [])
+    |> assign(:selected_invoices, MapSet.new())
+    |> assign(:invoice_allocations, %{})
+    |> assign(:matching_bills, [])
+    |> assign(:selected_bills, MapSet.new())
+    |> assign(:bill_allocations, %{})
   end
 
   def handle_close_categorize(_params, socket) do
@@ -469,12 +486,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
        "category" => "",
        "save_as_rule" => false
      })
-     |> assign(:matching_invoices, [])
-     |> assign(:selected_invoices, MapSet.new())
-     |> assign(:invoice_allocations, %{})
-     |> assign(:matching_bills, [])
-     |> assign(:selected_bills, MapSet.new())
-     |> assign(:bill_allocations, %{})}
+     |> clear_matches()}
   end
 
   def handle_save_categorization(_params, socket) do
@@ -650,13 +662,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   # ============================================================================
 
   defp load_transaction_matches(socket, matcher, assign_key, kind) do
+    opts = [actor: socket.assigns.actor, date_window_days: 90, limit: 20]
+
     with {:ok, transaction} <- read_categorizing_transaction(socket),
-         {:ok, matches} <-
-           matcher.suggest_matches(transaction, socket.assigns.tenant,
-             actor: socket.assigns.actor,
-             date_window_days: 90,
-             limit: 20
-           ) do
+         {:ok, matches} <- payment_matches(matcher, transaction, socket.assigns.tenant, opts) do
       assign(socket, assign_key, matches)
     else
       {:error, reason} ->
@@ -665,6 +674,25 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
         |> assign(assign_key, [])
     end
   end
+
+  # Automatic suggestions skip transactions already classified as payments.
+  # When reviewing one, search for the document the user still needs to select.
+  defp payment_matches(matcher, %{status: :pending} = txn, tenant, opts) do
+    cond do
+      matcher == InvoiceMatcher and txn.transaction_type == "invoice_payment" and
+          Decimal.positive?(txn.amount) ->
+        InvoiceMatcher.find_matching_invoices(txn, tenant, opts)
+
+      matcher == BillMatcher and txn.transaction_type == "bill_payment" and
+          Decimal.negative?(txn.amount) ->
+        BillMatcher.find_matches(txn, tenant, opts)
+
+      true ->
+        matcher.suggest_matches(txn, tenant, opts)
+    end
+  end
+
+  defp payment_matches(matcher, txn, tenant, opts), do: matcher.suggest_matches(txn, tenant, opts)
 
   defp match_error_message(:not_found, _kind),
     do: "The selected transaction is no longer available."
@@ -717,6 +745,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
         {:noreply,
          socket
+         |> deselect_posted(transaction.id)
          |> assign(:categorizing_transaction, nil)
          |> assign(:selected_transaction_id, nil)
          |> assign(:selected_transaction, nil)
@@ -761,6 +790,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
           {:noreply,
            socket
+           |> deselect_posted(transaction.id)
            |> assign(:categorizing_transaction, nil)
            |> assign(:selected_transaction_id, nil)
            |> assign(:selected_transaction, nil)
@@ -819,6 +849,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
 
       {:noreply,
        socket
+       |> deselect_posted(transaction.id)
        |> reset_bill_payment_state()
        |> put_flash(:success, message)
        |> Data.push_transaction_url(nil)

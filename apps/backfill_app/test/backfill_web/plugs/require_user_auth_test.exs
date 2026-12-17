@@ -20,15 +20,15 @@ defmodule BackfillWeb.Plugs.RequireUserAuthTest do
     test "redirects to /log-in when no current_user", %{conn: conn} do
       conn =
         conn
-        |> Map.put(:query_string, "tab=billing")
-        |> Map.put(:request_path, "/settings")
+        |> Map.put(:query_string, "type=errors")
+        |> Map.put(:request_path, "/inbox")
         |> init_test_session(%{})
         |> fetch_flash()
         |> RequireUserAuth.call([])
 
       assert conn.halted
       assert redirected_to(conn) == "/log-in"
-      assert get_session(conn, :return_to) == "/settings?tab=billing"
+      assert get_session(conn, :return_to) == "/inbox?type=errors"
     end
 
     test "does not store oversized return_to paths", %{conn: conn} do

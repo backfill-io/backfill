@@ -323,7 +323,7 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
       tenant: tenant
     } do
       {:ok, deposit: deposit} = create_deposit(%{tenant: tenant})
-      {:ok, view, _html} = live(conn, ~p"/deposits?id=#{deposit.id}")
+      {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
 
       render_patch(view, ~p"/deposits/#{deposit.id}/edit")
 
@@ -500,18 +500,19 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
       {:ok, view, _html} = live(conn, ~p"/deposits")
 
       html = view |> render_hook("select_record", %{"id" => deposit.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/deposits/#{deposit.id}"
 
       assert html =~ "Deposit" or html =~ "500"
     end
 
-    test "selects deposit via URL param", %{conn: conn, deposit: deposit} do
-      {:ok, _view, html} = live(conn, ~p"/deposits?id=#{deposit.id}")
+    test "selects deposit via the detail route", %{conn: conn, deposit: deposit} do
+      {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
 
-      assert html =~ "Deposit"
+      assert has_element?(view, "#assistant-page-context[data-id='#{deposit.id}']")
     end
 
     test "closes detail pane", %{conn: conn, deposit: deposit} do
-      {:ok, view, _html} = live(conn, ~p"/deposits?id=#{deposit.id}")
+      {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -588,27 +589,11 @@ defmodule BackfillWeb.Canonical.DepositLiveTest do
     setup [:create_deposit]
 
     test "handles escape key to close detail", %{conn: conn, deposit: deposit} do
-      {:ok, view, _html} = live(conn, ~p"/deposits?id=#{deposit.id}")
+      {:ok, view, _html} = live(conn, ~p"/deposits/#{deposit.id}")
 
       html = view |> render_hook("list_keydown", %{"key" => "Escape"})
 
       assert html =~ "Deposit"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_deposit]
-
-    test "redirects show route to inbox pattern", %{conn: conn, deposit: deposit} do
-      result = live(conn, ~p"/deposits/#{deposit.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/deposits?id=#{deposit.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Deposit"
-      end
     end
   end
 

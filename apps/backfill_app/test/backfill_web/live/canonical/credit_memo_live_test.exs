@@ -144,19 +144,20 @@ defmodule BackfillWeb.Canonical.CreditMemoLiveTest do
       {:ok, view, _html} = live(conn, ~p"/credit-memos")
 
       html = view |> render_hook("select_record", %{"id" => memo.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/credit-memos/#{memo.id}"
 
       assert html =~ "Credit Memo" or html =~ "CM-001" or html =~ "200"
       assert has_element?(view, "#credit-memo-detail-totals-panel", "Totals")
     end
 
-    test "selects credit memo via URL param", %{conn: conn, credit_memo: memo} do
-      {:ok, _view, html} = live(conn, ~p"/credit-memos?id=#{memo.id}")
+    test "selects credit memo via the detail route", %{conn: conn, credit_memo: memo} do
+      {:ok, view, _html} = live(conn, ~p"/credit-memos/#{memo.id}")
 
-      assert html =~ "Credit Memo" or html =~ "CM-001"
+      assert has_element?(view, "#assistant-page-context[data-id='#{memo.id}']")
     end
 
     test "closes detail pane", %{conn: conn, credit_memo: memo} do
-      {:ok, view, _html} = live(conn, ~p"/credit-memos?id=#{memo.id}")
+      {:ok, view, _html} = live(conn, ~p"/credit-memos/#{memo.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -215,22 +216,6 @@ defmodule BackfillWeb.Canonical.CreditMemoLiveTest do
 
       assert html =~ "Credit Memo" or html =~ "Activity" or html =~ "activity" or
                html =~ "credit"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_credit_memo]
-
-    test "redirects show route to inbox pattern", %{conn: conn, credit_memo: memo} do
-      result = live(conn, ~p"/credit-memos/#{memo.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/credit-memos?id=#{memo.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Credit Memo" or html =~ "CM-001"
-      end
     end
   end
 

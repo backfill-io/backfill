@@ -17,20 +17,20 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
   describe "API keys tab rendering" do
     test "renders API keys tab with generate button", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "API Keys"
       assert html =~ "Generate New Key"
     end
 
     test "shows empty state when no API clients exist", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "No API keys" or html =~ "Generate New Key"
     end
   end
 
   describe "API key creation modal" do
     test "opens modal when clicking Generate New Key", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       html =
         view
@@ -46,7 +46,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "closes modal when clicking Cancel", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view |> element("button", "Generate New Key") |> render_click()
 
@@ -59,7 +59,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "creates key with name and selected scopes", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view |> element("button", "Generate New Key") |> render_click()
 
@@ -77,7 +77,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "creates key with expiration", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view |> element("button", "Generate New Key") |> render_click()
 
@@ -95,7 +95,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "rejects key with no scopes", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view |> element("button", "Generate New Key") |> render_click()
 
@@ -121,7 +121,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           scopes: ["finance:read", "reports:read"]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Scoped Key"
       assert html =~ "finance:read"
       assert html =~ "reports:read"
@@ -139,7 +139,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           scopes: ["finance:read"]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Single Scope Key"
       assert html =~ "finance:read"
     end
@@ -156,7 +156,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           scopes: ["finance:read"]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Scopes"
     end
 
@@ -174,7 +174,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           last_used_at: ~U[2026-07-01 10:30:00Z]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Expires"
       assert html =~ "Last used"
       assert html =~ "Status"
@@ -190,7 +190,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       tenant: tenant,
       tenant_user: membership
     } do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
       view |> element("button", "Generate New Key") |> render_click()
 
       # Change persisted authority without broadcasting, to exercise the event
@@ -212,7 +212,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "dismiss_new_credentials hides banner", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       # Open modal and create key
       view |> element("button", "Generate New Key") |> render_click()
@@ -245,7 +245,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           scopes: ["finance:read"]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "bf_" or html =~ "Revoke"
     end
 
@@ -261,7 +261,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
           scopes: ["finance:read"]
         })
 
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       delete_selector = "button[phx-click='delete_api_key'][phx-value-id='#{client.id}']"
 
@@ -288,7 +288,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
         })
       end
 
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Key 1"
       assert html =~ "Key 2"
       assert html =~ "Key 3"
@@ -312,12 +312,12 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "shows Edit button for each API key", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
       assert html =~ "Edit"
     end
 
     test "opens edit modal with pre-populated name and scopes", %{conn: conn, client: client} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       html =
         view
@@ -330,7 +330,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "updates key name and scopes", %{conn: conn, client: client} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view
       |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")
@@ -354,7 +354,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       tenant_user: membership,
       client: client
     } do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view
       |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")
@@ -384,7 +384,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "updates key expiration", %{conn: conn, client: client} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view
       |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")
@@ -403,7 +403,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
 
     test "closes edit modal on cancel", %{conn: conn, client: client} do
-      {:ok, view, _html} = live(conn, ~p"/settings?tab=api_keys")
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view
       |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")

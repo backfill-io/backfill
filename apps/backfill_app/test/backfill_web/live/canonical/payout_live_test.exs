@@ -113,12 +113,13 @@ defmodule BackfillWeb.Canonical.PayoutLiveTest do
       {:ok, view, _html} = live(conn, ~p"/payouts")
 
       html = view |> render_hook("select_record", %{"id" => payout.id})
+      assert URI.parse(assert_patch(view)).path == ~p"/payouts/#{payout.id}"
 
       assert html =~ "Payout" or html =~ "1,000" or html =~ "1000"
     end
 
     test "closes detail pane", %{conn: conn, payout: payout} do
-      {:ok, view, _html} = live(conn, ~p"/payouts?id=#{payout.id}")
+      {:ok, view, _html} = live(conn, ~p"/payouts/#{payout.id}")
 
       html = view |> render_hook("close_detail", %{})
 
@@ -168,22 +169,6 @@ defmodule BackfillWeb.Canonical.PayoutLiveTest do
       html = render_hook(view, "change_tab", %{"tab" => "breakdown"})
       assert html =~ "dispute-txn-in-payout"
       refute html =~ "dispute-txn-elsewhere"
-    end
-  end
-
-  describe "show route redirect" do
-    setup [:create_payout]
-
-    test "redirects show route to inbox pattern", %{conn: conn, payout: payout} do
-      result = live(conn, ~p"/payouts/#{payout.id}")
-
-      case result do
-        {:error, {:live_redirect, %{to: to}}} ->
-          assert to =~ "/payouts?id=#{payout.id}"
-
-        {:ok, _view, html} ->
-          assert html =~ "Payout" or html =~ "payout"
-      end
     end
   end
 end

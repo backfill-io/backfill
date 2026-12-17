@@ -1129,7 +1129,7 @@ defmodule BackfillWeb.DashboardLive do
                     <%= for task <- kpis.inbox_summary.recent_tasks do %>
                       <li>
                         <.link
-                          navigate={~p"/inbox?id=#{task.id}"}
+                          navigate={~p"/inbox/#{task.id}"}
                           class="flex items-center gap-2.5 text-sm hover:bg-base-200 rounded px-2 py-1.5 -mx-2"
                         >
                           <.icon

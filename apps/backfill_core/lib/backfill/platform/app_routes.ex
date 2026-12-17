@@ -21,6 +21,7 @@ defmodule Backfill.Platform.AppRoutes do
     "purchase_order" => "/purchase-orders/:id",
     "refund_receipt" => "/refund-receipts/:id",
     "account" => "/ledger/accounts/:id",
+    "journal_entry" => "/ledger/entries/:id",
     "vendor_bill" => "/vendor-bills/:id",
     "vendor_credit" => "/vendor-credits/:id",
     "bill_payment" => "/bill-payments/:id",
@@ -46,32 +47,27 @@ defmodule Backfill.Platform.AppRoutes do
   def path(name, params \\ %{}, opts \\ %{}) do
     route_name = normalize_name(name)
     params = normalize_map(params)
-    opts = normalize_map(opts)
+    query = opts |> normalize_map() |> query_params()
+    query = if route_name == "journal_entry", do: Map.delete(query, "entry"), else: query
 
     cond do
-      route_name == "journal_entry" ->
-        with {:ok, id} <- required_param(params, "id") do
-          query = opts |> query_params() |> Map.put("entry", id)
-          {:ok, append_query("/ledger", query)}
-        end
-
       route_name == "bank_transaction" ->
         with {:ok, id} <- required_param(params, "id"),
              {:ok, account_id} <- required_param(params, "account_id") do
           path =
             "/banking/#{encode_path_segment(account_id)}/transactions/#{encode_path_segment(id)}"
 
-          {:ok, append_query(path, query_params(opts))}
+          {:ok, append_query(path, query)}
         end
 
       template = @id_routes[route_name] ->
         with {:ok, id} <- required_param(params, "id") do
           path = String.replace(template, ":id", encode_path_segment(id))
-          {:ok, append_query(path, query_params(opts))}
+          {:ok, append_query(path, query)}
         end
 
       path = @static_routes[route_name] ->
-        {:ok, append_query(path, query_params(opts))}
+        {:ok, append_query(path, query)}
 
       true ->
         {:error, {:unknown_route, route_name}}

@@ -86,7 +86,7 @@ defmodule BackfillWeb.UploadPanelLive do
                 </span>
                 <%= if extraction.status == :complete && extraction[:task_id] do %>
                   <.link
-                    navigate={"/inbox?id=#{extraction.task_id}"}
+                    navigate={~p"/inbox/#{extraction.task_id}"}
                     class="text-xs text-primary hover:underline whitespace-nowrap"
                   >
                     View in Inbox

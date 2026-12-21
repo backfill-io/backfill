@@ -67,15 +67,15 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       assert html =~ "Test Vendor"
     end
 
-    test "1099 checkbox reveals tax ID fields", %{conn: conn} do
+    test "1099 checkbox reveals only a four-digit suffix and W-9 status", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/vendors/new")
 
       refute has_element?(view, "#vendor-tax-id-last4")
 
       view |> form("#vendor-form", %{"vendor" => %{"is_1099" => "true"}}) |> render_change()
 
-      assert has_element?(view, "#vendor-tax-id-type option[value=ssn]")
-      assert has_element?(view, "#vendor-tax-id-type option[value=ein]")
+      refute has_element?(view, "[name='vendor[tax_id_type]']")
+      refute has_element?(view, "[name='vendor[tax_ids]']")
       assert has_element?(view, "#vendor-tax-id-last4[maxlength='4']")
       refute has_element?(view, "[name='vendor[tax_id_number]']")
       assert has_element?(view, "#vendor-w9-on-file")
@@ -116,7 +116,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       assert Enum.any?(vendors, &(&1.name == "Address Vendor"))
     end
 
-    test "stores only the four-digit suffix and W-9 details in metadata", %{
+    test "keeps the four-digit suffix through input changes, save and reopen", %{
       conn: conn,
       tenant: tenant
     } do
@@ -126,28 +126,31 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       |> form("#vendor-form", %{"vendor" => %{"name" => "Contractor Vendor", "is_1099" => "true"}})
       |> render_change()
 
-      params = %{
-        "vendor" => %{
-          "tax_id_type" => "ein",
-          "tax_id_last4" => "0056",
-          "w9_on_file" => "true"
-        }
-      }
+      for digits <- ~w(0 00 005 0056) do
+        params = %{"vendor" => %{"tax_id_last4" => digits}}
+        view |> form("#vendor-form", params) |> render_change()
+        assert has_element?(view, "#vendor-tax-id-last4[value='#{digits}']")
+        assert Phoenix.Logger.filter_values(params)["vendor"]["tax_id_last4"] == "[FILTERED]"
+      end
 
-      view |> form("#vendor-form", params) |> render_change()
-      assert Phoenix.Logger.filter_values(params)["vendor"]["tax_id_last4"] == "[FILTERED]"
+      view |> form("#vendor-form", %{"vendor" => %{"w9_on_file" => true}}) |> render_change()
+      assert has_element?(view, "#vendor-tax-id-last4[value='0056']")
 
-      view |> form("#vendor-form", params) |> render_submit()
+      view |> form("#vendor-form") |> render_submit()
       assert [vendor] = Ledger.list_canonical_vendors!(tenant: tenant.id)
       refute vendor.tax_id_number
+      refute vendor.tax_id_type
       assert vendor.tax_ids == []
 
       assert vendor.metadata == %{
                "is_1099" => true,
-               "tax_id_type" => "ein",
                "tax_id_last4" => "0056",
                "w9_on_file" => true
              }
+
+      {:ok, edit, _} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      assert has_element?(edit, "#vendor-tax-id-last4[value='0056']")
+      assert has_element?(edit, "#vendor-w9-on-file[checked]")
     end
 
     test "allows 1099 vendors while awaiting tax details", %{conn: conn, tenant: tenant} do
@@ -290,7 +293,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       path = ~p"/vendors/#{vendor.id}/edit"
       {:ok, view, _} = live(conn, path)
       assert has_element?(view, "#vendor-tax-id-last4[value='6789']")
-      assert has_element?(view, "#vendor-tax-id-type option[value=ssn][selected]")
+      refute has_element?(view, "#vendor-tax-id-type")
       view |> form("#vendor-form") |> render_submit()
       legacy = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
       refute legacy.tax_id_number
@@ -337,7 +340,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
            "is_1099" => true,
            "w9_on_file" => true,
            "source_note" => "Keep",
-           "tax_id_type" => "ssn"
+           "tax_id_last4" => "3456"
          },
          tax_id_number: "000123456",
          tax_id_type: :ssn
@@ -350,7 +353,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       view |> form("#vendor-form", %{"vendor" => %{"is_1099" => false}}) |> render_change()
       refute has_element?(view, "#vendor-tax-id-last4")
       view |> form("#vendor-form", %{"vendor" => %{"is_1099" => true}}) |> render_change()
-      assert has_element?(view, "#vendor-tax-id-type option[value=ssn][selected]")
+      assert has_element?(view, "#vendor-tax-id-last4[value='3456']")
       assert has_element?(view, "#vendor-w9-on-file[checked]")
       view |> form("#vendor-form", %{"vendor" => %{"is_1099" => false}}) |> render_change()
       view |> form("#vendor-form") |> render_submit()

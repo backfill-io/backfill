@@ -149,7 +149,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
       # Preserve the controls while they are hidden by the 1099 checkbox.
       form =
         socket.assigns.form.params
-        |> Map.take(["tax_id_type", "tax_id_last4", "w9_on_file"])
+        |> Map.take(["tax_id_last4", "w9_on_file"])
         |> Map.merge(params)
         |> to_form()
 
@@ -239,7 +239,6 @@ defmodule BackfillWeb.Canonical.VendorLive do
       "phone" => "",
       "currency" => currency,
       "is_1099" => "",
-      "tax_id_type" => "",
       "tax_id_last4" => "",
       "w9_on_file" => false,
       "address_addressee" => "",
@@ -271,7 +270,6 @@ defmodule BackfillWeb.Canonical.VendorLive do
           "phone" => vendor.phone,
           "currency" => vendor.currency,
           "is_1099" => if(checked?(metadata["is_1099"]), do: "true", else: ""),
-          "tax_id_type" => tax_id_type(metadata["tax_id_type"]),
           "tax_id_last4" => last_four(metadata["tax_id_last4"]),
           "w9_on_file" => checked?(Map.get(metadata, "w9_on_file", metadata["has_w9"]))
         }
@@ -290,8 +288,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
   # Validate before assigning a form or persisting metadata. Browser limits
   # alone cannot protect against stale forms or direct LiveView events.
   defp valid_tax_params?(params, action) do
-    not Map.has_key?(params, "tax_id_number") and not Map.has_key?(params, "tax_ids") and
-      params["tax_id_type"] in [nil, "", "ssn", "ein"] and
+    not Enum.any?(~w(tax_id_number tax_ids tax_id_type), &Map.has_key?(params, &1)) and
       valid_suffix?(params["tax_id_last4"], action)
   end
 
@@ -309,9 +306,6 @@ defmodule BackfillWeb.Canonical.VendorLive do
 
   defp last_four(_), do: ""
 
-  defp tax_id_type(type) when type in ["ssn", "ein"], do: type
-  defp tax_id_type(_), do: ""
-
   defp invalid_tax_id(socket) do
     errors = [tax_id_last4: {"Enter only the last four digits or leave this field blank.", []}]
     form = to_form(socket.assigns.form.params, errors: errors)
@@ -321,18 +315,17 @@ defmodule BackfillWeb.Canonical.VendorLive do
   defp vendor_metadata(metadata, %{"is_1099" => "true"} = params) do
     metadata
     |> Map.put("is_1099", true)
-    |> update_tax_field(params, "tax_id_type")
-    |> update_tax_field(params, "tax_id_last4")
+    |> update_suffix(params)
     |> update_w9(params)
   end
 
   defp vendor_metadata(metadata, _params), do: Map.delete(metadata, "is_1099")
 
-  defp update_tax_field(metadata, params, field) do
-    case Map.fetch(params, field) do
+  defp update_suffix(metadata, params) do
+    case Map.fetch(params, "tax_id_last4") do
       :error -> metadata
-      {:ok, value} when value in [nil, ""] -> Map.delete(metadata, field)
-      {:ok, value} -> Map.put(metadata, field, value)
+      {:ok, value} when value in [nil, ""] -> Map.delete(metadata, "tax_id_last4")
+      {:ok, value} -> Map.put(metadata, "tax_id_last4", value)
     end
   end
 

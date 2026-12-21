@@ -38,19 +38,7 @@ defmodule BackfillWeb.Canonical.VendorLive.EditorForm do
             </p>
 
             <%= if @form[:is_1099].value == "true" do %>
-              <div class="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-neutral/50">
-                <div>
-                  <label for="vendor-tax-id-type" class="block text-sm font-medium text-base-content/70 mb-1">
-                    Tax ID Type
-                  </label>
-                  <.styled_select
-                    id="vendor-tax-id-type"
-                    name="vendor[tax_id_type]"
-                    value={@form[:tax_id_type].value}
-                    options={[{"SSN", "ssn"}, {"EIN", "ein"}]}
-                    prompt="Select type..."
-                  />
-                </div>
+              <div class="space-y-4 mt-4 pt-4 border-t border-neutral/50">
                 <div>
                   <label for="vendor-tax-id-last4" class="block text-sm font-medium text-base-content/70 mb-1">
                     Tax ID (last 4 digits)
@@ -64,19 +52,18 @@ defmodule BackfillWeb.Canonical.VendorLive.EditorForm do
                     pattern="[0-9]{4}"
                     autocomplete="off"
                     inputmode="numeric"
-                    phx-debounce="blur"
                     aria-describedby="vendor-tax-id-hint"
-                    class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
+                    class="w-32 px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
                   />
                 </div>
-                <p id="vendor-tax-id-hint" class="col-span-2 text-xs text-base-content/70">
+                <p id="vendor-tax-id-hint" class="text-xs text-base-content/70">
                   Optional. Enter only the last four digits. Never enter a full tax ID.
                 </p>
                 <p
                   :for={{message, _} <- @form[:tax_id_last4].errors}
                   id="vendor-tax-id-error"
                   role="alert"
-                  class="col-span-2 text-sm text-error"
+                  class="text-sm text-error"
                 >
                   {message}
                 </p>

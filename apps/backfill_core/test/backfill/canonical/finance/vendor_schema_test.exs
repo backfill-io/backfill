@@ -19,6 +19,20 @@ defmodule Backfill.Canonical.VendorSchemaTest do
     refute SchemaArtifacts.drift?(:vendor)
   end
 
+  test "connector sync distinguishes omitted vendor tax details from explicit clears" do
+    attrs = %{"vendor_id" => "vnd_sync", "name" => "Vendor"}
+    assert {:ok, omitted} = VendorPayload.validate(attrs)
+    sync = omitted |> Vendor.from_payload() |> Vendor.to_map()
+    refute Map.has_key?(sync, "tax_ids")
+    refute Map.has_key?(sync, "metadata")
+
+    clears = %{"tax_ids" => [], "metadata" => %{}}
+    assert {:ok, supplied} = VendorPayload.validate(Map.merge(attrs, clears))
+
+    assert supplied |> Vendor.from_payload() |> Vendor.to_map() |> Map.take(Map.keys(clears)) ==
+             clears
+  end
+
   test "canonical vendor matches JSON schema", %{schema: schema} do
     default_expense_account_id = Ecto.UUID.generate()
     accounts_payable_account_id = Ecto.UUID.generate()

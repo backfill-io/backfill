@@ -73,13 +73,13 @@ defmodule Backfill.Canonical.Vendor do
           billing_address: Address.t() | nil,
           shipping_address: Address.t() | nil,
           contacts: [Contact.t()],
-          tax_ids: [String.t()],
+          tax_ids: [map()] | nil,
           tax_id_number: String.t() | nil,
           tax_id_type: String.t() | nil,
           is_1099_eligible: boolean(),
           w9_on_file: boolean(),
           dimensions: map(),
-          metadata: map()
+          metadata: map() | nil
         }
 
   @impl Entity
@@ -91,7 +91,7 @@ defmodule Backfill.Canonical.Vendor do
   @doc """
   Transforms a validated payload into the canonical vendor representation.
 
-  Uses Entity protocol normalization helpers for addresses, contacts, and tax IDs.
+  Omitted tax IDs and metadata stay absent from the serialized sync payload.
   """
   def from_payload(payload) do
     %__MODULE__{
@@ -115,13 +115,13 @@ defmodule Backfill.Canonical.Vendor do
       billing_address: Entity.normalize_address(Map.get(payload, :billing_address)),
       shipping_address: Entity.normalize_address(Map.get(payload, :shipping_address)),
       contacts: Entity.normalize_contacts(Map.get(payload, :contacts)),
-      tax_ids: Entity.normalize_tax_ids(Map.get(payload, :tax_ids)),
+      tax_ids: Map.get(payload, :tax_ids),
       tax_id_number: normalize_tax_id_number(Map.get(payload, :tax_id_number)),
       tax_id_type: normalize_tax_id_type(Map.get(payload, :tax_id_type)),
       is_1099_eligible: Map.get(payload, :is_1099_eligible, false),
       w9_on_file: Map.get(payload, :w9_on_file, false),
       dimensions: Map.get(payload, :dimensions, %{}) || %{},
-      metadata: payload.metadata || %{}
+      metadata: payload.metadata
     }
   end
 

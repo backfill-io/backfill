@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+When syncing an existing vendor with `POST /v1/vendors`, omitting `tax_ids`
+or `metadata` preserves the stored field. A supplied list or object replaces
+the entire field. Send `[]` or `{}` to clear it.
+
 Both bill payments and expenses accept `is_1099_eligible` and `form_1099_type`
 on POST and PUT. Omitting the flag on creation uses the vendor setting.
 Responses omit `is_1099_eligible` when the transaction inherits that setting.

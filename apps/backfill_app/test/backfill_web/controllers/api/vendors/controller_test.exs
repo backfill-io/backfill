@@ -6,7 +6,7 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
 
   import Backfill.ApiClientsFixtures
 
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.Resources.Finance.Vendor
 
   describe "GET /v1/vendors" do
@@ -114,6 +114,68 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
   end
 
   describe "POST /v1/vendors" do
+    test "resyncing the same vendor preserves omitted tax fields and honors explicit lists", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+      opts = [tenant: client.tenant.id]
+      identity = %{"vendor_id" => Ecto.UUID.generate(), "name" => "Original"}
+      tax_ids = [%{"type" => "ein", "value" => "00-0000001"}]
+
+      metadata = %{"is_1099" => true, "w9_on_file" => true, "tax_id_last4" => "0002"}
+
+      %{"id" => id} =
+        conn
+        |> post(
+          "/v1/vendors",
+          Map.merge(identity, %{"tax_ids" => tax_ids, "metadata" => metadata})
+        )
+        |> json_response(201)
+
+      # The API surface only accepts the list. Seed a structured TIN on the
+      # same vendor, as a separate canonical import can do.
+      vendor = Ledger.get_canonical_vendor!(id, opts)
+      assert vendor.tax_ids == tax_ids
+
+      vendor
+      |> Ash.Changeset.for_update(
+        :update,
+        %{tax_id_number: "00-0000002", tax_id_type: :ein},
+        opts
+      )
+      |> Ash.update!()
+
+      sync = Map.put(identity, "name", "Synced")
+      response = conn |> post("/v1/vendors", sync) |> json_response(201)
+      assert response["id"] == id
+      refute Map.has_key?(response["data"], "tax_id_number")
+      refute Map.has_key?(response["data"], "tax_id_type")
+
+      assert [updated] = Ledger.list_canonical_vendors!(opts)
+      assert updated.name == "Synced"
+      assert updated.tax_id_number == "000000002"
+      assert updated.tax_id_type == :ein
+      assert updated.tax_ids == tax_ids
+      assert updated.metadata == metadata
+
+      for replacement <- [[%{"type" => "ein", "value" => "00-0000003"}], []] do
+        response =
+          conn
+          |> post("/v1/vendors", Map.put(sync, "tax_ids", replacement))
+          |> json_response(201)
+
+        assert response["id"] == id
+        stored = Ledger.get_canonical_vendor!(id, opts)
+        assert stored.tax_ids == replacement
+        assert stored.tax_id_number == "000000002"
+        assert stored.tax_id_type == :ein
+      end
+
+      conn |> post("/v1/vendors", Map.put(sync, "metadata", %{})) |> json_response(201)
+      assert Ledger.get_canonical_vendor!(id, opts).metadata == %{}
+    end
+
     test "requires finance write scope", %{conn: conn} do
       client = api_client_fixture(%{scopes: ["finance:read"]})
 

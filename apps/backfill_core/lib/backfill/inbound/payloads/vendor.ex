@@ -54,7 +54,7 @@ defmodule Backfill.Inbound.Payloads.Vendor do
     field(:tax_ids, {:array, :map})
     field(:tax_id_number, :string)
     field(:tax_id_type, :string)
-    field(:metadata, :map, default: %{})
+    field(:metadata, :map)
   end
 
   def after_base_changeset(changeset) do

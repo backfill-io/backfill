@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Vendor responses now return `null` for `data.tax_ids`, including on retries.
+Clients with `finance:read` receive metadata with tax identifier fields
+removed. Write-only clients receive `null` for `data.metadata`. Omit
+these fields when syncing other changes to avoid replacing stored values.
+
 When syncing an existing vendor with `POST /v1/vendors`, omitting `tax_ids`
 or `metadata` preserves the stored field. A supplied list or object replaces
 the entire field. Send `[]` or `{}` to clear it.
@@ -73,8 +78,8 @@ outbound webhook registration.
 - `POST /v1/customers` now passes the generated customer identifier to
   persistence. Creation accepts a name without a caller-provided ID. Reuse
   the same `Idempotency-Key` when retrying the request.
-- Customer and vendor records serialize nested values such as `category_ids`,
-  `tax_ids` and `metadata` as JSON strings. Write requests still use arrays
+- Customer and vendor records serialize nested values such as `category_ids`
+  and `metadata` as JSON strings. Write requests still use arrays
   and objects. [Account responses](./pagination.md#accounts) also distinguish
   create and update fields.
 - Report requests and exports require `as_of_date` for a trial balance or

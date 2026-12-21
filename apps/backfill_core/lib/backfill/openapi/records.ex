@@ -39,6 +39,14 @@ defmodule Backfill.OpenAPI.Records do
 
   defp serialized_field(_, schema), do: schema
 
+  def vendor do
+    serialized(Surface.Vendor, ~w(vendor_id name))
+    |> put_in(["properties", "tax_ids"], %{
+      "type" => "null",
+      "description" => "Vendor tax IDs are write-only. Responses always return null."
+    })
+  end
+
   def projected(schema, contract) do
     schema
     |> update_in(["properties"], &Map.merge(&1, @timestamps))

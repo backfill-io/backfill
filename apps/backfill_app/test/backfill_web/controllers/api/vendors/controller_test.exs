@@ -6,8 +6,146 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
 
   import Backfill.ApiClientsFixtures
 
+  alias Backfill.ApiClients
+  alias Backfill.ApiClients.IdempotencyRecord
   alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Repo
   alias Backfill.Resources.Finance.Vendor
+  alias Backfill.TenantContext
+
+  describe "vendor response privacy" do
+    test "create, show, list and update keep tax IDs private and preserve unrelated metadata", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+      tax_ids = [%{"value" => "000000001"}, %{"number" => "000000002"}]
+
+      metadata = %{
+        "is_1099" => true,
+        "tax_ids" => [%{"value" => "000000003"}],
+        "other" => [%{"tax_id_number" => "000000004", "label" => "retained"}]
+      }
+
+      created =
+        conn
+        |> post("/v1/vendors", %{"name" => "Test", "tax_ids" => tax_ids, "metadata" => metadata})
+        |> json_response(201)
+
+      id = created["id"]
+      path = "/v1/vendors/#{id}"
+      shown = conn |> get(path) |> json_response(200)
+      [listed] = (conn |> get("/v1/vendors") |> json_response(200))["data"]
+      updated = conn |> put(path, %{"name" => "Changed"}) |> json_response(200)
+
+      for response <- [created, shown, listed, updated] do
+        assert %{"data" => %{"tax_ids" => nil, "metadata" => public_metadata}} = response
+
+        refute String.contains?(
+                 Jason.encode!(response),
+                 ~w(000000001 000000002 000000003 000000004)
+               )
+
+        assert Jason.decode!(public_metadata) == %{
+                 "is_1099" => true,
+                 "other" => [%{"label" => "retained"}]
+               }
+      end
+
+      vendor = Ledger.get_canonical_vendor!(id, tenant: client.tenant.id)
+      assert vendor.tax_ids == tax_ids
+      assert vendor.metadata == metadata
+    end
+
+    test "a write-only sync cannot retrieve retained details from the response or retry cache", %{
+      conn: conn
+    } do
+      owner = api_client_fixture()
+      writer = api_client_fixture(%{tenant: owner.tenant, scopes: ["finance:write"]})
+      params = %{"vendor_id" => Ecto.UUID.generate(), "name" => "Supplier"}
+      tax_ids = [%{"value" => "000000005"}]
+      metadata = %{"note" => "private note", "tax_id" => "000000006"}
+
+      %{"id" => id} =
+        conn
+        |> bearer_auth(owner)
+        |> post("/v1/vendors", Map.merge(params, %{"tax_ids" => tax_ids, "metadata" => metadata}))
+        |> json_response(201)
+
+      sync =
+        conn |> bearer_auth(writer) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      first = post(sync, "/v1/vendors", params)
+
+      assert %{"id" => ^id, "data" => %{"tax_ids" => nil, "metadata" => nil}} =
+               json_response(first, 201)
+
+      refute String.contains?(first.resp_body, ["000000005", "000000006", "private note"])
+      assert cached_response(writer).response_body == first.resp_body
+
+      retry = post(sync, "/v1/vendors", params)
+      assert get_resp_header(retry, "idempotency-replayed") == ["true"]
+      assert response(retry, 201) == first.resp_body
+      vendor = Ledger.get_canonical_vendor!(id, tenant: owner.tenant.id)
+      assert vendor.tax_ids == tax_ids
+      assert vendor.metadata == metadata
+    end
+
+    test "retries filter vendor responses cached before the privacy fix", %{conn: conn} do
+      client = api_client_fixture()
+
+      conn =
+        conn |> bearer_auth(client) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      params = %{"name" => "Legacy"}
+      created = conn |> post("/v1/vendors", params) |> json_response(201)
+
+      legacy =
+        created
+        |> put_in(["data", "tax_ids"], Jason.encode!([%{"value" => "000000007"}]))
+        |> put_in(
+          ["data", "metadata"],
+          Jason.encode!(%{"tax_id_number" => "000000008", "is_1099" => true})
+        )
+
+      cache_legacy_response(client, legacy)
+
+      replay = post(conn, "/v1/vendors", params)
+      assert get_resp_header(replay, "idempotency-replayed") == ["true"]
+      assert %{"data" => %{"tax_ids" => nil, "metadata" => metadata}} = json_response(replay, 201)
+      assert Jason.decode!(metadata) == %{"is_1099" => true}
+      refute String.contains?(replay.resp_body, ~w(000000007 000000008))
+
+      assert {:ok, _} = ApiClients.update_api_client(client, %{scopes: ["finance:write"]})
+      restricted = post(conn, "/v1/vendors", params)
+      assert get_resp_header(restricted, "idempotency-replayed") == ["true"]
+      assert %{"data" => %{"tax_ids" => nil, "metadata" => nil}} = json_response(restricted, 201)
+    end
+
+    test "invalid values are absent from validation errors and saved retries", %{conn: conn} do
+      client = api_client_fixture()
+
+      conn =
+        conn |> bearer_auth(client) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      params = %{"name" => "Invalid", "tax_ids" => "000000009", "metadata" => "000000010"}
+      invalid = post(conn, "/v1/vendors", params)
+      assert %{"details" => %{"tax_ids" => _, "metadata" => _}} = json_response(invalid, 422)
+      refute String.contains?(invalid.resp_body, ~w(000000009 000000010))
+      assert cached_response(client).response_body == invalid.resp_body
+
+      legacy =
+        json_response(invalid, 422)
+        |> put_in(["details", "tax_ids"], ["invalid JSON: 000000009"])
+        |> Map.put("errors", [%{"field" => "tax_ids", "message" => ["invalid JSON: 000000009"]}])
+
+      cache_legacy_response(client, legacy)
+      replay = post(conn, "/v1/vendors", params)
+      assert get_resp_header(replay, "idempotency-replayed") == ["true"]
+      assert json_response(replay, 422)["details"] == json_response(invalid, 422)["details"]
+      refute String.contains?(replay.resp_body, ~w(000000009 000000010))
+    end
+  end
 
   describe "GET /v1/vendors" do
     test "returns empty list when no vendors", %{conn: conn} do
@@ -402,6 +540,23 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
       )
 
     vendor
+  end
+
+  defp cached_response(client) do
+    TenantContext.with(client.tenant.id, fn ->
+      Repo.get_by!(IdempotencyRecord, tenant_id: client.tenant.id, api_client_id: client.id)
+    end)
+  end
+
+  defp cache_legacy_response(client, body) do
+    cached = cached_response(client)
+
+    assert {:ok, _} =
+             ApiClients.complete_idempotency_record(cached, %{
+               status: cached.response_status,
+               headers: cached.response_headers,
+               body: Jason.encode!(body)
+             })
   end
 
   defp bearer_auth(conn, client) do

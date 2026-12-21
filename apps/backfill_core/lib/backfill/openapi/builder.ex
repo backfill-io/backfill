@@ -723,7 +723,9 @@ defmodule Backfill.OpenAPI.Builder do
     |> Enum.map(fn {name, property_schema} ->
       {name, schema_example(property_schema, name, component_schemas)}
     end)
-    |> Enum.reject(fn {_name, example} -> is_nil(example) end)
+    |> Enum.reject(fn {name, example} ->
+      is_nil(example) and properties[name]["type"] != "null"
+    end)
     |> case do
       [] -> nil
       pairs -> Map.new(pairs)

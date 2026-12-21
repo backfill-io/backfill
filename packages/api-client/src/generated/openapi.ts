@@ -2621,7 +2621,7 @@ export interface Components {
       metadata: string | null;
       name: string;
       phone: string | null;
-      tax_ids: string | null;
+      tax_ids: null;
       updated_at: string;
       vendor_id: string;
     };

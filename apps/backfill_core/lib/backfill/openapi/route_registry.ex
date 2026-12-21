@@ -135,7 +135,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/vendors",
         "Vendors",
         update_input_schema: update_input_schema(SurfaceContracts.Vendor, ~w(tax_ids)),
-        record_schema: Records.serialized(SurfaceContracts.Vendor, ~w(vendor_id name)),
+        record_schema: Records.vendor(),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(

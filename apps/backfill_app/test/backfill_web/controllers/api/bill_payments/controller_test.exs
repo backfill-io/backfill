@@ -7,6 +7,7 @@ defmodule BackfillWeb.Api.BillPayments.ControllerTest do
 
   alias Backfill.Actor
   alias Backfill.Inbound.Finance.BillPaymentWorkflow
+  alias Backfill.Ledger.Reports.Form1099
   alias Backfill.Provenance.GlMutationRegistry
   alias Backfill.Provenance.Specs.BillPayment, as: BillPaymentSpec
   alias Backfill.Resources.Finance.BillPayment
@@ -153,6 +154,45 @@ defmodule BackfillWeb.Api.BillPayments.ControllerTest do
   end
 
   describe "PUT /v1/bill_payments/:id" do
+    @tag skip: @mutation_skip
+    test "round-trips inherited eligibility when only the payment number changes", %{conn: conn} do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+
+      vendor =
+        conn
+        |> post("/v1/vendors", %{"name" => "Consultant", "metadata" => %{"is_1099" => true}})
+        |> json_response(201)
+
+      payment =
+        conn
+        |> post("/v1/bill_payments", %{
+          "vendor_id" => vendor["id"],
+          "amount" => "2100.00",
+          "currency" => "USD",
+          "payment_date" => "2026-04-01",
+          "payment_method" => "ach"
+        })
+        |> json_response(201)
+
+      id = payment["id"]
+      path = "/v1/bill_payments/#{id}"
+      assert [%{payments: [%{id: ^id}]}] = Form1099.generate(client.tenant.id, 2026).rows
+      %{"data" => data} = conn |> get(path) |> json_response(200)
+      refute Map.has_key?(data, "is_1099_eligible")
+      refute Map.has_key?(data, "allocations")
+
+      edited = conn |> put(path, Map.put(data, "payment_number", "BP-EDIT")) |> json_response(200)
+      assert edited["data"]["payment_number"] == "BP-EDIT"
+      refute Map.has_key?(edited["data"], "is_1099_eligible")
+      assert [%{payments: [%{id: ^id}]}] = Form1099.generate(client.tenant.id, 2026).rows
+
+      excluded = conn |> put(path, %{"is_1099_eligible" => false}) |> json_response(200)
+      assert excluded["data"]["is_1099_eligible"] == false
+      assert excluded["data"]["form_1099_type"] == "excluded"
+      assert Form1099.generate(client.tenant.id, 2026).rows == []
+    end
+
     @tag skip: @mutation_skip
     test "preserves explicit 1099 opt-outs until eligibility is restored", %{conn: conn} do
       client = api_client_fixture()

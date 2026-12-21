@@ -4,9 +4,14 @@
 
 Both bill payments and expenses accept `is_1099_eligible` and `form_1099_type`
 on POST and PUT. Omitting the flag on creation uses the vendor setting.
-Omitting both fields on update keeps the existing choice. An explicit `false`
+Responses omit `is_1099_eligible` when the transaction inherits that setting.
+Preserve the omission on PUT to keep inheritance. Sending `false` explicitly
 sets `form_1099_type` to `excluded`, overriding the vendor setting. To restore
-eligibility, send `true` and the desired category.
+eligibility, send `true` and the desired category. Omitting both fields on
+update keeps the existing choice.
+
+Bill payment responses omit `allocations` when there are none. A PUT that
+includes `allocations` must supply at least one allocation.
 
 Use `1099-NEC` for nonemployee compensation and `1099-MISC` for general
 miscellaneous income. The report also recognizes specific MISC boxes, including

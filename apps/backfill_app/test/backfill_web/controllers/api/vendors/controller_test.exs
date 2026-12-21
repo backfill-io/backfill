@@ -2,6 +2,7 @@
 
 defmodule BackfillWeb.Api.Vendors.ControllerTest do
   use BackfillWeb.ConnCase, async: true
+  use Oban.Testing, repo: Backfill.Repo
 
   import Backfill.ApiClientsFixtures
 
@@ -158,6 +159,47 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
   end
 
   describe "PUT /v1/vendors/:id" do
+    test "keeps tax IDs out of audit jobs while recording the API client and name change", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+
+      created =
+        conn
+        |> post("/v1/vendors", %{
+          "name" => "Original",
+          "tax_ids" => [%{"type" => "ssn", "value" => "000000001"}],
+          "metadata" => %{"tax_ids" => [%{"number" => "000000002"}]}
+        })
+        |> json_response(201)
+
+      id = created["id"]
+
+      conn
+      |> put("/v1/vendors/#{id}", %{
+        "name" => "Updated",
+        "metadata" => %{"tax_ids" => [%{"number" => "000000003"}]}
+      })
+      |> json_response(200)
+
+      jobs = all_enqueued(worker: Backfill.Workers.AuditLogWorker, args: %{resource_id: id})
+      assert Enum.sort(Enum.map(jobs, & &1.args["action"])) == ["vendor.ingest", "vendor.update"]
+
+      for job <- jobs do
+        assert job.args["actor_type"] == "api_client"
+        assert job.args["actor_id"] == client.id
+        refute String.contains?(Jason.encode!(job.args), ~w(000000001 000000002 000000003))
+      end
+
+      update = Enum.find(jobs, &(&1.args["action"] == "vendor.update"))
+
+      assert update.args["metadata"]["changes"]["name"] == %{
+               "from" => "Original",
+               "to" => "Updated"
+             }
+    end
+
     test "an empty category list clears existing categories", %{conn: conn} do
       client = api_client_fixture()
       vendor = vendor_fixture(client.tenant, %{category_ids: ["preferred"]})

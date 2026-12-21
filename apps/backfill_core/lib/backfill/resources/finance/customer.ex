@@ -56,7 +56,7 @@ defmodule Backfill.Resources.Finance.Customer do
     attribute(:phone, :string)
     attribute(:currency, :string)
     # Storing as map[] for now, should be list of maps
-    attribute(:tax_ids, {:array, :map}, default: [])
+    attribute(:tax_ids, {:array, :map}, default: [], sensitive?: true)
     attribute(:metadata, :map, default: %{})
 
     # Enhanced customer fields (9.6.8)

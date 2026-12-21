@@ -97,14 +97,14 @@ defmodule BackfillWeb.Api.OpenAPIWriteContractTest do
     assert_retained(params, payload, %{"line_items" => "lines"})
   end
 
-  test "expense corrections retain amounts, accounts and payment method" do
+  test "expense corrections retain amounts, accounts, payment method and 1099 fields" do
     params =
       update_example(
         "expenses",
         "Expense",
-        ~w(dimensions form_1099_type is_1099_eligible lines payment_method_details
-           payment_method_type status),
-        ~w(amount tax_amount payment_method payment_account_id expense_account_id)
+        ~w(dimensions lines payment_method_details payment_method_type status),
+        ~w(amount tax_amount payment_method payment_account_id expense_account_id
+           form_1099_type is_1099_eligible)
       )
 
     assert_retained(params, Api.Expenses.Params.normalize_update_params(params))

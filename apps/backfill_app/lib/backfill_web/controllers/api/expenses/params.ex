@@ -6,6 +6,7 @@ defmodule BackfillWeb.Api.Expenses.Params do
   import Backfill.MapUtils, only: [maybe_put: 3]
 
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.PaymentReportingParams
 
   def normalize_create_payload(params, source_system, opts \\ []) do
     document_date = params["document_date"] || params["expense_date"]
@@ -19,6 +20,7 @@ defmodule BackfillWeb.Api.Expenses.Params do
       |> maybe_put_new("document_date", document_date)
       |> maybe_put_new("effective_date", params["effective_date"] || document_date)
       |> Map.put("source_system", source_system)
+      |> PaymentReportingParams.normalize_1099(params)
 
     if Keyword.get(opts, :generate_id?, true) do
       Map.put_new(payload, "expense_id", "#{source_system}_#{System.unique_integer([:positive])}")
@@ -36,7 +38,9 @@ defmodule BackfillWeb.Api.Expenses.Params do
     |> H.put_payload_default("document_date", expense.document_date || expense.expense_date)
     |> H.put_payload_default("effective_date", expense.effective_date || expense.document_date)
     |> H.put_payload_default("expense_date", expense.expense_date)
+    |> PaymentReportingParams.reset_method_type(params)
     |> H.merge_string_attrs(normalize_update_params(params))
+    |> PaymentReportingParams.normalize_1099(params)
   end
 
   def normalize_update_params(params) do
@@ -55,6 +59,8 @@ defmodule BackfillWeb.Api.Expenses.Params do
     |> maybe_put(:category, params["category"])
     |> maybe_put(:vendor_id, params["vendor_id"])
     |> maybe_put(:vendor_name, params["vendor_name"])
+    |> maybe_put(:is_1099_eligible, params["is_1099_eligible"])
+    |> maybe_put(:form_1099_type, params["form_1099_type"])
     |> maybe_put(:expense_account_id, params["expense_account_id"])
     |> maybe_put(:expense_account_code, params["expense_account_code"])
     |> maybe_put(:payment_method, params["payment_method"])

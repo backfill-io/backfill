@@ -19,6 +19,7 @@ defmodule Backfill.Audit do
 
   require Logger
 
+  alias Backfill.Audit.Redaction
   alias Backfill.Workers.AuditLogWorker
 
   @doc """
@@ -34,6 +35,7 @@ defmodule Backfill.Audit do
     try do
       insert_result =
         attrs
+        |> Redaction.event()
         |> AuditLogWorker.new(meta: %{tenant_id: tenant_id, action: action})
         |> Oban.insert()
 

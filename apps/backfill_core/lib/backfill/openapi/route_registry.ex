@@ -158,8 +158,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "Expenses",
         projection_entry_opts(CanonicalExpenseContract, ExpenseProjections,
           update_fields: ~w(amount category currency description document_date effective_date
-            expense_account_code expense_account_id expense_date metadata payment_account_id
-            payment_method tax_amount vendor_id vendor_name),
+            expense_account_code expense_account_id expense_date form_1099_type is_1099_eligible
+            metadata payment_account_id payment_method tax_amount vendor_id vendor_name),
           custom_actions: document_lifecycle_actions(),
           idempotency: :command,
           query_params: [

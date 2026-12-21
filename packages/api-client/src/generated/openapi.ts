@@ -1002,6 +1002,8 @@ export interface Components {
       expense_account_code?: string;
       expense_account_id?: string;
       expense_date?: string;
+      form_1099_type?: string;
+      is_1099_eligible?: boolean;
       metadata?: Record<string, unknown>;
       payment_account_id?: string;
       payment_method?: string;

@@ -44,12 +44,10 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
 
   @doc "Adds canonical vendor identity and display fields to bill snapshot maps."
   def resolve(tenant_id, bills) do
-    vendors = vendors(tenant_id)
-    by_id = Map.new(vendors, &{&1.id, &1})
-    by_source = Enum.group_by(vendors, &scope(&1, &1.source_id))
+    lookup = lookup(vendors(tenant_id))
 
     Enum.map(bills, fn bill ->
-      vendor = vendor_for_reference(bill, by_id, by_source)
+      vendor = lookup.(bill)
 
       Map.merge(bill, %{
         vendor_id: vendor && vendor.id,
@@ -58,6 +56,13 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
         vendor_email: vendor && vendor.email
       })
     end)
+  end
+
+  @doc "Builds a scoped vendor lookup for bills, payments and expenses from one tenant."
+  def lookup(vendors) do
+    by_id = Map.new(vendors, &{&1.id, &1})
+    by_source = Enum.group_by(vendors, &scope(&1, &1.source_id))
+    &vendor_for_reference(&1, by_id, by_source)
   end
 
   defp unmatched_identity(tenant_id, bill) do

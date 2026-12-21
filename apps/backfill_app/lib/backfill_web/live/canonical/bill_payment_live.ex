@@ -29,6 +29,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
   alias BackfillWeb.Helpers.ListPage.State
   alias BackfillWeb.ListConfigs.BillPaymentListConfig
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
+  alias BackfillWeb.Live.Canonical.Form1099Field
   alias BackfillWeb.SettlementErrors
 
   import BackfillWeb.CoreComponents, only: [icon: 1, styled_select: 1]
@@ -455,6 +456,12 @@ defmodule BackfillWeb.Canonical.BillPaymentLive do
                     class="w-full px-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary"
                   />
                 </div>
+
+                <Form1099Field.select
+                  id="payment-form-1099-type"
+                  name="payment[form_1099_type]"
+                  value={@form[:form_1099_type].value}
+                />
               </div>
             </div>
 

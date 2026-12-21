@@ -11,20 +11,22 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
   import Ecto.Query
 
+  alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Ledger.Reports.{CurrencyGuard, FunctionalAmounts}
+  alias Backfill.Ledger.Reports.Form1099.Rules
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalVersion
-  alias Backfill.Resources.Finance.{Address, BillPayment, Expense, Vendor}
+  alias Backfill.Resources.Finance.{Account, Address, BillPayment, Expense, Vendor}
   alias Backfill.TenantContext
 
   @default_form_type "1099-NEC"
   @misc_form_type "1099-MISC"
   @reporting_currency "USD"
-  @default_threshold Decimal.new("600.00")
   @zero Decimal.new("0")
 
   @doc """
   Generate a Form 1099 report for `tenant_id` and `year`.
+  Report rows and exceptions contain only masked tax IDs.
 
   ## Options
     * `:sort_by` - `:vendor_name`, `:total`, `:nec_total`, or `:misc_total`
@@ -36,11 +38,10 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       when is_binary(tenant_id) and is_integer(year) and year > 0 do
     sort_by = Keyword.get(opts, :sort_by, :vendor_name)
     sort_dir = Keyword.get(opts, :sort_dir, :asc)
-    threshold = opts |> Keyword.get(:threshold, @default_threshold) |> ensure_decimal()
+    thresholds = Rules.thresholds(year, opts[:threshold])
     include_below_threshold = Keyword.get(opts, :include_below_threshold, true)
 
     TenantContext.with(tenant_id, fn ->
-      cash_rows = fetch_cash_rows(tenant_id, year)
       functional_currency = CurrencyGuard.functional_currency!(tenant_id)
 
       CurrencyGuard.ensure_only!(
@@ -49,21 +50,13 @@ defmodule Backfill.Ledger.Reports.Form1099 do
         "Form 1099 Report"
       )
 
-      cash_rows =
-        Enum.map(cash_rows, fn row ->
-          Map.put(
-            row,
-            :report_amount,
-            FunctionalAmounts.resolve!(row, @reporting_currency, "Form 1099 Report")
-          )
-        end)
-
-      vendor_ids = cash_rows |> Enum.map(& &1.vendor_id) |> Enum.reject(&blank?/1) |> Enum.uniq()
-      {vendors, addresses} = fetch_vendors_and_addresses(tenant_id, vendor_ids)
+      eligible = eligible_payments(tenant_id, year)
+      vendor_ids = for {vendor, _} <- eligible, vendor, uniq: true, do: vendor.id
+      addresses = fetch_addresses(tenant_id, vendor_ids)
 
       all_rows =
-        cash_rows
-        |> build_vendor_rows(vendors, addresses, threshold)
+        eligible
+        |> build_vendor_rows(addresses, thresholds)
         |> sort_rows(sort_by, sort_dir)
 
       rows =
@@ -78,7 +71,7 @@ defmodule Backfill.Ledger.Reports.Form1099 do
         year,
         rows,
         all_rows,
-        threshold,
+        thresholds,
         sort_by,
         sort_dir,
         include_below_threshold
@@ -86,147 +79,165 @@ defmodule Backfill.Ledger.Reports.Form1099 do
     end)
   end
 
-  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
-  defp fetch_cash_rows(tenant_id, year) do
-    year_start = Date.new!(year, 1, 1)
-    year_end = Date.new!(year, 12, 31)
-    functional_amounts = FunctionalAmounts.by_version_query(tenant_id)
+  defp eligible_payments(tenant_id, year) do
+    cash_rows = fetch_cash_rows(tenant_id, year)
+    lookup = vendor_lookup(tenant_id, cash_rows)
 
-    bill_payment_rows =
-      from(p in BillPayment,
-        left_join: cv in CanonicalVersion,
-        on: cv.document_id == p.id and cv.tenant_id == ^tenant_id and cv.latest == true,
-        left_join: fa in subquery(functional_amounts),
-        on: fa.version_id == cv.id,
-        where: p.tenant_id == ^tenant_id,
-        where: p.is_1099_eligible == true and p.status == ^:completed,
-        where:
-          not is_nil(p.payment_date) and p.payment_date >= ^year_start and
-            p.payment_date <= ^year_end,
-        select: %{
+    Enum.flat_map(cash_rows, fn row ->
+      vendor = lookup.(row)
+      if Rules.eligible?(row, vendor), do: [{vendor, row}], else: []
+    end)
+  end
+
+  defp fetch_cash_rows(tenant_id, year) do
+    first = Date.new!(year, 1, 1)
+    last = Date.new!(year, 12, 31)
+
+    bill_payments =
+      from(p in cash_query(BillPayment, tenant_id),
+        where: p.status == ^:completed and p.payment_date >= ^first and p.payment_date <= ^last,
+        select_merge: %{
           source: "bill_payment",
-          id: p.id,
-          source_id: p.source_id,
-          vendor_id: p.vendor_id,
           vendor_name: nil,
           document_number: p.payment_number,
           date: p.payment_date,
-          native_amount: p.amount,
-          functional_amount: fa.functional_amount,
-          currency: p.currency,
-          form_type: p.form_1099_type
+          native_amount: p.amount
         }
       )
-      |> Repo.all()
 
-    expense_rows =
-      from(e in Expense,
-        left_join: cv in CanonicalVersion,
-        on: cv.document_id == e.id and cv.tenant_id == ^tenant_id and cv.latest == true,
-        left_join: fa in subquery(functional_amounts),
-        on: fa.version_id == cv.id,
-        where: e.tenant_id == ^tenant_id,
-        where: e.is_1099_eligible == true and e.approval_status == ^:approved,
+    expenses =
+      from(e in cash_query(Expense, tenant_id),
         where:
-          not is_nil(e.expense_date) and e.expense_date >= ^year_start and
-            e.expense_date <= ^year_end,
-        select: %{
+          e.approval_status == ^:approved and e.expense_date >= ^first and e.expense_date <= ^last,
+        select_merge: %{
           source: "expense",
-          id: e.id,
-          source_id: e.source_id,
-          vendor_id: e.vendor_id,
           vendor_name: e.vendor_name,
           document_number: e.expense_number,
           date: e.expense_date,
-          native_amount: coalesce(e.total_amount, e.amount),
-          functional_amount: fa.functional_amount,
-          currency: e.currency,
-          form_type: e.form_1099_type
+          native_amount: coalesce(e.total_amount, e.amount)
         }
       )
-      |> Repo.all()
 
-    bill_payment_rows ++ expense_rows
+    Repo.all(bill_payments) ++ Repo.all(expenses)
   end
 
-  defp fetch_vendors_and_addresses(_tenant_id, []), do: {%{}, %{}}
-
-  defp fetch_vendors_and_addresses(tenant_id, vendor_source_ids) do
-    vendors =
+  defp cash_query(resource, tenant_id) do
+    # Narrow the year to candidates before loading payment metadata and TINs.
+    # A legacy source reference still needs a unique match in the same
+    # connection and source system, checked by VendorBillIdentity.lookup/1.
+    marked =
       from(v in Vendor,
-        where: v.tenant_id == ^tenant_id,
-        where: v.source_id in ^vendor_source_ids,
-        select: %{
-          id: v.id,
-          source_id: v.source_id,
-          name: v.name,
-          company_name: v.company_name,
-          email: v.email,
-          tax_ids: v.tax_ids,
-          tax_id_number: v.tax_id_number,
-          tax_id_type: v.tax_id_type,
-          metadata: v.metadata
-        }
+        where: v.tenant_id == ^tenant_id and fragment("jsonb_exists(?, 'is_1099')", v.metadata)
       )
-      |> Repo.all()
 
-    vendor_record_ids = Enum.map(vendors, & &1.id)
+    marked_ids = select(marked, [v], fragment("?::text", v.id))
+    marked_sources = select(marked, [v], v.source_id)
 
-    addresses =
-      if vendor_record_ids == [] do
-        %{}
-      else
-        from(a in Address,
-          where: a.tenant_id == ^tenant_id,
-          where: a.addressable_type == "vendor",
-          where: a.addressable_id in ^vendor_record_ids,
-          order_by: [desc: a.is_default_billing, desc: a.is_default_shipping, asc: a.inserted_at],
-          select: %{
-            addressable_id: a.addressable_id,
-            addressee: a.addressee,
-            attention: a.attention,
-            line1: a.line1,
-            line2: a.line2,
-            line3: a.line3,
-            city: a.city,
-            state: a.state,
-            postal_code: a.postal_code,
-            country: a.country,
-            country_code: a.country_code
-          }
-        )
-        |> Repo.all()
-        |> Enum.group_by(& &1.addressable_id)
-        |> Map.new(fn {vendor_record_id, rows} -> {vendor_record_id, hd(rows)} end)
-      end
-
-    vendors_by_source_id =
-      Map.new(vendors, fn vendor ->
-        {vendor.source_id, vendor}
-      end)
-
-    addresses_by_source_id =
-      Map.new(vendors, fn vendor ->
-        {vendor.source_id, Map.get(addresses, vendor.id)}
-      end)
-
-    {vendors_by_source_id, addresses_by_source_id}
+    from(p in resource,
+      left_join: cv in CanonicalVersion,
+      on: cv.document_id == p.id and cv.tenant_id == ^tenant_id and cv.latest == true,
+      left_join: fa in subquery(FunctionalAmounts.by_version_query(tenant_id)),
+      on: fa.version_id == cv.id,
+      where: p.tenant_id == ^tenant_id,
+      where:
+        p.is_1099_eligible or fragment("jsonb_exists(?, 'backup_withholding')", p.metadata) or
+          fragment("lower(?)", p.vendor_id) in subquery(marked_ids) or
+          p.vendor_id in subquery(marked_sources),
+      where:
+        is_nil(p.payment_account_id) or
+          p.payment_account_id not in subquery(card_accounts(tenant_id)),
+      select: %{
+        id: p.id,
+        source_id: p.source_id,
+        source_system: p.source_system,
+        connection_id: p.connection_id,
+        vendor_id: p.vendor_id,
+        eligible: p.is_1099_eligible,
+        form_type: p.form_1099_type,
+        payment_method: p.payment_method,
+        payment_method_type: p.payment_method_type,
+        metadata: p.metadata,
+        currency: p.currency,
+        functional_amount: fa.functional_amount
+      }
+    )
   end
 
-  defp build_vendor_rows(cash_rows, vendors, addresses, threshold) do
-    cash_rows
-    |> Enum.map(&normalize_cash_row/1)
-    |> Enum.group_by(& &1.vendor_id)
-    |> Enum.map(fn {vendor_id, rows} ->
-      vendor = Map.get(vendors, vendor_id)
+  defp card_accounts(tenant_id) do
+    from(a in Account,
+      where:
+        a.tenant_id == ^tenant_id and (a.slot == "credit_card" or a.sub_type == "credit_card"),
+      select: a.id
+    )
+  end
+
+  defp vendor_lookup(tenant_id, rows) do
+    references = rows |> Enum.map(& &1.vendor_id) |> Enum.reject(&blank?/1) |> Enum.uniq()
+    ids = for ref <- references, {:ok, id} <- [Ecto.UUID.cast(ref)], do: id
+
+    from(v in Vendor,
+      where: v.tenant_id == ^tenant_id,
+      where: v.id in ^ids or v.source_id in ^references,
+      select:
+        map(v, [
+          :id,
+          :source_id,
+          :connection_id,
+          :source_system,
+          :name,
+          :company_name,
+          :email,
+          :tax_ids,
+          :tax_id_number,
+          :tax_id_type,
+          :metadata
+        ])
+    )
+    |> Repo.all()
+    |> VendorBillIdentity.lookup()
+  end
+
+  defp fetch_addresses(_tenant_id, []), do: %{}
+
+  defp fetch_addresses(tenant_id, vendor_record_ids) do
+    from(a in Address,
+      where: a.tenant_id == ^tenant_id,
+      where: a.addressable_type == "vendor",
+      where: a.addressable_id in ^vendor_record_ids,
+      order_by: [desc: a.is_default_billing, desc: a.is_default_shipping, asc: a.inserted_at],
+      select: %{
+        addressable_id: a.addressable_id,
+        addressee: a.addressee,
+        attention: a.attention,
+        line1: a.line1,
+        line2: a.line2,
+        line3: a.line3,
+        city: a.city,
+        state: a.state,
+        postal_code: a.postal_code,
+        country: a.country,
+        country_code: a.country_code
+      }
+    )
+    |> Repo.all()
+    |> Enum.group_by(& &1.addressable_id)
+    |> Map.new(fn {vendor_record_id, rows} -> {vendor_record_id, hd(rows)} end)
+  end
+
+  defp build_vendor_rows(eligible, addresses, thresholds) do
+    eligible
+    |> Enum.group_by(&vendor_key/1)
+    |> Enum.map(fn {_key, [{vendor, first} | _] = payments} ->
+      vendor_id = if vendor, do: vendor.id, else: unmatched_reference(first)
       address = Map.get(addresses, vendor_id)
+      rows = Enum.map(payments, fn {_, row} -> normalize_cash_row(row, vendor_id) end)
+      category_totals = category_totals(rows, thresholds)
       form_totals = sum_form_totals(rows)
       nec_total = Map.get(form_totals, @default_form_type, @zero)
       misc_total = Map.get(form_totals, @misc_form_type, @zero)
       total = Enum.reduce(Map.values(form_totals), @zero, &Decimal.add(&1, &2))
 
-      meets_threshold? =
-        Enum.any?(form_totals, fn {_form, amount} -> threshold_met?(amount, threshold) end)
+      meets_threshold? = Enum.any?(category_totals, & &1.meets_threshold?)
 
       tin = resolve_tin(vendor)
       recipient_name = recipient_name(vendor)
@@ -246,12 +257,13 @@ defmodule Backfill.Ledger.Reports.Form1099 do
         vendor_email: if(vendor, do: vendor.email),
         recipient_name: recipient_name,
         recipient_address: address,
-        tax_id_number: tin.number,
-        tin: mask_tin(tin.number),
+        tin: if(tin.last4, do: "**-***" <> tin.last4),
         tin_type: tin.type,
         tax_id_source: tin.source,
         has_w9?: has_w9?,
         form_totals: form_totals,
+        category_totals: category_totals,
+        backup_withholding?: Enum.any?(category_totals, & &1.backup_withholding?),
         nec_total: nec_total,
         misc_total: misc_total,
         total: total,
@@ -265,41 +277,56 @@ defmodule Backfill.Ledger.Reports.Form1099 do
     end)
   end
 
-  defp normalize_cash_row(row) do
+  defp vendor_key({nil, row}),
+    do: {row.connection_id, row.source_system, unmatched_reference(row)}
+
+  defp vendor_key({vendor, _}), do: vendor.id
+
+  defp unmatched_reference(row), do: if(blank?(row.vendor_id), do: row.id, else: row.vendor_id)
+
+  defp normalize_cash_row(row, vendor_id) do
+    category = Rules.category(row)
+
     %{
       source: source_atom(row.source),
       source_id: row.source_id,
       id: row.id,
-      vendor_id: if(blank?(row.vendor_id), do: "unassigned", else: row.vendor_id),
+      vendor_id: vendor_id,
       vendor_name: row.vendor_name,
       document_number: row.document_number,
       date: row.date,
-      amount: row.report_amount,
+      amount: FunctionalAmounts.resolve!(row, @reporting_currency, "Form 1099 Report"),
       native_amount: row.native_amount,
       currency: row.currency,
-      form_type: normalize_form_type(row.form_type)
+      form_type: category.form,
+      category: category,
+      category_label: category.label,
+      backup_withholding?: Rules.backup_withholding?(row)
     }
   end
 
   defp source_atom("bill_payment"), do: :bill_payment
   defp source_atom("expense"), do: :expense
 
-  defp normalize_form_type(nil), do: @default_form_type
-  defp normalize_form_type(""), do: @default_form_type
+  defp category_totals(rows, thresholds) do
+    rows
+    |> Enum.group_by(& &1.category)
+    |> Enum.map(fn {category, payments} ->
+      threshold = Map.fetch!(thresholds, category.rule)
+      amount = Enum.reduce(payments, @zero, &Decimal.add(&1.amount, &2))
+      withheld? = Enum.any?(payments, & &1.backup_withholding?)
 
-  defp normalize_form_type(form_type) when is_binary(form_type) do
-    normalized = form_type |> String.trim() |> String.upcase()
-
-    cond do
-      normalized in ["NEC", "1099-NEC"] -> @default_form_type
-      normalized in ["MISC", "1099-MISC"] -> @misc_form_type
-      String.contains?(normalized, "MISC") -> @misc_form_type
-      String.contains?(normalized, "NEC") -> @default_form_type
-      true -> @default_form_type
-    end
+      %{
+        code: category.code,
+        label: category.label,
+        amount: amount,
+        threshold: threshold,
+        backup_withholding?: withheld?,
+        meets_threshold?: withheld? or Decimal.compare(amount, threshold) != :lt
+      }
+    end)
+    |> Enum.sort_by(& &1.code)
   end
-
-  defp normalize_form_type(_), do: @default_form_type
 
   defp sum_form_totals(rows) do
     Enum.reduce(rows, %{}, fn row, acc ->
@@ -307,66 +334,72 @@ defmodule Backfill.Ledger.Reports.Form1099 do
     end)
   end
 
-  defp resolve_tin(nil), do: %{number: nil, type: nil, source: nil}
+  defp resolve_tin(nil), do: %{last4: nil, type: nil, source: nil}
 
   defp resolve_tin(vendor) do
-    structured_number = normalize_tax_id_number(vendor.tax_id_number)
-    structured_type = normalize_tax_id_type(vendor.tax_id_type)
+    type = normalize_tax_id_type(vendor.tax_id_type || vendor.metadata["tax_id_type"])
 
-    cond do
-      structured_number && structured_type ->
-        %{number: structured_number, type: structured_type, source: :structured}
+    case complete_tin_suffix(vendor.tax_id_number) do
+      nil ->
+        imported_tin(vendor.tax_ids) ||
+          legacy_tin(vendor.metadata["tax_id_last4"], type)
 
-      structured_number ->
-        %{number: structured_number, type: nil, source: :structured}
-
-      true ->
-        vendor.tax_ids
-        |> List.wrap()
-        |> Enum.map(&tin_from_tax_id/1)
-        |> Enum.find(& &1.number)
-        |> case do
-          nil -> %{number: nil, type: nil, source: nil}
-          tin -> tin
-        end
+      last4 ->
+        %{last4: last4, type: type, source: :structured}
     end
   end
 
+  # A suffix is useful for identifying a payee, but must never satisfy the
+  # filing check or populate the full TIN column in an export.
+  defp legacy_tin(last4, type) do
+    if is_binary(last4) and Regex.match?(~r/\A[0-9]{4}\z/, last4) do
+      %{last4: last4, type: type, source: :metadata}
+    else
+      %{last4: nil, type: type, source: nil}
+    end
+  end
+
+  defp imported_tin(tax_ids) do
+    candidates = tax_ids |> List.wrap() |> Enum.map(&tin_from_tax_id/1) |> Enum.reject(&is_nil/1)
+    Enum.find(candidates, List.first(candidates), & &1.type)
+  end
+
   defp tin_from_tax_id(tax_id) when is_map(tax_id) do
-    type_text = fetch_tax_id_value(tax_id, "type")
-    value = fetch_tax_id_value(tax_id, "value") || fetch_tax_id_value(tax_id, "number")
-    number = normalize_tax_id_number(value)
+    value = tax_id["value"] || tax_id[:value] || tax_id["number"] || tax_id[:number]
+    country = tax_id["country"] || tax_id[:country]
+    kind = tax_id["type"] || tax_id[:type]
+    type = normalize_tax_id_type(kind)
 
-    %{
-      number: number,
-      type: normalize_tax_id_type(type_text) || infer_tax_id_type(value),
-      source: :tax_ids
-    }
+    # Imported arrays can include VAT, GST and other foreign identifiers.
+    with true <- country in [nil, "", "US", "us"],
+         true <- blank?(kind) or not is_nil(type),
+         last4 when is_binary(last4) <- complete_tin_suffix(value) do
+      %{
+        last4: last4,
+        type: type || infer_tax_id_type(value),
+        source: :tax_ids
+      }
+    else
+      _ -> nil
+    end
   end
 
-  defp tin_from_tax_id(_), do: %{number: nil, type: nil, source: nil}
+  defp tin_from_tax_id(_), do: nil
 
-  defp fetch_tax_id_value(map, key) do
-    Map.get(map, key) || Map.get(map, String.to_atom(key))
-  rescue
-    ArgumentError -> Map.get(map, key)
+  defp complete_tin_suffix(value) when is_binary(value) do
+    digits = String.replace(value, ~r/[\s-]/, "")
+    if Regex.match?(~r/\A[0-9]{9}\z/, digits), do: String.slice(digits, -4, 4)
   end
 
-  defp normalize_tax_id_number(nil), do: nil
-
-  defp normalize_tax_id_number(value) when is_binary(value) do
-    digits = String.replace(value, ~r/\D/, "")
-    if digits == "", do: nil, else: digits
-  end
-
-  defp normalize_tax_id_number(_), do: nil
+  defp complete_tin_suffix(_), do: nil
 
   defp normalize_tax_id_type(type) when type in [:ssn, :ein], do: type
 
   defp normalize_tax_id_type(type) when is_binary(type) do
     case String.downcase(type) do
-      "ssn" -> :ssn
-      "ein" -> :ein
+      kind when kind in ["ssn", "us_ssn"] -> :ssn
+      kind when kind in ["ein", "us_ein"] -> :ein
+      "itin" -> :itin
       _ -> nil
     end
   end
@@ -383,14 +416,12 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
   defp infer_tax_id_type(_), do: nil
 
-  defp mask_tin(nil), do: nil
-
-  defp mask_tin(number) when is_binary(number) do
-    case String.length(number) do
-      length when length >= 4 -> "**-***" <> String.slice(number, -4, 4)
-      _ -> "**-***"
-    end
+  @doc "Only accept the report's masked TIN format for display, including for older report data."
+  def masked_tin(%{tin: "**-***" <> last4 = masked}) do
+    if Regex.match?(~r/\A[0-9]{4}\z/, last4), do: masked
   end
+
+  def masked_tin(_), do: nil
 
   defp recipient_name(nil), do: nil
 
@@ -418,25 +449,16 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
   defp w9_on_file?(vendor) do
     metadata = vendor.metadata || %{}
-
-    metadata
-    |> then(fn data ->
-      Map.get(data, "w9_on_file") ||
-        Map.get(data, :w9_on_file) ||
-        Map.get(data, "has_w9") ||
-        Map.get(data, :has_w9)
-    end)
-    |> truthy?()
+    Rules.truthy?(Map.get(metadata, "w9_on_file", metadata["has_w9"]))
   end
 
-  defp truthy?(value) when value in [true, "true", "yes", "y", "1", 1], do: true
-  defp truthy?(_), do: false
-
   defp exception_reasons(tin, recipient_name, address, has_w9?) do
+    complete_tin? = tin.source in [:structured, :tax_ids]
+
     []
     |> maybe_add_exception(:missing_recipient_name, not present?(recipient_name))
-    |> maybe_add_exception(:missing_tin, is_nil(tin.number))
-    |> maybe_add_exception(:ambiguous_tin_type, present?(tin.number) and is_nil(tin.type))
+    |> maybe_add_exception(:missing_tin, not complete_tin?)
+    |> maybe_add_exception(:ambiguous_tin_type, complete_tin? and is_nil(tin.type))
     |> maybe_add_exception(:missing_address, not address_present?(address))
     |> maybe_add_exception(:missing_w9, not has_w9?)
     |> Enum.reverse()
@@ -448,10 +470,9 @@ defmodule Backfill.Ledger.Reports.Form1099 do
   defp address_present?(nil), do: false
 
   defp address_present?(address) do
-    Enum.any?(
-      [:line1, :city, :state, :postal_code, :country, :country_code],
-      fn field -> present?(Map.get(address, field)) end
-    )
+    present?(address.line1) and present?(address.city) and
+      ((address.country_code || address.country) not in ["US", "us", nil] or
+         (present?(address.state) and present?(address.postal_code)))
   end
 
   defp sort_rows(rows, sort_by, sort_dir) do
@@ -471,7 +492,7 @@ defmodule Backfill.Ledger.Reports.Form1099 do
          year,
          rows,
          all_rows,
-         threshold,
+         thresholds,
          sort_by,
          sort_dir,
          include_below_threshold
@@ -484,7 +505,10 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       year: year,
       start_date: Date.new!(year, 1, 1),
       end_date: Date.new!(year, 12, 31),
-      threshold: threshold,
+      threshold: thresholds.general,
+      thresholds: thresholds,
+      threshold_summary: Rules.summary(thresholds),
+      threshold_warning: thresholds.warning,
       include_below_threshold: include_below_threshold,
       rows: rows,
       totals: totals(rows, all_rows),
@@ -519,17 +543,6 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       vendor_count: length(rows)
     }
   end
-
-  defp threshold_met?(amount, threshold) do
-    amount
-    |> ensure_decimal()
-    |> Decimal.compare(threshold)
-    |> Kernel.!=(:lt)
-  end
-
-  defp ensure_decimal(%Decimal{} = d), do: d
-  defp ensure_decimal(nil), do: @zero
-  defp ensure_decimal(other), do: Decimal.new(other)
 
   defp present?(value), do: not blank?(value)
   defp blank?(nil), do: true

@@ -47,11 +47,14 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
     test "creates an actor-attributed covered expense", %{conn: conn, tenant: tenant, user: user} do
       {:ok, view, _html} = live(conn, ~p"/expenses/new")
 
+      assert has_element?(view, "#expense-form-1099-type option[value=''][selected]")
+
       view
-      |> form("form[phx-submit='save']", %{
+      |> form("#expense-form", %{
         "expense" => %{
           "expense_date" => Date.to_iso8601(Date.utc_today()),
           "description" => "Test expense from form",
+          "form_1099_type" => "1099-MISC-2",
           "category" => "office"
         },
         "lines" => %{
@@ -64,6 +67,8 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       {:ok, expenses} = Finance.list_expenses(tenant: tenant.id)
       expense = Enum.find(expenses, &(&1.description == "Test expense from form"))
       assert expense
+      assert expense.is_1099_eligible
+      assert expense.form_1099_type == "1099-MISC-2"
 
       assert {[group], [mutation], [version]} = provenance_rows(tenant.id)
 
@@ -76,6 +81,7 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert mutation.result_version_id == version.id
       assert version.mutation_id == mutation.id
       assert version.provenance_coverage_state == :covered
+      assert version.payload["form_1099_type"] == "1099-MISC-2"
 
       assert Enum.any?(all_enqueued(worker: Backfill.Workers.AuditLogWorker), fn job ->
                job.args["resource_id"] == expense.id and job.args["actor_id"] == user.id
@@ -309,6 +315,11 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
                    "expense_date" => Date.to_iso8601(Date.utc_today()),
                    "source_system" => "manual",
                    "status" => "draft",
+                   "is_1099_eligible" => true,
+                   "form_1099_type" => "1099-MISC-2",
+                   "payment_method_type" => "credit_card",
+                   "payment_method_details" => %{"processor" => "Acquirer"},
+                   "metadata" => %{"note" => "Keep on edit"},
                    "description" => "Existing expense"
                  },
                  actor: actor,
@@ -346,6 +357,25 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert html =~ "Changed description"
     end
 
+    test "can exclude an expense or return it to the vendor setting", %{
+      conn: conn,
+      tenant: tenant,
+      expense: expense
+    } do
+      for {selection, expected_type} <- [{"excluded", "excluded"}, {"", nil}] do
+        {:ok, view, _} = live(conn, ~p"/expenses/#{expense.id}/edit")
+
+        view
+        |> form("#expense-form", %{"expense" => %{"form_1099_type" => selection}})
+        |> render_submit()
+
+        updated = Finance.get_expense!(expense.id, tenant: tenant.id)
+        refute updated.is_1099_eligible
+        assert updated.form_1099_type == expected_type
+        assert updated.metadata["note"] == "Keep on edit"
+      end
+    end
+
     test "updates through authenticated provenance with exact base lineage", %{
       conn: conn,
       tenant: tenant,
@@ -353,8 +383,10 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
     } do
       {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}/edit")
 
+      assert has_element?(view, "#expense-form-1099-type option[value='1099-MISC-2'][selected]")
+
       view
-      |> form("form[phx-submit='save']", %{
+      |> form("#expense-form", %{
         "expense" => %{
           "expense_date" => Date.to_iso8601(Date.utc_today()),
           "description" => "Updated through LiveView"
@@ -367,6 +399,11 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
 
       {:ok, updated} = Finance.get_expense(expense.id, tenant: tenant.id)
       assert updated.description == "Updated through LiveView"
+      assert updated.is_1099_eligible
+      assert updated.form_1099_type == "1099-MISC-2"
+      assert updated.metadata["note"] == "Keep on edit"
+      assert updated.payment_method_type == "credit_card"
+      assert updated.payment_method_details["processor"] == "Acquirer"
       assert Decimal.eq?(updated.amount, Decimal.new("225.00"))
 
       {groups, mutations, versions} = provenance_rows(tenant.id)

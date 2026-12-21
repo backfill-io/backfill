@@ -1,5 +1,26 @@
 # API changelog
 
+## Unreleased
+
+Both bill payments and expenses accept `is_1099_eligible` and `form_1099_type`
+on POST and PUT. Omitting the flag on creation uses the vendor setting.
+Omitting both fields on update keeps the existing choice. An explicit `false`
+sets `form_1099_type` to `excluded`, overriding the vendor setting. To restore
+eligibility, send `true` and the desired category.
+
+Use `1099-NEC` for nonemployee compensation and `1099-MISC` for general
+miscellaneous income. The report also recognizes specific MISC boxes, including
+`1099-MISC-1` for rent, `1099-MISC-2` for royalties, `1099-MISC-3` for other
+income, `1099-MISC-6` for medical and health care payments, `1099-MISC-8` for
+substitute payments, `1099-MISC-9` for crop insurance proceeds and
+`1099-MISC-10` for attorney gross proceeds.
+
+For payments settled under the 1099-K rules, set `metadata["1099_k"]` to
+`true` if the payment method does not already identify a card or third-party
+network transaction. Set `metadata["backup_withholding"]` to `true` when
+federal backup withholding applies. This flags the category for reporting even
+below its threshold. These flags affect the report only.
+
 ## Initial public API (v1)
 
 Use `/v1` for the supported REST API. Each installation serves its endpoint

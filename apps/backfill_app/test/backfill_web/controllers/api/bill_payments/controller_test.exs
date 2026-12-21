@@ -148,10 +148,51 @@ defmodule BackfillWeb.Api.BillPayments.ControllerTest do
       assert response["data"]["vendor_id"] == vendor.id
       assert response["data"]["bill_id"] == nil
       assert response["data"]["payment_method"] == "ach"
+      assert response["data"]["form_1099_type"] == nil
     end
   end
 
   describe "PUT /v1/bill_payments/:id" do
+    @tag skip: @mutation_skip
+    test "preserves explicit 1099 opt-outs until eligibility is restored", %{conn: conn} do
+      client = api_client_fixture()
+      vendor = vendor_fixture(client.tenant)
+      conn = bearer_auth(conn, client)
+
+      created =
+        conn
+        |> post("/v1/bill_payments", %{
+          "vendor_id" => vendor.id,
+          "amount" => "425.00",
+          "currency" => "USD",
+          "payment_date" => "2026-04-01",
+          "payment_method" => "card",
+          "form_1099_type" => "1099-NEC",
+          "is_1099_eligible" => false
+        })
+        |> json_response(201)
+
+      assert created["data"]["form_1099_type"] == "excluded"
+      assert created["data"]["payment_method_type"] == "credit_card"
+      path = "/v1/bill_payments/#{created["id"]}"
+
+      edited = conn |> put(path, %{"payment_number" => "BP-EDIT"}) |> json_response(200)
+      assert edited["data"]["form_1099_type"] == "excluded"
+
+      included =
+        conn
+        |> put(path, %{"is_1099_eligible" => true, "payment_method" => "ach"})
+        |> json_response(200)
+
+      assert included["data"]["is_1099_eligible"] == true
+      assert included["data"]["form_1099_type"] == nil
+      assert included["data"]["payment_method_type"] == "ach"
+
+      excluded = conn |> put(path, %{"is_1099_eligible" => false}) |> json_response(200)
+      assert excluded["data"]["is_1099_eligible"] == false
+      assert excluded["data"]["form_1099_type"] == "excluded"
+    end
+
     @tag skip: @mutation_skip
     test "rejects empty allocations before applying any other edits", %{conn: conn} do
       client = api_client_fixture()

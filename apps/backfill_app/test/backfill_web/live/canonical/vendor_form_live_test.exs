@@ -70,20 +70,15 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
     test "1099 checkbox reveals tax ID fields", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/vendors/new")
 
-      # Initially no tax ID fields
-      html = render(view)
-      refute html =~ "Tax ID Type"
+      refute has_element?(view, "#vendor-tax-id-last4")
 
-      # Enable 1099
-      html =
-        view
-        |> form("#vendor-form", %{"vendor" => %{"is_1099" => "true"}})
-        |> render_change()
+      view |> form("#vendor-form", %{"vendor" => %{"is_1099" => "true"}}) |> render_change()
 
-      assert html =~ "Tax ID Type"
-      assert html =~ "SSN"
-      assert html =~ "EIN"
-      assert html =~ "Tax ID (last 4 digits)"
+      assert has_element?(view, "#vendor-tax-id-type option[value=ssn]")
+      assert has_element?(view, "#vendor-tax-id-type option[value=ein]")
+      assert has_element?(view, "#vendor-tax-id-last4[maxlength='4']")
+      refute has_element?(view, "[name='vendor[tax_id_number]']")
+      assert has_element?(view, "#vendor-w9-on-file")
     end
 
     test "creates vendor on valid submit", %{conn: conn, tenant: tenant} do
@@ -121,30 +116,84 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       assert Enum.any?(vendors, &(&1.name == "Address Vendor"))
     end
 
-    test "creates 1099 vendor with tax metadata", %{conn: conn, tenant: tenant} do
+    test "stores only the four-digit suffix and W-9 details in metadata", %{
+      conn: conn,
+      tenant: tenant
+    } do
       {:ok, view, _html} = live(conn, ~p"/vendors/new")
 
-      # First enable 1099 to reveal tax ID fields
       view
       |> form("#vendor-form", %{"vendor" => %{"name" => "Contractor Vendor", "is_1099" => "true"}})
       |> render_change()
 
-      # Now submit with all fields including tax ID
-      view
-      |> form("#vendor-form", %{
+      params = %{
         "vendor" => %{
-          "name" => "Contractor Vendor",
-          "is_1099" => "true",
           "tax_id_type" => "ein",
-          "tax_id_last4" => "5678"
+          "tax_id_last4" => "0056",
+          "w9_on_file" => "true"
         }
-      })
+      }
+
+      view |> form("#vendor-form", params) |> render_change()
+      assert Phoenix.Logger.filter_values(params)["vendor"]["tax_id_last4"] == "[FILTERED]"
+
+      view |> form("#vendor-form", params) |> render_submit()
+      assert [vendor] = Ledger.list_canonical_vendors!(tenant: tenant.id)
+      refute vendor.tax_id_number
+      assert vendor.tax_ids == []
+
+      assert vendor.metadata == %{
+               "is_1099" => true,
+               "tax_id_type" => "ein",
+               "tax_id_last4" => "0056",
+               "w9_on_file" => true
+             }
+    end
+
+    test "allows 1099 vendors while awaiting tax details", %{conn: conn, tenant: tenant} do
+      {:ok, view, _} = live(conn, ~p"/vendors/new")
+
+      view
+      |> form("#vendor-form", %{"vendor" => %{"name" => "Awaiting W-9", "is_1099" => "true"}})
       |> render_submit()
 
-      {:ok, vendors} = Ledger.list_canonical_vendors(tenant: tenant.id)
-      vendor = Enum.find(vendors, &(&1.name == "Contractor Vendor"))
-      assert vendor
-      assert vendor.metadata["is_1099"] == true
+      assert [vendor] = Ledger.list_canonical_vendors!(tenant: tenant.id)
+      assert vendor.metadata["is_1099"]
+      refute vendor.metadata["w9_on_file"]
+      refute vendor.tax_id_number
+      refute vendor.tax_id_type
+    end
+
+    test "rejects full numbers and forged tax fields without echoing or storing them", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      {:ok, view, _} = live(conn, ~p"/vendors/new")
+
+      view
+      |> form("#vendor-form", %{"vendor" => %{"name" => "Invalid TIN", "is_1099" => "true"}})
+      |> render_change()
+
+      for fields <- [
+            %{"tax_id_number" => "000123456"},
+            %{"tax_ids" => [%{"value" => "000123456"}]},
+            %{"tax_id_type" => "000123456"},
+            %{"tax_id_last4" => "000123456"},
+            %{"tax_id_last4" => "000-12-3456"},
+            %{"tax_id_last4" => "12"},
+            %{"tax_id_last4" => "a456"}
+          ] do
+        params = %{"vendor" => Map.merge(%{"name" => "Invalid TIN", "is_1099" => "true"}, fields)}
+
+        for html <- [render_change(view, "validate", params), render_submit(view, "save", params)] do
+          refute html =~ "000123456"
+          refute html =~ "000-12-3456"
+        end
+
+        assert has_element?(view, "#vendor-tax-id-error")
+      end
+
+      assert [] == Ledger.list_canonical_vendors!(tenant: tenant.id)
     end
 
     test "shows country select in address", %{conn: conn} do
@@ -156,7 +205,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
   end
 
   describe "edit vendor" do
-    setup %{tenant: tenant} do
+    setup %{tenant: tenant} = context do
       {:ok, vendor} =
         Ledger.create_canonical_vendor(
           %{
@@ -164,7 +213,10 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
             source_system: "manual",
             source_id: "edit-vendor-#{System.unique_integer([:positive])}",
             name: "Existing Vendor",
-            email: "existing.vendor@example.com"
+            email: "existing.vendor@example.com",
+            metadata: Map.get(context, :vendor_metadata, %{}),
+            tax_id_number: context[:tax_id_number],
+            tax_id_type: context[:tax_id_type]
           },
           tenant: tenant.id
         )
@@ -190,8 +242,6 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       assert html =~ "Changed Vendor Name"
     end
 
-    # Pre-existing Ash bug: Ash.update/3 gets "Expected action of type :update got :read"
-    @tag :skip
     test "updates vendor on save", %{conn: conn, vendor: vendor, tenant: tenant} do
       {:ok, view, _html} = live(conn, ~p"/vendors/#{vendor.id}/edit")
 
@@ -206,6 +256,110 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
 
       {:ok, updated} = Ledger.get_canonical_vendor(vendor.id, tenant: tenant.id)
       assert updated.name == "Updated Vendor Name"
+      assert updated.email == "updated.vendor@example.com"
+    end
+
+    @tag vendor_metadata: %{"is_1099" => true, "has_w9" => true, "source_note" => "Keep"},
+         tax_id_number: "000123456",
+         tax_id_type: :ein
+    test "does not display or replace an imported TIN when clearing the legacy W-9 flag", %{
+      conn: conn,
+      vendor: vendor,
+      tenant: tenant
+    } do
+      {:ok, view, _} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      refute render(view) =~ vendor.tax_id_number
+      assert has_element?(view, "#vendor-w9-on-file[checked]")
+      refute has_element?(view, "[name='vendor[tax_id_number]']")
+
+      view |> form("#vendor-form", %{"vendor" => %{"w9_on_file" => "false"}}) |> render_submit()
+      updated = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      assert updated.tax_id_number == vendor.tax_id_number
+      assert updated.tax_id_type == :ein
+      assert updated.metadata["source_note"] == "Keep"
+      assert updated.metadata["w9_on_file"] == false
+      refute updated.metadata["has_w9"]
+    end
+
+    @tag vendor_metadata: %{"is_1099" => true, "tax_id_last4" => "6789", "tax_id_type" => "ssn"}
+    test "edits only the four-digit suffix on a legacy vendor", %{
+      conn: conn,
+      vendor: vendor,
+      tenant: tenant
+    } do
+      path = ~p"/vendors/#{vendor.id}/edit"
+      {:ok, view, _} = live(conn, path)
+      assert has_element?(view, "#vendor-tax-id-last4[value='6789']")
+      assert has_element?(view, "#vendor-tax-id-type option[value=ssn][selected]")
+      view |> form("#vendor-form") |> render_submit()
+      legacy = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      refute legacy.tax_id_number
+      assert legacy.metadata["tax_id_last4"] == "6789"
+
+      {:ok, view, _} = live(conn, path)
+
+      view
+      |> form("#vendor-form", %{"vendor" => %{"tax_id_last4" => "0001"}})
+      |> render_submit()
+
+      updated = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      refute updated.tax_id_number
+      assert updated.metadata["tax_id_type"] == "ssn"
+      assert updated.metadata["tax_id_last4"] == "0001"
+    end
+
+    @tag vendor_metadata: %{"is_1099" => true, "tax_id_last4" => "000123456"}
+    test "never displays malformed imported suffixes", %{conn: conn, vendor: vendor} do
+      {:ok, view, html} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      refute html =~ "000123456"
+      refute render(view) =~ "000123456"
+    end
+
+    @tag vendor_metadata: %{"is_1099" => true, "w9_on_file" => true}
+    test "a submission without the W-9 control leaves the flag unchanged", %{
+      conn: conn,
+      vendor: vendor,
+      tenant: tenant
+    } do
+      {:ok, view, _} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      assert has_element?(view, "#vendor-w9-on-file[checked]")
+
+      render_submit(view, "save", %{
+        "vendor" => %{"name" => "Changed vendor", "is_1099" => "true"}
+      })
+
+      updated = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      assert updated.name == "Changed vendor"
+      assert updated.metadata["w9_on_file"]
+    end
+
+    @tag vendor_metadata: %{
+           "is_1099" => true,
+           "w9_on_file" => true,
+           "source_note" => "Keep",
+           "tax_id_type" => "ssn"
+         },
+         tax_id_number: "000123456",
+         tax_id_type: :ssn
+    test "unchecking 1099 preserves the TIN, W-9 and unrelated metadata", %{
+      conn: conn,
+      vendor: vendor,
+      tenant: tenant
+    } do
+      {:ok, view, _} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      view |> form("#vendor-form", %{"vendor" => %{"is_1099" => false}}) |> render_change()
+      refute has_element?(view, "#vendor-tax-id-last4")
+      view |> form("#vendor-form", %{"vendor" => %{"is_1099" => true}}) |> render_change()
+      assert has_element?(view, "#vendor-tax-id-type option[value=ssn][selected]")
+      assert has_element?(view, "#vendor-w9-on-file[checked]")
+      view |> form("#vendor-form", %{"vendor" => %{"is_1099" => false}}) |> render_change()
+      view |> form("#vendor-form") |> render_submit()
+      updated = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      refute updated.metadata["is_1099"]
+      assert updated.metadata["w9_on_file"]
+      assert updated.metadata["source_note"] == "Keep"
+      assert updated.tax_id_number == vendor.tax_id_number
+      assert updated.tax_id_type == :ssn
     end
 
     test "shows AddressBook component for edit mode", %{conn: conn, vendor: vendor} do

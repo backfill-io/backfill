@@ -48,7 +48,7 @@ defmodule Backfill.Resources.Finance.Vendor do
     attribute(:default_expense_account_id, :uuid)
     attribute(:accounts_payable_account_id, :uuid)
     attribute(:category_ids, {:array, :string}, default: [])
-    attribute(:tax_ids, {:array, :map}, default: [])
+    attribute(:tax_ids, {:array, :map}, default: [], sensitive?: true)
     attribute(:tax_id_number, :string, sensitive?: true)
 
     attribute :tax_id_type, :atom do

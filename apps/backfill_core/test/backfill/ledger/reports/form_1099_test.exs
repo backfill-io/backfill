@@ -3,6 +3,7 @@
 defmodule Backfill.Ledger.Reports.Form1099Test do
   use Backfill.DataCase, async: false
 
+  alias Backfill.Domains.Ledger
   alias Backfill.Ledger.Reports.Form1099
   alias Backfill.Ledger.Reports.UnsupportedCurrencyError
   alias Backfill.Test.TenantRecords
@@ -25,6 +26,262 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
   end
 
   describe "generate/3" do
+    test "uses the payment year's inclusive NEC and general MISC thresholds", %{
+      tenant_id: tid,
+      now: now
+    } do
+      for {year, limit} <- [{2025, 600}, {2026, 2_000}, {2027, 2_100}] do
+        date = Date.new!(year, 12, 31)
+        amount = Decimal.new(limit)
+
+        for type <- ["1099-NEC", "1099-MISC"] do
+          insert_bill_payment!(tid, now, "below-#{type}", date, "#{limit - 1}.99",
+            form_type: type
+          )
+
+          insert_bill_payment!(tid, now, "exact-#{type}", date, "#{limit}.00", form_type: type)
+        end
+
+        report = Form1099.generate(tid, year)
+        assert Decimal.eq?(report.threshold, amount)
+        assert report.threshold_warning == nil
+        assert report.totals.filable_vendor_count == 2
+        assert report.totals.below_threshold_count == 2
+
+        assert Enum.all?(
+                 report.rows,
+                 &(&1.meets_threshold? == String.starts_with?(&1.vendor_id, "exact-"))
+               )
+      end
+    end
+
+    test "uses separate MISC thresholds and aggregates each category across payment sources", %{
+      tenant_id: tid,
+      now: now
+    } do
+      for year <- [2025, 2026, 2027] do
+        date = Date.new!(year, 3, 15)
+        insert_bill_payment!(tid, now, "writer", date, "9.99", form_type: "1099-MISC-2")
+        insert_expense!(tid, now, "writer", date, "0.01", form_type: "1099-MISC-2")
+        insert_bill_payment!(tid, now, "settlement", date, "600", form_type: "1099-MISC-10")
+        insert_bill_payment!(tid, now, "mixed", date, "599.99", form_type: "1099-MISC-10")
+        insert_expense!(tid, now, "mixed", date, "9.99", form_type: "1099-MISC-2")
+        insert_expense!(tid, now, "mixed", date, "599", form_type: "1099-MISC-1")
+        insert_bill_payment!(tid, now, "legal-fees", date, "600", form_type: "1099-NEC")
+
+        report = Form1099.generate(tid, year)
+        by_id = Map.new(report.rows, &{&1.vendor_id, &1})
+        assert by_id["writer"].meets_threshold?
+        assert [%{label: "Royalties", threshold: threshold}] = by_id["writer"].category_totals
+        assert Decimal.eq?(threshold, 10)
+        assert by_id["settlement"].meets_threshold?
+        assert Decimal.eq?(by_id["settlement"].misc_total, 600)
+        assert by_id["legal-fees"].meets_threshold? == (year == 2025)
+        refute by_id["mixed"].meets_threshold?
+        assert by_id["mixed"].exceptions == []
+        assert length(by_id["mixed"].category_totals) == 3
+      end
+    end
+
+    test "warns for unverified future years and keeps caller overrides available", %{
+      tenant_id: tid,
+      now: now
+    } do
+      report = Form1099.generate(tid, 2099)
+      assert report.threshold_warning =~ "unverified"
+      assert Decimal.eq?(report.threshold, 2_100)
+
+      insert_bill_payment!(tid, now, "writer", ~D[2027-01-01], "10.00", form_type: "1099-MISC-2")
+
+      for override <- ["10.01", Decimal.new("10.01"), 10.01] do
+        assert Form1099.generate(tid, 2027, threshold: override, include_below_threshold: false).rows ==
+                 []
+      end
+    end
+
+    test "joins marked vendors by canonical ID and scoped source ID into a single recipient", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor =
+        insert_vendor!(tid, now, "Consultant",
+          tax_id_number: "012345678",
+          tax_id_type: "ein",
+          metadata: %{"is_1099" => true, "w9_on_file" => true}
+        )
+
+      insert_address!(tid, now, vendor.id)
+
+      insert_bill_payment!(tid, now, vendor.id, ~D[2026-05-01], "1500",
+        eligible: false,
+        source_system: "api"
+      )
+
+      insert_expense!(tid, now, vendor.source_id, ~D[2026-05-02], "500", eligible: false)
+
+      insert_expense!(tid, now, vendor.id, ~D[2026-05-02], "300",
+        eligible: false,
+        form_type: "excluded"
+      )
+
+      insert_bill_payment!(tid, now, vendor.source_id, ~D[2026-05-02], "300",
+        eligible: false,
+        source_system: "other"
+      )
+
+      insert_bill_payment!(tid, now, "unmarked", ~D[2026-04-01], "800",
+        eligible: false,
+        currency: "CAD"
+      )
+
+      assert [row] = Form1099.generate(tid, 2026).rows
+      assert row.vendor_record_id == vendor.id
+      assert row.vendor_name == "Consultant"
+      assert row.tin == "**-***5678"
+      refute Map.has_key?(row, :tax_id_number)
+      assert row.recipient_address.city == "Boston"
+      assert row.exceptions == []
+      assert row.meets_threshold?
+      assert Decimal.eq?(row.total, 2_000)
+    end
+
+    test "keeps identical source references from different sources separate", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor = insert_vendor!(tid, now, "System A", [])
+
+      other =
+        insert_vendor!(tid, now, "System B", source_id: vendor.source_id, source_system: "other")
+
+      insert_bill_payment!(tid, now, vendor.source_id, ~D[2027-01-01], "1500")
+
+      insert_bill_payment!(tid, now, vendor.source_id, ~D[2027-01-01], "1500",
+        source_system: "other"
+      )
+
+      report = Form1099.generate(tid, 2027)
+      assert Enum.map(report.rows, & &1.vendor_record_id) == [vendor.id, other.id]
+      assert report.totals.filable_vendor_count == 0
+    end
+
+    test "uses last four only for display and keeps the missing TIN exception", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor =
+        insert_vendor!(tid, now, "Legacy",
+          tax_id_number: "6789",
+          metadata: %{
+            "tax_id_last4" => "6789",
+            "tax_id_type" => "ssn",
+            "w9_on_file" => false,
+            "has_w9" => true
+          }
+        )
+
+      insert_bill_payment!(tid, now, vendor.id, ~D[2027-03-01], "2100")
+      [row] = Form1099.generate(tid, 2027).rows
+      assert row.tin == "**-***6789"
+      assert row.tin_type == :ssn
+      refute Map.has_key?(row, :tax_id_number)
+      assert :missing_tin in row.exceptions
+      assert :missing_w9 in row.exceptions
+    end
+
+    test "prefers a complete imported TIN over a partial ID and a legacy display hint", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor =
+        insert_vendor!(tid, now, "Importer",
+          tax_ids: [
+            %{"number" => "1234"},
+            %{"value" => "999999999", "type" => "vat"},
+            %{"value" => "98-7654321", "country" => "GB"},
+            %{"number" => "888888888"},
+            %{"value" => "00-0123456"}
+          ],
+          metadata: %{"tax_id_last4" => "9876", "has_w9" => true}
+        )
+
+      insert_bill_payment!(tid, now, vendor.id, ~D[2026-03-01], "2000")
+      report = Form1099.generate(tid, 2026)
+      [row] = report.rows
+      assert row.tin == "**-***3456"
+      assert row.tin_type == :ein
+      refute Map.has_key?(row, :tax_id_number)
+      refute inspect(report, limit: :infinity) =~ "000123456"
+      refute inspect(report, limit: :infinity) =~ "00-0123456"
+      refute :missing_tin in row.exceptions
+      refute :missing_w9 in row.exceptions
+    end
+
+    test "only accepts masked TINs for display on the web and PDF" do
+      assert Form1099.masked_tin(%{tin: "**-***0001"}) == "**-***0001"
+
+      for value <- ["000123456", "000-12-3456", "3456", "**-***000123456", "**-***123X", nil] do
+        refute Form1099.masked_tin(%{tin: value})
+      end
+    end
+
+    test "excludes card and 1099-K payments before functional currency lookup", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor = insert_vendor!(tid, now, "Contractor", metadata: %{"is_1099" => true})
+
+      account =
+        Ledger.create_canonical_account!(
+          %{
+            tenant_id: tid,
+            source_system: "manual",
+            source_id: "test-card",
+            name: "Card",
+            type: "liability",
+            sub_type: "credit_card"
+          },
+          tenant: tid
+        )
+
+      date = ~D[2026-04-10]
+
+      insert_bill_payment!(tid, now, vendor.id, date, "5000",
+        payment_method_type: "credit_card",
+        currency: "CAD"
+      )
+
+      insert_bill_payment!(tid, now, vendor.id, date, "5000", payment_method: "Credit Card")
+
+      insert_expense!(tid, now, vendor.id, date, "5000",
+        payment_method: "debit_card",
+        eligible: false
+      )
+
+      insert_expense!(tid, now, vendor.id, date, "5000", payment_account_id: account.id)
+      insert_expense!(tid, now, vendor.id, date, "5000", metadata: %{"1099_k" => true})
+      insert_expense!(tid, now, vendor.id, date, "5000", payment_method: "third_party_network")
+      insert_expense!(tid, now, vendor.id, date, "400", payment_method: "ach")
+      insert_bill_payment!(tid, now, vendor.id, date, "300", payment_method: "check")
+      [row] = Form1099.generate(tid, 2026).rows
+      assert Decimal.eq?(row.total, 700)
+      assert length(row.payments) == 2
+      refute row.meets_threshold?
+    end
+
+    test "reports backup withholding even below threshold", %{tenant_id: tid, now: now} do
+      insert_expense!(tid, now, "withheld", ~D[2027-01-10], "100",
+        eligible: false,
+        form_type: "excluded",
+        metadata: %{"backup_withholding" => true}
+      )
+
+      [row] = Form1099.generate(tid, 2027, include_below_threshold: false).rows
+      assert row.backup_withholding?
+      assert row.meets_threshold?
+      assert :missing_tin in row.exceptions
+    end
+
     test "uses cash-basis bill payments and approved expenses only", %{tenant_id: tid, now: now} do
       vendor =
         insert_vendor!(tid, now, "Contractor LLC", tax_id_number: "123456789", tax_id_type: "ein")
@@ -189,13 +446,13 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
 
   defp insert_vendor!(tenant_id, now, name, opts) do
     id = Ecto.UUID.generate()
-    source_id = "vendor-#{System.unique_integer([:positive])}"
+    source_id = Keyword.get(opts, :source_id, "vendor-#{System.unique_integer([:positive])}")
 
     TenantRecords.insert_all(tenant_id, "finance_vendors", [
       %{
         id: dump_uuid!(id),
         tenant_id: dump_uuid!(tenant_id),
-        source_system: "test",
+        source_system: Keyword.get(opts, :source_system, "test"),
         source_id: source_id,
         name: name,
         company_name: Keyword.get(opts, :company_name),
@@ -242,13 +499,15 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
       %{
         id: dump_uuid!(Ecto.UUID.generate()),
         tenant_id: dump_uuid!(tenant_id),
-        source_system: "test",
+        source_system: Keyword.get(opts, :source_system, "test"),
         source_id: "bp-#{System.unique_integer([:positive])}",
         vendor_id: vendor_source_id,
         payment_number: "BP-#{System.unique_integer([:positive])}",
         amount: Decimal.new(amount),
         currency: Keyword.get(opts, :currency, "USD"),
         payment_date: payment_date,
+        payment_method: opts[:payment_method],
+        payment_method_type: opts[:payment_method_type],
         is_1099_eligible: Keyword.get(opts, :eligible, true),
         form_1099_type: Keyword.get(opts, :form_type, "1099-NEC"),
         approval_status: "approved",
@@ -275,13 +534,15 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
         document_date: expense_date,
         effective_date: expense_date,
         expense_date: expense_date,
+        payment_method: opts[:payment_method],
+        payment_account_id: opts[:payment_account_id] && dump_uuid!(opts[:payment_account_id]),
         approval_status: Keyword.get(opts, :approval_status, "approved"),
         vendor_id: vendor_source_id,
         vendor_name: Keyword.get(opts, :vendor_name),
         is_1099_eligible: Keyword.get(opts, :eligible, true),
         form_1099_type: Keyword.get(opts, :form_type, "1099-NEC"),
         payment_method_details: %{},
-        metadata: %{},
+        metadata: Keyword.get(opts, :metadata, %{}),
         inserted_at: now,
         updated_at: now
       }

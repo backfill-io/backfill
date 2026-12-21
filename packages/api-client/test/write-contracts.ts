@@ -108,7 +108,12 @@ client.operation("updateRefundReceipt", { path, body: { memo: "Corrected" } });
 client.operation("updateQuote", { path, body: { expires_at: timestamp } });
 client.operation("updateExpense", {
   path,
-  body: { ...amount, payment_method: "cash" },
+  body: {
+    ...amount,
+    payment_method: "cash",
+    is_1099_eligible: true,
+    form_1099_type: "1099-MISC-2",
+  },
 });
 
 // A single excess-property error can hide other fields that were reintroduced.
@@ -162,8 +167,6 @@ excludes(
 excludes(
   "updateExpense",
   "dimensions",
-  "form_1099_type",
-  "is_1099_eligible",
   "lines",
   "payment_method_details",
   "payment_method_type",

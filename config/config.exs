@@ -302,6 +302,7 @@ config :phoenix, :json_library, Jason
 
 config :phoenix, :filter_parameters, [
   "password",
+  "tax_id",
   "token",
   "access_token",
   "refresh_token",

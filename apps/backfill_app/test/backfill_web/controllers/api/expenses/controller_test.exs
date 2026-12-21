@@ -203,6 +203,47 @@ defmodule BackfillWeb.Api.Expenses.ControllerTest do
   end
 
   describe "PUT /v1/expenses/:id" do
+    test "updates 1099 category and distinguishes explicit opt-outs from omission", %{conn: conn} do
+      client = api_client_fixture()
+
+      expense_id =
+        create_api_expense!(client, %{
+          "is_1099_eligible" => false,
+          "payment_method" => "debit_card"
+        })
+
+      conn = bearer_auth(conn, client)
+      path = "/v1/expenses/#{expense_id}"
+
+      created = TenantRecords.get!(client.tenant.id, Expense, expense_id)
+      assert created.form_1099_type == "excluded"
+      assert created.payment_method_type == "credit_card"
+
+      included =
+        conn
+        |> put(path, %{"is_1099_eligible" => true, "payment_method" => "check"})
+        |> json_response(200)
+
+      assert included["data"]["is_1099_eligible"] == true
+      assert included["data"]["form_1099_type"] == nil
+      assert included["data"]["payment_method_type"] == "check"
+
+      classified = conn |> put(path, %{"form_1099_type" => "1099-MISC-2"}) |> json_response(200)
+      assert classified["data"]["form_1099_type"] == "1099-MISC-2"
+      assert classified["data"]["is_1099_eligible"] == true
+
+      excluded =
+        conn
+        |> put(path, %{"is_1099_eligible" => false, "form_1099_type" => "1099-MISC-2"})
+        |> json_response(200)
+
+      assert excluded["data"]["is_1099_eligible"] == false
+      assert excluded["data"]["form_1099_type"] == "excluded"
+
+      edited = conn |> put(path, %{"description" => "Unrelated change"}) |> json_response(200)
+      assert edited["data"]["form_1099_type"] == "excluded"
+    end
+
     test "updates projected resource-backed fields", %{conn: conn} do
       client = api_client_fixture()
 

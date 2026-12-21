@@ -18,6 +18,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
   alias Backfill.Finance.DirectoryList
   alias Backfill.Inbound.Finance.BillPaymentWorkflow
   alias BackfillWeb.Helpers.ListPage.Parsing
+  alias BackfillWeb.Live.Canonical.Form1099Field
   alias BackfillWeb.SettlementErrors
 
   def default_form_data(currency) do
@@ -27,6 +28,7 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
       "amount" => "",
       "currency" => currency,
       "payment_method" => "",
+      "form_1099_type" => "",
       "payment_date" => Date.to_iso8601(Date.utc_today())
     }
   end
@@ -175,6 +177,8 @@ defmodule BackfillWeb.Canonical.BillPaymentLive.Form do
       "payment_method" => blank_to_nil(params["payment_method"]),
       "status" => "completed"
     }
+
+    payload = Map.merge(payload, Form1099Field.attributes(params))
 
     provenance = [
       surface: :ui,

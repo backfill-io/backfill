@@ -190,8 +190,6 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       assert html =~ "Changed Vendor Name"
     end
 
-    # Pre-existing Ash bug: Ash.update/3 gets "Expected action of type :update got :read"
-    @tag :skip
     test "updates vendor on save", %{conn: conn, vendor: vendor, tenant: tenant} do
       {:ok, view, _html} = live(conn, ~p"/vendors/#{vendor.id}/edit")
 
@@ -206,6 +204,7 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
 
       {:ok, updated} = Ledger.get_canonical_vendor(vendor.id, tenant: tenant.id)
       assert updated.name == "Updated Vendor Name"
+      assert updated.email == "updated.vendor@example.com"
     end
 
     test "shows AddressBook component for edit mode", %{conn: conn, vendor: vendor} do

@@ -158,8 +158,6 @@ defmodule BackfillWeb.Canonical.CustomerFormLiveTest do
       assert html =~ "Changed Name"
     end
 
-    # Pre-existing Ash bug: Ash.update/3 gets "Expected action of type :update got :read"
-    @tag :skip
     test "updates customer on save", %{conn: conn, customer: customer, tenant: tenant} do
       {:ok, view, _html} = live(conn, ~p"/customers/#{customer.id}/edit")
 
@@ -174,6 +172,7 @@ defmodule BackfillWeb.Canonical.CustomerFormLiveTest do
 
       {:ok, updated} = Finance.get_canonical_customer(customer.id, tenant: tenant.id)
       assert updated.name == "Updated Customer Name"
+      assert updated.email == "updated@example.com"
     end
 
     test "shows AddressBook component for edit mode", %{conn: conn, customer: customer} do

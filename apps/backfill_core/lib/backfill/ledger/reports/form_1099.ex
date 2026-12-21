@@ -5,8 +5,8 @@ defmodule Backfill.Ledger.Reports.Form1099 do
   Cash-basis Form 1099 report generator.
 
   Aggregates completed bill payments and approved expenses by vendor for a
-  calendar year. Vendor bills are deliberately excluded because they are accrual
-  documents; 1099 reporting follows cash actually paid in the tax year.
+  calendar year. Refunds reduce payments in their own reporting category.
+  Vendor bills are excluded because 1099 reporting follows cash paid in the tax year.
   """
 
   import Ecto.Query
@@ -106,11 +106,12 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       )
 
     expenses =
-      from(e in cash_query(Expense, tenant_id),
+      from([e, version: cv] in cash_query(Expense, tenant_id),
         where:
           e.approval_status == ^:approved and e.expense_date >= ^first and e.expense_date <= ^last,
         select_merge: %{
           source: "expense",
+          transaction_type: fragment("?->>'transaction_type'", cv.payload),
           vendor_name: e.vendor_name,
           document_number: e.expense_number,
           date: e.expense_date,
@@ -135,6 +136,7 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
     from(p in resource,
       left_join: cv in CanonicalVersion,
+      as: :version,
       on: cv.document_id == p.id and cv.tenant_id == ^tenant_id and cv.latest == true,
       left_join: fa in subquery(FunctionalAmounts.by_version_query(tenant_id)),
       on: fa.version_id == cv.id,
@@ -286,6 +288,7 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
   defp normalize_cash_row(row, vendor_id) do
     category = Rules.category(row)
+    amount = FunctionalAmounts.resolve!(row, @reporting_currency, "Form 1099 Report")
 
     %{
       source: source_atom(row.source),
@@ -295,8 +298,8 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       vendor_name: row.vendor_name,
       document_number: row.document_number,
       date: row.date,
-      amount: FunctionalAmounts.resolve!(row, @reporting_currency, "Form 1099 Report"),
-      native_amount: row.native_amount,
+      amount: signed_amount(row, amount),
+      native_amount: signed_amount(row, row.native_amount),
       currency: row.currency,
       form_type: category.form,
       category: category,
@@ -304,6 +307,14 @@ defmodule Backfill.Ledger.Reports.Form1099 do
       backup_withholding?: Rules.backup_withholding?(row)
     }
   end
+
+  # ExpensePack reverses the journal sides for refunds. The debit total and
+  # the expense itself are both magnitudes, so apply the direction to each.
+  defp signed_amount(%{transaction_type: type}, amount)
+       when type in ["refund", "credit_card_credit"],
+       do: amount |> Decimal.abs() |> Decimal.negate()
+
+  defp signed_amount(_row, amount), do: amount
 
   defp source_atom("bill_payment"), do: :bill_payment
   defp source_atom("expense"), do: :expense

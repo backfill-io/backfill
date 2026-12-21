@@ -6,6 +6,7 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
   alias Backfill.Domains.Ledger
   alias Backfill.Ledger.Reports.Form1099
   alias Backfill.Ledger.Reports.UnsupportedCurrencyError
+  alias Backfill.Resources.CanonicalVersion
   alias Backfill.Test.TenantRecords
 
   setup do
@@ -17,6 +18,8 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
         id: dump_uuid!(tenant_id),
         name: "Form 1099 Test",
         slug: "form-1099-#{System.unique_integer([:positive])}",
+        functional_currency: "USD",
+        currency_capability: "foreign_posting",
         inserted_at: now,
         updated_at: now
       }
@@ -81,6 +84,68 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
         assert by_id["mixed"].exceptions == []
         assert length(by_id["mixed"].category_totals) == 3
       end
+    end
+
+    test "nets refunds against their category before checking reporting thresholds", %{
+      tenant_id: tid,
+      now: now
+    } do
+      vendor = insert_vendor!(tid, now, "Writer", metadata: %{"is_1099" => true})
+      insert_bill_payment!(tid, now, vendor.id, ~D[2026-01-01], "2000.00")
+
+      insert_expense!(tid, now, vendor.id, ~D[2026-02-01], "12.00",
+        transaction_type: "expense",
+        form_type: "1099-MISC-2"
+      )
+
+      insert_expense!(tid, now, vendor.id, ~D[2026-03-01], "0.01",
+        transaction_type: "refund",
+        eligible: false
+      )
+
+      insert_expense!(tid, now, vendor.id, ~D[2026-04-01], "2.01",
+        transaction_type: "refund",
+        form_type: "1099-MISC-2"
+      )
+
+      report = Form1099.generate(tid, 2026)
+      assert [row] = report.rows
+      assert Decimal.eq?(row.nec_total, "1999.99")
+      assert Decimal.eq?(row.misc_total, "9.99")
+      assert Decimal.eq?(row.total, "2009.98")
+      assert Decimal.eq?(report.totals.grand, "2009.98")
+      assert Decimal.eq?(report.transaction_totals_by_currency["USD"], "2009.98")
+      refute Enum.any?(row.category_totals, & &1.meets_threshold?)
+      refute row.meets_threshold?
+      assert report.totals.filable_vendor_count == 0
+      assert report.exceptions == []
+      assert Form1099.generate(tid, 2026, include_below_threshold: false).rows == []
+    end
+
+    test "subtracts foreign refunds in both transaction and posted functional currency", %{
+      tenant_id: tid,
+      now: now
+    } do
+      insert_bill_payment!(tid, now, "consultant", ~D[2026-01-01], "2100.00")
+
+      refund =
+        insert_expense!(tid, now, "consultant", ~D[2026-02-01], "100.00",
+          transaction_type: "refund",
+          currency: "EUR"
+        )
+
+      post_refund!(refund, Decimal.new("120.00"))
+      report = Form1099.generate(tid, 2026)
+      assert [row] = report.rows
+      assert [_, %{source: :expense} = payment] = row.payments
+      assert Decimal.eq?(payment.native_amount, -100)
+      assert Decimal.eq?(payment.amount, -120)
+      assert Decimal.eq?(row.transaction_totals_by_currency["EUR"], -100)
+      assert Decimal.eq?(report.transaction_totals_by_currency["EUR"], -100)
+      assert Decimal.eq?(report.transaction_totals_by_currency["USD"], 2100)
+      assert Decimal.eq?(report.totals.grand, 1980)
+      assert [%{amount: amount, meets_threshold?: false}] = row.category_totals
+      assert Decimal.eq?(amount, 1980)
     end
 
     test "warns for unverified future years and keeps caller overrides available", %{
@@ -520,9 +585,11 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
   end
 
   defp insert_expense!(tenant_id, now, vendor_source_id, expense_date, amount, opts) do
+    id = Ecto.UUID.generate()
+
     TenantRecords.insert_all(tenant_id, "finance_expenses", [
       %{
-        id: dump_uuid!(Ecto.UUID.generate()),
+        id: dump_uuid!(id),
         tenant_id: dump_uuid!(tenant_id),
         source_system: "test",
         source_id: "exp-#{System.unique_integer([:positive])}",
@@ -547,6 +614,79 @@ defmodule Backfill.Ledger.Reports.Form1099Test do
         updated_at: now
       }
     ])
+
+    if type = opts[:transaction_type] do
+      TenantRecords.insert!(tenant_id, %CanonicalVersion{
+        id: Ecto.UUID.generate(),
+        tenant_id: tenant_id,
+        document_id: id,
+        document_type: "expense",
+        currency: Keyword.get(opts, :currency, "USD"),
+        total_amount: Decimal.new(amount),
+        document_date: expense_date,
+        recorded_at: now,
+        payload_hash: "expense-#{id}",
+        payload: %{"transaction_type" => type},
+        latest: true,
+        status: :posted,
+        version_type: :initial,
+        document_status: :active,
+        inserted_at: now,
+        updated_at: now
+      })
+    end
+  end
+
+  defp post_refund!(version, functional_amount) do
+    tid = version.tenant_id
+    Backfill.TenantsFixtures.create_default_chart(tid)
+    [cash] = Ledger.get_account_by_slot!("cash", tenant: tid)
+    [expense] = Ledger.get_account_by_slot!("expense", tenant: tid)
+
+    line = %{
+      tenant_id: tid,
+      transaction_currency: version.currency,
+      functional_currency: "USD",
+      exchange_rate: Decimal.div(functional_amount, version.total_amount),
+      exchange_rate_date: version.document_date,
+      exchange_rate_source: "manual",
+      source_version_id: version.id,
+      valuation_basis: :current
+    }
+
+    Ledger.create_journal_entry!(
+      %{
+        tenant_id: tid,
+        entry_date: version.document_date,
+        status: :posted,
+        currency: version.currency,
+        primary_transaction_currency: version.currency,
+        functional_currency: "USD",
+        currency_conversion_status: :complete,
+        currency_schema_version: 1,
+        rate_date: version.document_date,
+        rate_provenance: %{"source" => "manual"},
+        canonical_document_version_id: version.id,
+        canonical_document_id: version.document_id,
+        lines: [
+          Map.merge(line, %{
+            line_number: 1,
+            account_id: cash.id,
+            debit_amount: version.total_amount,
+            transaction_debit_amount: version.total_amount,
+            functional_debit_amount: functional_amount
+          }),
+          Map.merge(line, %{
+            line_number: 2,
+            account_id: expense.id,
+            credit_amount: version.total_amount,
+            transaction_credit_amount: version.total_amount,
+            functional_credit_amount: functional_amount
+          })
+        ]
+      },
+      tenant: tid
+    )
   end
 
   defp insert_vendor_bill!(tenant_id, now, vendor_source_id, bill_date, total_amount) do

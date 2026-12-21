@@ -1,9 +1,5 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-# Duplicate suggestions remain a read-only, deliberately conservative decision tree.
-# credo:disable-for-this-file Credo.Check.Refactor.CyclomaticComplexity
-# credo:disable-for-this-file Credo.Check.Refactor.Nesting
-
 defmodule Backfill.Workers.FcSyncWorker do
   @moduledoc """
   Oban worker for syncing transactions from Stripe Financial Connections.
@@ -44,14 +40,12 @@ defmodule Backfill.Workers.FcSyncWorker do
     priority: 2,
     tags: ["bank_sync"]
 
-  require Ash.Query
   require Logger
 
   alias Backfill.Domains.Banking
   alias Backfill.Platform.CapabilityBroker
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
-  alias Backfill.Resources.Finance.BankTransaction
   alias Backfill.Stripe.Config, as: StripeConfig
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
@@ -340,6 +334,7 @@ defmodule Backfill.Workers.FcSyncWorker do
     Enum.reduce_while(Tenants.list_tenants(), {:ok, []}, fn tenant, {:ok, ids} ->
       result =
         Repo.with_tenant(tenant.id, fn ->
+          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           case SQL.query(
                  Repo,
                  """
@@ -680,27 +675,14 @@ defmodule Backfill.Workers.FcSyncWorker do
   end
 
   defp ingest_transactions(transactions, account, tenant) do
-    account_type = to_string(account.account_type)
+    opts = [account_type: to_string(account.account_type), currency: account.currency]
 
-    opts = [account_type: account_type, currency: account.currency]
-
-    payloads = TransactionTransformer.to_bank_transactions(transactions, account.id, opts)
-
+    # The ingest upsert identifies retries by account and provider identity.
+    # Matching amounts, dates and descriptions can represent separate purchases.
     results =
-      Enum.map(payloads, fn payload ->
-        case find_content_duplicate_suggestion(payload, tenant.id) do
-          {:ok, existing} ->
-            Logger.warning("Heuristic FC source adoption is retired",
-              bank_transaction_id: existing.id,
-              fc_source_id: payload["source_id"]
-            )
-
-            {:error, {:heuristic_source_adoption_retired, existing.id}}
-
-          :none ->
-            do_ingest(payload, tenant)
-        end
-      end)
+      transactions
+      |> TransactionTransformer.to_bank_transactions(account.id, opts)
+      |> Enum.map(&do_ingest(&1, tenant))
 
     stats = %{
       imported: Enum.count(results, &match?({:ok, _}, &1)),
@@ -746,64 +728,6 @@ defmodule Backfill.Workers.FcSyncWorker do
 
         {:error, reason}
     end
-  end
-
-  # Read-only suggestion for an operator-led relink. Amount/date/description are
-  # never authority to mutate source identity, skip the item, or advance a cursor.
-  defp find_content_duplicate_suggestion(payload, tenant_id) do
-    source_id = payload["source_id"]
-    amount = payload["amount"]
-    posted_at = payload["posted_at"]
-    bank_account_id = payload["bank_account_id"]
-
-    if posted_at && amount do
-      txn_date = DateTime.to_date(posted_at)
-      start_date = Date.add(txn_date, -1)
-      end_date = Date.add(txn_date, 1)
-      {:ok, start_dt} = DateTime.new(start_date, ~T[00:00:00], "Etc/UTC")
-      {:ok, end_dt} = DateTime.new(end_date, ~T[23:59:59], "Etc/UTC")
-
-      query =
-        BankTransaction
-        |> Ash.Query.filter(
-          bank_account_id == ^bank_account_id and
-            source_id != ^source_id and
-            posted_at >= ^start_dt and
-            posted_at <= ^end_dt
-        )
-
-      case Ash.read(query, tenant: tenant_id, authorize?: false) do
-        {:ok, candidates} ->
-          match =
-            Enum.find(candidates, fn candidate ->
-              Decimal.equal?(candidate.amount, amount) and
-                descriptions_match?(
-                  payload["description"] || "",
-                  candidate.description || candidate.merchant_name || ""
-                )
-            end)
-
-          if match, do: {:ok, match}, else: :none
-
-        _ ->
-          :none
-      end
-    else
-      :none
-    end
-  end
-
-  defp descriptions_match?(desc1, desc2) when desc1 == "" or desc2 == "", do: true
-
-  defp descriptions_match?(desc1, desc2) do
-    n1 = normalize_desc(desc1)
-    n2 = normalize_desc(desc2)
-
-    n1 == n2 or String.contains?(n1, n2) or String.contains?(n2, n1)
-  end
-
-  defp normalize_desc(text) do
-    text |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "")
   end
 
   defp identity_conflict?(%Ash.Error.Invalid{errors: errors}) do

@@ -7,7 +7,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
   import Backfill.TenantsFixtures
   alias Backfill.Domains.Banking
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{BankAccount, BankTransaction}
+  alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Workers.FcSyncWorker
 
   setup do
@@ -692,10 +692,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert updated.last_transaction_refresh_id == "fctxnref_first"
     end
 
-    test "partial imports expose the failure and a successful retry updates the settings dates",
-         %{
-           tenant: tenant
-         } do
+    test "retrying a partial import accepts the same purchase on the next day", %{tenant: tenant} do
       {:ok, account} =
         create_fc_account(tenant, %{last_transaction_refresh_id: "fctxnref_previous"})
 
@@ -726,12 +723,11 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
          %{
            "data" => [
              fc_transaction(
-               "fctxn_partial_good",
+               "fctxn_partial_first",
                account.source_id,
                DateTime.to_unix(~U[2026-10-04 12:00:00Z])
              ),
-             fc_transaction("fctxn_partial_bad", account.source_id, second_date)
-             |> Map.put("description", "Different merchant")
+             fc_transaction("fctxn_partial_second", account.source_id, second_date)
            ],
            "has_more" => false
          }}
@@ -759,17 +755,15 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert account_id == account.id
       assert message == updated.last_refresh_error
 
-      assert [transaction] =
-               Banking.list_bank_transactions!(
-                 query: [filter: [bank_account_id: account.id]],
-                 tenant: tenant.id,
-                 authorize?: false
-               )
-
+      assert [transaction] = account_transactions(account)
       assert DateTime.to_date(transaction.posted_at) == ~D[2026-10-04]
 
       Process.delete(:fc_partial_import_failure)
       assert :ok = FcSyncWorker.perform(job)
+
+      assert [original, retried] = account_transactions(account)
+      assert original.id == transaction.id
+      assert retried.source_id == "fctxn_partial_second"
 
       updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
       assert DateTime.compare(updated.last_import_at, account.last_import_at) == :gt
@@ -852,7 +846,37 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert is_nil(updated.last_import_at)
     end
 
-    test "does not mutate, skip, or advance for a heuristic source adoption suggestion", %{
+    test "imports identical purchases with distinct Stripe IDs and replays them in place", %{
+      tenant: tenant
+    } do
+      {:ok, account} =
+        create_fc_account(tenant, %{last_transaction_refresh_id: "fctxnref_previous"})
+
+      transacted_at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+
+      job =
+        transaction_sync_job(account, [
+          fc_transaction("fctxn_first", account.source_id, transacted_at),
+          fc_transaction("fctxn_second", account.source_id, transacted_at)
+        ])
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert [first, second] = account_transactions(account)
+      assert first.source_id == "fctxn_first"
+      assert second.source_id == "fctxn_second"
+      assert first.status == :pending
+      assert second.status == :pending
+
+      updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
+      assert updated.last_transaction_refresh_id == "fctxnref_current"
+      assert updated.last_transaction_date == ~D[2026-05-01]
+      assert is_nil(updated.last_refresh_error)
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert Enum.map(account_transactions(account), & &1.id) == [first.id, second.id]
+    end
+
+    test "imports a Stripe purchase without adopting matching manual or CSV history", %{
       tenant: tenant
     } do
       {:ok, account} =
@@ -860,13 +884,13 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
 
       posted_at = ~U[2026-05-01 12:00:00Z]
 
-      existing =
+      for source <- ["csv", "manual"] do
         Banking.create_bank_transaction!(
           %{
             tenant_id: tenant.id,
             bank_account_id: account.id,
-            source_system: "manual",
-            source_id: "manual-authoritative-head",
+            source_system: source,
+            source_id: "#{source}-history",
             amount: Decimal.new("-12.50"),
             currency: "USD",
             posted_at: posted_at,
@@ -876,45 +900,49 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
           tenant: tenant.id,
           authorize?: false
         )
+      end
 
-      setup_stripe_mock(fn _method, path, _body, _query_params ->
-        if String.contains?(path, "/transactions") do
-          {200,
-           %{
-             "data" => [
-               fc_transaction(
-                 "fctxn_rejected_adoption",
-                 account.source_id,
-                 DateTime.to_unix(posted_at)
-               )
-             ],
-             "has_more" => false
-           }}
-        else
-          {500, %{"error" => "unexpected refresh"}}
-        end
+      [csv, manual] = account_transactions(account)
+
+      job =
+        transaction_sync_job(account, [
+          fc_transaction("fctxn_overlap", account.source_id, DateTime.to_unix(posted_at))
+        ])
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^csv, ^manual, imported] = account_transactions(account)
+      assert imported.source_system == "stripe_financial_connections"
+      assert imported.source_id == "fctxn_overlap"
+      assert imported.status == :pending
+      assert is_nil(imported.canonical_document_version_id)
+
+      updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
+      assert updated.last_transaction_refresh_id == "fctxnref_current"
+      assert updated.last_import_at
+      assert is_nil(updated.last_refresh_error)
+    end
+
+    defp account_transactions(account) do
+      Banking.list_bank_transactions_for_account!(account.id,
+        tenant: account.tenant_id,
+        authorize?: false,
+        query: [sort: [source_system: :asc, source_id: :asc]]
+      )
+    end
+
+    defp transaction_sync_job(account, transactions) do
+      setup_stripe_mock(fn "GET", "/v1/financial_connections/transactions", _body ->
+        {200, %{"data" => transactions, "has_more" => false}}
       end)
 
-      job = %Oban.Job{
+      %Oban.Job{
         args: %{
           "bank_account_id" => account.id,
-          "tenant_id" => tenant.id,
+          "tenant_id" => account.tenant_id,
           "skip_refresh" => true,
           "transaction_refresh_id" => "fctxnref_current"
         }
       }
-
-      assert {:error, {:ingest_failed, %{failed: 1, imported: 0, skipped: 0}}} =
-               FcSyncWorker.perform(job)
-
-      unchanged = Ash.get!(BankTransaction, existing.id, tenant: tenant.id, authorize?: false)
-      assert unchanged.status == :pending
-      assert unchanged.source_system == "manual"
-      assert unchanged.source_id == "manual-authoritative-head"
-
-      updated_account = Ash.get!(BankAccount, account.id, tenant: tenant.id, authorize?: false)
-      assert updated_account.last_transaction_refresh_id == "fctxnref_previous"
-      assert is_nil(updated_account.last_import_at)
     end
   end
 

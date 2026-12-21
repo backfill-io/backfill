@@ -175,7 +175,7 @@ defmodule Backfill.Ledger.Reports.Form1099 do
 
   defp vendor_lookup(tenant_id, rows) do
     references = rows |> Enum.map(& &1.vendor_id) |> Enum.reject(&blank?/1) |> Enum.uniq()
-    ids = for ref <- references, {:ok, id} <- [Ecto.UUID.cast(ref)], do: id
+    ids = for ref <- references, {:ok, id} <- [VendorBillIdentity.cast_reference(ref)], do: id
 
     from(v in Vendor,
       where: v.tenant_id == ^tenant_id,

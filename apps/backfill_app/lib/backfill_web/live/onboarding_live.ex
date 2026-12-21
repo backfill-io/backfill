@@ -15,8 +15,10 @@ defmodule BackfillWeb.OnboardingLive do
   """
   use BackfillWeb, :live_view
 
-  alias Backfill.Onboarding
   alias Backfill.COA.Templates
+  alias Backfill.Domains.Banking
+  alias Backfill.Domains.Platform
+  alias Backfill.Onboarding
 
   require Logger
 
@@ -24,10 +26,8 @@ defmodule BackfillWeb.OnboardingLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    # Get tenant from assigns (set by auth hooks)
     tenant = socket.assigns[:current_tenant]
 
-    # Store the tenant's saved step for resuming
     saved_step = if tenant, do: tenant.onboarding_step || :welcome, else: :welcome
     saved_step = if saved_step == :agent, do: :bank, else: saved_step
 
@@ -252,35 +252,6 @@ defmodule BackfillWeb.OnboardingLive do
             </div>
           </button>
         <% end %>
-
-        <button
-          type="button"
-          phx-click="select_template"
-          phx-value-template="manual"
-          class={[
-            "w-full rounded-lg border-2 p-4 text-left transition-all",
-            if(@selected_template == "manual",
-              do: "border-slate-900 bg-slate-50 ring-2 ring-slate-900/10",
-              else: "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
-            )
-          ]}
-        >
-          <div class="flex items-center justify-between">
-            <div>
-              <h3 class="font-semibold text-slate-900">I'll upload my existing accounts</h3>
-              <p class="mt-1 text-sm text-slate-600">
-                Export your accounts from QuickBooks or elsewhere and upload a CSV/XLSX file
-              </p>
-            </div>
-            <%= if @selected_template == "manual" do %>
-              <div class="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900">
-                <.icon name="hero-check" class="h-4 w-4 text-white" />
-              </div>
-            <% else %>
-              <div class="h-6 w-6 rounded-full border-2 border-slate-300"></div>
-            <% end %>
-          </div>
-        </button>
       </div>
 
       <p class="mt-6 text-center text-sm text-slate-500">
@@ -552,20 +523,23 @@ defmodule BackfillWeb.OnboardingLive do
   end
 
   def handle_event("select_template", %{"template" => template}, socket) do
-    # Persist selection immediately so it survives refresh
-    if socket.assigns.tenant do
-      template_atom =
-        if template == "manual", do: :manual, else: String.to_existing_atom(template)
+    if available_template?(socket, template) do
+      tenant = socket.assigns.tenant
 
-      Backfill.Domains.Platform.update_tenant(
-        socket.assigns.tenant,
-        %{coa_template: template_atom},
-        tenant: socket.assigns.tenant.id,
-        actor: socket.assigns[:actor]
-      )
+      # Persist selection immediately so it survives refresh
+      if tenant do
+        Platform.update_tenant(
+          tenant,
+          %{coa_template: String.to_existing_atom(template)},
+          tenant: tenant.id,
+          actor: socket.assigns[:actor]
+        )
+      end
+
+      {:noreply, assign(socket, :selected_template, template)}
+    else
+      {:noreply, socket}
     end
-
-    {:noreply, assign(socket, :selected_template, template)}
   end
 
   def handle_event("connect_bank", _params, socket) do
@@ -647,19 +621,10 @@ defmodule BackfillWeb.OnboardingLive do
     template = socket.assigns.selected_template
 
     cond do
-      is_nil(socket.assigns.tenant) or is_nil(template) ->
-        {persist_step(socket, :bank), :bank}
+      is_nil(template) ->
+        {socket, nil}
 
-      # "manual" selection - skip template application
-      template == "manual" ->
-        {:ok, tenant} =
-          Onboarding.update_step(socket.assigns.tenant, :bank, actor: socket.assigns[:actor])
-
-        socket =
-          socket
-          |> assign(:tenant, tenant)
-          |> assign(:saved_step, :bank)
-
+      is_nil(socket.assigns.tenant) ->
         {socket, :bank}
 
       true ->
@@ -725,20 +690,18 @@ defmodule BackfillWeb.OnboardingLive do
   end
 
   defp initialize_coa_step(socket, tenant) do
-    # Use saved template if exists, otherwise leave unselected
-    selected =
-      if tenant.coa_template do
-        Atom.to_string(tenant.coa_template)
-      else
-        nil
-      end
-
+    key = to_string(tenant.coa_template)
+    selected = if available_template?(socket, key), do: key
     assign(socket, :selected_template, selected)
+  end
+
+  defp available_template?(socket, key) do
+    Enum.any?(socket.assigns.coa_templates, &(&1.key == key))
   end
 
   defp initialize_bank_step(socket, tenant) do
     # Load existing bank accounts for this tenant
-    case Backfill.Domains.Banking.list_bank_accounts(
+    case Banking.list_bank_accounts(
            tenant: tenant.id,
            actor: socket.assigns.actor
          ) do

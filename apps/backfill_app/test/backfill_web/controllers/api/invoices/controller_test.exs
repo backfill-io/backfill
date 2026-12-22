@@ -10,6 +10,77 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
   alias Backfill.Resources.Finance.Invoice
   alias Backfill.Test.TenantRecords
 
+  describe "invoice review API" do
+    test "shows settlement separately and refuses access to another company" do
+      client = api_client_fixture()
+      id = create_api_invoice!(client)
+      path = "/v1/invoices/#{id}/settlement"
+      result = build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+      assert %{"id" => ^id, "object" => "invoice_settlement", "data" => data} = result
+      assert data["approval_status"] == "draft"
+      assert data["payment_status"] == "unpaid"
+      assert Decimal.equal?(data["amount_paid"], "0")
+      assert Decimal.equal?(data["balance_due"], "100")
+      build_conn() |> bearer_auth(api_client_fixture()) |> get(path) |> json_response(404)
+      reader = api_client_fixture(%{tenant: client.tenant, scopes: ["finance:read"]})
+
+      build_conn()
+      |> bearer_auth(reader)
+      |> post("/v1/invoices/#{id}/post", %{"expected_updated_at" => data["updated_at"]})
+      |> json_response(403)
+    end
+
+    test "refuses to combine submission and approval when company policy separates them" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{approval_settings: %{"invoice" => true}})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+
+      %{"data" => %{"updated_at" => ts}} =
+        build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => ts})
+      |> json_response(409)
+
+      assert %{"data" => %{"status" => "draft"}} =
+               build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+    end
+
+    test "posts only the reviewed draft and replays the command" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      id = create_api_invoice!(client)
+      path = "/v1/invoices/#{id}"
+
+      %{"data" => %{"updated_at" => ts}} =
+        build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => "old"})
+      |> json_response(409)
+
+      key = Ecto.UUID.generate()
+
+      for _ <- 1..2 do
+        result =
+          build_conn()
+          |> bearer_auth(client)
+          |> put_req_header("idempotency-key", key)
+          |> post(path <> "/post", %{"expected_updated_at" => ts})
+          |> json_response(200)
+
+        assert result["data"]["status"] == "approved"
+      end
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => ts})
+      |> json_response(409)
+    end
+  end
+
   describe "GET /v1/invoices" do
     test "returns empty list when no invoices", %{conn: conn} do
       client = api_client_fixture()

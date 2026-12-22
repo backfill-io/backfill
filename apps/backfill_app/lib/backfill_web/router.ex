@@ -546,6 +546,8 @@ defmodule BackfillWeb.Router do
   scope "/v1", BackfillWeb.Api, as: :api do
     pipe_through([:api, :api_auth])
 
+    get("/book", BookController, :show)
+
     # Outbound webhooks
     get("/webhook_endpoints", WebhookEndpointsController, :index)
     post("/webhook_endpoints", WebhookEndpointsController, :create)
@@ -574,6 +576,8 @@ defmodule BackfillWeb.Router do
     put("/invoices/:id", Invoices.Controller, :update)
     delete("/invoices/:id", Invoices.Controller, :delete)
     post("/invoices/:id/submit", Invoices.Controller, :submit)
+    post("/invoices/:id/post", Invoices.Controller, :post_draft)
+    get("/invoices/:id/settlement", Invoices.Controller, :settlement)
     post("/invoices/:id/approve", Invoices.Controller, :approve)
     post("/invoices/:id/reject", Invoices.Controller, :reject)
     post("/invoices/:id/void", Invoices.Controller, :void)

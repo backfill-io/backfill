@@ -57,7 +57,7 @@ defmodule BackfillWeb.Api.ReportsController do
     with {:ok, report} <- generate_trial_balance(tenant.id, params) do
       conn
       |> put_status(:ok)
-      |> json(serialize_trial_balance(report))
+      |> json(serialize_trial_balance(report, tenant.functional_currency))
     end
   end
 
@@ -508,11 +508,12 @@ defmodule BackfillWeb.Api.ReportsController do
 
   # Serialization helpers
 
-  defp serialize_trial_balance(report) do
+  defp serialize_trial_balance(report, functional_currency) do
     base = %{
       "object" => "report",
       "report_type" => "trial_balance",
       tenant_id: report.tenant_id,
+      functional_currency: functional_currency,
       as_of_date: Date.to_iso8601(report.as_of_date),
       rows: Enum.map(report.rows, &serialize_trial_balance_row/1),
       totals: %{
@@ -524,7 +525,7 @@ defmodule BackfillWeb.Api.ReportsController do
 
     base
     |> maybe_add_dimensions(report)
-    |> maybe_add_comparison(report, &serialize_trial_balance/1)
+    |> maybe_add_comparison(report, &serialize_trial_balance(&1, functional_currency))
   end
 
   defp serialize_trial_balance_row(row) do
@@ -545,6 +546,7 @@ defmodule BackfillWeb.Api.ReportsController do
       "object" => "report",
       "report_type" => "income_statement",
       tenant_id: report.tenant_id,
+      functional_currency: report.functional_currency,
       start_date: Date.to_iso8601(report.start_date),
       end_date: Date.to_iso8601(report.end_date),
       accounting_method: Atom.to_string(report.accounting_method),
@@ -597,6 +599,7 @@ defmodule BackfillWeb.Api.ReportsController do
       "object" => "report",
       "report_type" => "balance_sheet",
       tenant_id: report.tenant_id,
+      functional_currency: report.functional_currency,
       as_of_date: Date.to_iso8601(report.as_of_date),
       accounting_method: Atom.to_string(report.accounting_method),
       asset_sections: serialize_bs_sections(report.asset_sections),
@@ -618,6 +621,7 @@ defmodule BackfillWeb.Api.ReportsController do
       "object" => "report",
       "report_type" => "cash_flow",
       tenant_id: report.tenant_id,
+      functional_currency: report.functional_currency,
       start_date: Date.to_iso8601(report.start_date),
       end_date: Date.to_iso8601(report.end_date),
       accounting_method: Atom.to_string(report.accounting_method),

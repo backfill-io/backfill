@@ -191,6 +191,16 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       conn = get(conn, "/openapi.json")
       %{"paths" => paths} = json_response(conn, 200)
 
+      assert paths["/v1/book"]["get"]["x-backfill-required-scopes"] == ["finance:read"]
+
+      assert paths["/v1/invoices/{id}/settlement"]["get"]["x-backfill-required-scopes"] == [
+               "finance:read"
+             ]
+
+      assert paths["/v1/invoices/{id}/post"]["post"]["x-backfill-required-scopes"] == [
+               "finance:write"
+             ]
+
       assert Map.has_key?(paths, "/v1/invoices/{id}/confirm")
       assert Map.has_key?(paths, "/v1/invoices/{id}/mark_paid")
       assert Map.has_key?(paths, "/v1/invoices/{id}/submit")
@@ -231,6 +241,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
                ]
 
       for {path, method} <- [
+            {"/v1/invoices/{id}/post", "post"},
             {"/v1/invoices/{id}/submit", "post"},
             {"/v1/invoices/{id}/approve", "post"},
             {"/v1/invoices/{id}/reject", "post"},

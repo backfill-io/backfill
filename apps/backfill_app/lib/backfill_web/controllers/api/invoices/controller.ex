@@ -16,6 +16,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
            :create,
            :update,
            :delete,
+           :post_draft,
            :submit,
            :approve,
            :reject,
@@ -25,6 +26,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
          ]
   )
 
+  plug(BackfillWeb.Plugs.RequireScope, [scope: "finance:read"] when action == :settlement)
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
@@ -250,6 +252,99 @@ defmodule BackfillWeb.Api.Invoices.Controller do
 
   defp update_request_payload(invoice, accepted_payload, _latest_payload, params),
     do: InvoicesControllerParams.normalize_retry_payload(invoice, accepted_payload, params)
+
+  @doc "Read the persisted payment state separately from the approval status."
+  def settlement(conn, %{"id" => id}) do
+    tenant_id = conn.assigns.current_tenant.id
+
+    case Invoice
+         |> filter(id == ^id)
+         |> Ash.read_one(actor: conn.assigns.actor, tenant: tenant_id) do
+      {:ok, nil} ->
+        {:error, {:not_found, "Invoice not found"}}
+
+      {:ok, invoice} ->
+        paid = invoice.amount_paid || Decimal.new(0)
+        due = invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
+
+        json(conn, %{
+          "object" => "invoice_settlement",
+          "id" => invoice.id,
+          "data" => %{
+            "document_number" => invoice.document_number,
+            "customer_id" => invoice.customer_id,
+            "approval_status" => invoice.approval_status,
+            "payment_status" => invoice.payment_status,
+            "currency" => invoice.currency,
+            "total_amount" => Decimal.to_string(invoice.total_amount, :normal),
+            "amount_paid" => Decimal.to_string(paid, :normal),
+            "balance_due" => Decimal.to_string(due, :normal),
+            "updated_at" => H.format_datetime(invoice.updated_at)
+          }
+        })
+
+      {:error, _} ->
+        {:error, {:server_error, "Failed to fetch invoice settlement"}}
+    end
+  end
+
+  @doc "Submit and approve an existing, reviewed draft as one authenticated command."
+  def post_draft(conn, %{"id" => id, "expected_updated_at" => expected})
+      when is_binary(expected) do
+    tenant = conn.assigns.current_tenant
+    actor = conn.assigns.actor
+
+    with {:ok, invoice} when not is_nil(invoice) <-
+           Invoice |> filter(id == ^id) |> Ash.read_one(actor: actor, tenant: tenant.id),
+         :ok <- check_post(tenant, invoice, expected),
+         {:ok, provenance} <- actor_provenance(conn, :post, target_document_id: invoice.id),
+         {:ok, approved} <-
+           InvoiceWorkflow.post(tenant, invoice,
+             actor: actor,
+             actor_provenance: provenance,
+             quarantine?: false
+           ) do
+      render_invoice(conn, :ok, tenant.id, actor, approved.id)
+    else
+      {:ok, nil} ->
+        {:error, {:not_found, "Invoice not found"}}
+
+      {:error, {:conflict, _} = error} ->
+        {:error, error}
+
+      {:error, {:invalid_idempotency_key, _} = error} ->
+        {:error, error}
+
+      {:error, {:invoice_post_command_terminal, :partial, _}} ->
+        {:error,
+         {:conflict,
+          "Submission succeeded but approval failed. Inspect the invoice before continuing."}}
+
+      {:error, {:invoice_post_command_terminal, _, reason}} ->
+        semantic_action_error(reason, :post)
+
+      {:error, reason} ->
+        semantic_action_error(reason, :post)
+    end
+  end
+
+  def post_draft(_conn, _params),
+    do:
+      {:error,
+       {:invalid_payload, %{"expected_updated_at" => "Use the reviewed invoice timestamp"}}}
+
+  defp check_post(tenant, invoice, expected) do
+    cond do
+      Backfill.ApprovalSettings.requires_approval?(tenant, "invoice") ->
+        {:error, {:conflict, "This company requires separate submission and approval"}}
+
+      invoice.approval_status != :draft or H.format_datetime(invoice.updated_at) != expected ->
+        {:error, {:conflict, "The reviewed draft has changed. Fetch the current invoice."}}
+
+      true ->
+        :ok
+    end
+  end
 
   @doc """
   POST /v1/invoices/:id/submit

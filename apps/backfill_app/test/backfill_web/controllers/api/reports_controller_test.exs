@@ -67,6 +67,34 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
     end
   end
 
+  test "reports:read includes the company's functional currency in both periods", %{conn: conn} do
+    tenant = tenant_fixture(%{functional_currency: "CAD"})
+    client = api_client_fixture(%{tenant: tenant, scopes: ["reports:read"]})
+
+    dates = %{"as_of_date" => "2025-01-31", "comparative_as_of_date" => "2024-01-31"}
+
+    ranges = %{
+      "start_date" => "2025-01-01",
+      "end_date" => "2025-01-31",
+      "comparative_start_date" => "2024-01-01",
+      "comparative_end_date" => "2024-01-31"
+    }
+
+    for {name, params} <- [
+          {"trial_balance", dates},
+          {"balance_sheet", dates},
+          {"income_statement", ranges},
+          {"cash_flow", ranges}
+        ] do
+      response = conn |> put_signature(client, "") |> get("/v1/reports/#{name}", params)
+
+      assert %{
+               "functional_currency" => "CAD",
+               "comparison" => %{"functional_currency" => "CAD"}
+             } = json_response(response, 200)
+    end
+  end
+
   describe "GET /v1/reports/trial_balance" do
     test "requires reports read scope", %{conn: conn, tenant: tenant} do
       client = api_client_fixture(%{tenant: tenant, scopes: ["finance:read"]})

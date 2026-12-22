@@ -551,6 +551,73 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   @spec manual_paths() :: map()
   def manual_paths do
     %{
+      "/v1/book" => %{
+        "get" =>
+          secured_operation(
+            "Accounts",
+            "Identify the current company and its posting settings",
+            "getBook",
+            required_scopes: ["finance:read"],
+            success_description: "Company bound to the authenticated key",
+            success_schema:
+              record_envelope(
+                "book",
+                Records.record(%{
+                  "name" => %{"type" => "string"},
+                  "functional_currency" => %{"type" => "string"},
+                  "invoice_approval_required" => %{"type" => "boolean"},
+                  "capabilities" => %{"type" => "array", "items" => %{"type" => "string"}}
+                })
+              )
+          )
+      },
+      "/v1/invoices/{id}/settlement" => %{
+        "get" =>
+          secured_operation(
+            "Invoices",
+            "Read invoice approval and payment state",
+            "getInvoiceSettlement",
+            parameters: [path_param("id", "Invoice ID")],
+            required_scopes: ["finance:read"],
+            success_description: "Payment status and balance in invoice currency",
+            success_schema:
+              record_envelope(
+                "invoice_settlement",
+                Records.record(%{
+                  "customer_id" => nullable_uuid_schema(),
+                  "document_number" => nullable_string_schema(),
+                  "approval_status" => %{"type" => "string"},
+                  "payment_status" => nullable_string_schema(),
+                  "currency" => %{"type" => "string"},
+                  "total_amount" => decimal_string_schema(),
+                  "amount_paid" => decimal_string_schema(),
+                  "balance_due" => decimal_string_schema(),
+                  "updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              )
+          )
+      },
+      "/v1/invoices/{id}/post" => %{
+        "post" =>
+          secured_operation(
+            "Invoices",
+            "Submit and approve a reviewed invoice draft",
+            "postInvoiceDraft",
+            parameters: [path_param("id", "Invoice ID")],
+            required_scopes: ["finance:write"],
+            request_body:
+              json_request_body(
+                Records.record(%{
+                  "expected_updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              ),
+            additional_errors: %{
+              "409" => "Draft changed, requires separate approval, or posting conflicted"
+            },
+            success_description: "Approved invoice",
+            success_schema: record_envelope("invoice", invoice_record_schema())
+          )
+      },
       "/v1/reports/trial_balance" => %{
         "get" =>
           secured_operation("Reports", "Get trial balance report", "getTrialBalance",
@@ -1574,7 +1641,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       |> Map.merge(%{
         "object" => %{"type" => "string", "enum" => ["report"]},
         "report_type" => %{"type" => "string", "enum" => [report_type]},
-        "tenant_id" => uuid_schema()
+        "tenant_id" => uuid_schema(),
+        "functional_currency" => %{"type" => "string"}
       })
       |> Records.record()
       |> put_in(["properties", "dimensions"], dimensions_schema())

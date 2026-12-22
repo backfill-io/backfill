@@ -31,6 +31,7 @@ defmodule BackfillWeb.InboxLive.Views do
         %{
           uncategorized_transaction: {"hero-question-mark-circle", "text-amber-600 bg-amber-100"},
           needs_account: {"hero-banknotes", "text-blue-600 bg-blue-100"},
+          bank_amount_change: {"hero-exclamation-triangle", "text-amber-700 bg-amber-100"},
           import_error: {"hero-exclamation-triangle", "text-red-600 bg-red-100"},
           csv_review: {"hero-document-text", "text-amber-600 bg-amber-100"},
           ai_question: {"hero-chat-bubble-left-ellipsis", "text-purple-600 bg-purple-100"},
@@ -50,6 +51,7 @@ defmodule BackfillWeb.InboxLive.Views do
     ~H"""
     <span class={["p-1 rounded", @color]}>
       <.icon name={@icon} class="size-3" />
+      <span :if={@type == :bank_amount_change} class="sr-only">Bank amount changed</span>
     </span>
     """
   end
@@ -1274,6 +1276,27 @@ defmodule BackfillWeb.InboxLive.Views do
     """
   end
 
+  defp bank_amount_change(assigns) do
+    account_id = get_in(assigns.task.metadata || %{}, ["bank_account_id"])
+    assigns = assign(assigns, :account_id, account_id)
+
+    ~H"""
+    <div id="inbox-bank-amount-change" class="space-y-3 rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
+      <p>{@task.description}</p>
+      <p class="text-base-content/70">
+        Resolving or dismissing this alert leaves the posted transaction unchanged.
+      </p>
+      <.link
+        :if={is_binary(@account_id) && @task.source_id}
+        navigate={~p"/banking/#{@account_id}/transactions/#{@task.source_id}?status=posted"}
+        class="link link-primary inline-flex items-center gap-1"
+      >
+        Review bank transaction <.icon name="hero-arrow-right" class="size-4" />
+      </.link>
+    </div>
+    """
+  end
+
   defp generic_form(assigns) do
     ~H"""
     <div class="space-y-6">
@@ -1314,6 +1337,7 @@ defmodule BackfillWeb.InboxLive.Views do
   # Dispatcher — must be defined after all form functions it calls
   defp task_form(assigns) do
     case assigns.task.task_type do
+      :bank_amount_change -> bank_amount_change(assigns)
       :import_error -> import_error_form(assigns)
       :csv_review -> csv_review_form(assigns)
       :ai_question -> ai_question_form(assigns)

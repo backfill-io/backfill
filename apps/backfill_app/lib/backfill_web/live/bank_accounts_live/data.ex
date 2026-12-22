@@ -17,12 +17,15 @@ defmodule BackfillWeb.BankAccountsLive.Data do
     endpoint: BackfillWeb.Endpoint,
     router: BackfillWeb.Router
 
-  alias Backfill.Domains.{Banking, Document, Ledger}
+  alias Backfill.Domains.{Banking, Document, Inbox, Ledger}
   alias Backfill.Finance.BankAccountService
   alias Backfill.Finance.BankTransactionRegister
   alias Backfill.Finance.DirectoryList
   alias Backfill.Resources.Finance.{Customer, Vendor}
+  alias Backfill.Resources.Inbox.Task, as: InboxTask
   import BackfillWeb.Helpers.BankAccounts, only: [transaction_display_name: 2]
+
+  require Ash.Query
 
   @doc """
   Loads all bank accounts for the tenant and assigns to socket.
@@ -112,7 +115,10 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   @empty_status_counts %{pending: 0, posted: 0, excluded: 0, reconciled: 0}
 
-  @empty_choices [
+  @empty_register [
+    transactions: [],
+    status_counts: @empty_status_counts,
+    amount_change_tasks: %{},
     expense_accounts: [],
     revenue_accounts: [],
     transfer_accounts: [],
@@ -124,9 +130,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
   @doc "Loads filtered transactions and the status tab counts for the selected account."
   def load_filtered_transactions(%{assigns: %{selected_account: nil}} = socket) do
-    socket
-    |> Phoenix.Component.assign(transactions: [], status_counts: @empty_status_counts)
-    |> Phoenix.Component.assign(@empty_choices)
+    Phoenix.Component.assign(socket, @empty_register)
   end
 
   def load_filtered_transactions(socket) do
@@ -156,15 +160,39 @@ defmodule BackfillWeb.BankAccountsLive.Data do
           |> maybe_attach_linked_documents(assigns.status_filter, tenant_id, actor)
 
         socket
-        |> Phoenix.Component.assign(transactions: transactions, status_counts: counts)
+        |> Phoenix.Component.assign(
+          transactions: transactions,
+          status_counts: counts,
+          amount_change_tasks: amount_change_tasks(account.id, tenant_id, actor)
+        )
         |> load_accounts_if_needed()
         |> load_parties_if_needed()
 
       {:error, _reason} ->
         socket
-        |> Phoenix.Component.assign(transactions: [], status_counts: @empty_status_counts)
-        |> Phoenix.Component.assign(@empty_choices)
+        |> Phoenix.Component.assign(@empty_register)
         |> Phoenix.LiveView.put_flash(:error, "Could not load bank transactions.")
+    end
+  end
+
+  # Detail links can open transactions outside the current register filters.
+  defp amount_change_tasks(account_id, tenant_id, actor) do
+    query =
+      InboxTask
+      |> Ash.Query.filter(
+        source_type == "stripe_bank_transaction_amount" and
+          metadata["bank_account_id"] == ^account_id
+      )
+      |> Ash.Query.select([:id, :source_id, :title, :description])
+
+    case Inbox.list_tasks_by_type(:bank_amount_change,
+           query: query,
+           tenant: tenant_id,
+           actor: actor,
+           authorize?: true
+         ) do
+      {:ok, tasks} -> Map.new(tasks, &{&1.source_id, &1})
+      {:error, _reason} -> %{}
     end
   end
 

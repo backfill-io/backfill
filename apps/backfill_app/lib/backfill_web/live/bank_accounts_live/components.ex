@@ -268,6 +268,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   Uses the DataTable component with transaction-specific configuration.
   """
   attr(:transactions, :list, required: true)
+  attr(:amount_change_tasks, :map, default: %{})
   attr(:selected_id, :string, default: nil)
   attr(:selected_ids, :any, default: MapSet.new())
   attr(:show_detail, :boolean, default: false)
@@ -321,6 +322,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       <:row :let={txn}>
         <.transaction_row
           txn={txn}
+          amount_changed={Map.has_key?(@amount_change_tasks, txn.id)}
           customers={@customers}
           vendors={@vendors}
           expense_accounts={@expense_accounts}
@@ -334,6 +336,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   end
 
   attr(:txn, :map, required: true)
+  attr(:amount_changed, :boolean, required: true)
   attr(:customers, :list, default: [])
   attr(:vendors, :list, default: [])
   attr(:expense_accounts, :list, default: [])
@@ -354,10 +357,11 @@ defmodule BackfillWeb.BankAccountsLive.Components do
         {transaction_display_name(@txn)}
       </div>
       <span
-        :if={possible_duplicate_id(@txn)}
+        :if={@amount_changed || possible_duplicate_id(@txn)}
         class="badge badge-warning badge-sm mt-1 whitespace-nowrap"
       >
-        <.icon name="hero-exclamation-triangle" class="size-3.5" /> Possible duplicate
+        <.icon name="hero-exclamation-triangle" class="size-3.5" />
+        {if @amount_changed, do: "Amount changed", else: "Possible duplicate"}
       </span>
     </td>
 
@@ -552,6 +556,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   Shows transaction details and a categorization form.
   """
   attr(:transaction, :map, required: true)
+  attr(:amount_change, :map, default: nil)
   attr(:tenant, :map, required: true)
   attr(:actor, :map, default: nil)
   attr(:form, :map, required: true)
@@ -624,6 +629,26 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       |> assign(:possible_duplicate_id, possible_duplicate_id(assigns.transaction))
 
     transaction_detail_pane_template(assigns)
+  end
+
+  attr(:id, :string, required: true)
+  attr(:title, :string, required: true)
+  slot(:inner_block, required: true)
+
+  defp transaction_warning(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      role="note"
+      class="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
+    >
+      <.icon name="hero-exclamation-triangle" class="mt-0.5 size-5 shrink-0 text-warning" />
+      <div class="space-y-1">
+        <p class="font-semibold">{@title}</p>
+        {render_slot(@inner_block)}
+      </div>
+    </div>
+    """
   end
 
   # ---------------------------------------------------------------------------

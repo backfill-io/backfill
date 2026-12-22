@@ -8,9 +8,11 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
   alias Backfill.AccountsFixtures
   alias Backfill.Actor
   alias Backfill.Domains.Banking
+  alias Backfill.Domains.Inbox
   alias Backfill.Domains.Ledger
   alias Backfill.Finance.BankTransactionMutationService
   alias Backfill.Finance.BankTransactionSuccessorService
+  alias Backfill.Inbox.Query, as: InboxQuery
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
@@ -857,10 +859,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert is_nil(updated.last_import_at)
     end
 
-    @tag sandbox_isolation: "REPEATABLE READ"
-    test "skips posted and reconciled purchases while advancing the feed", %{
-      tenant: tenant
-    } do
+    defp post_pending_purchase(tenant) do
       create_default_chart(tenant.id)
       {_user, ^tenant, _membership, actor} = AccountsFixtures.admin_fixture(%{tenant: tenant})
       ConnectionDefaults.ensure_api_connection_id!(tenant)
@@ -868,7 +867,13 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       [expense] = Ledger.get_account_by_slot!("expense", tenant: tenant.id, actor: actor)
       {:ok, account} = create_fc_account(tenant, %{gl_account_id: bank.id})
       transacted_at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
-      cleared = fc_transaction("fctxn_first", account.source_id, transacted_at)
+
+      cleared = %{
+        fc_transaction("fctxn_first", account.source_id, transacted_at)
+        | "amount" => -5000,
+          "description" => "Restaurant"
+      }
+
       pending = %{cleared | "status" => "pending", "transaction_refresh" => "fctxnref_previous"}
       initial = transaction_sync_job(account, [pending], pending["transaction_refresh"])
 
@@ -886,9 +891,17 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert [posted] = account_transactions(account)
       assert posted.status == :posted
       assert posted.metadata["bank_mutation_attempt_id"]
+      {account, actor, posted, cleared}
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "skips posted and reconciled purchases while advancing the feed", %{
+      tenant: tenant
+    } do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
       subscribe_to_sync_completed()
 
-      next = fc_transaction("fctxn_second", account.source_id, transacted_at + 3600)
+      next = fc_transaction("fctxn_second", account.source_id, cleared["transacted_at"] + 3600)
       assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared, next]))
       assert_receive {:fc_sync_completed, %{imported: 1, skipped: 1, failed: 0}, _metadata}
 
@@ -906,6 +919,104 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert [^reconciled, ^other] = account_transactions(account)
       latest = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
       assert latest.last_transaction_refresh_id == "fctxnref_next"
+      assert [] = Inbox.list_tasks!(tenant: tenant.id, actor: actor, authorize?: true)
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "flags a tip once without modifying the posted purchase or blocking later imports", %{
+      tenant: tenant
+    } do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      tipped = %{cleared | "amount" => -6000}
+      next = fc_transaction("fctxn_second", account.source_id, cleared["transacted_at"] + 3600)
+      subscribe_to_sync_completed()
+      Phoenix.PubSub.subscribe(Backfill.PubSub, "inbox:#{tenant.id}")
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [tipped, next]))
+      assert_receive {:fc_sync_completed, %{imported: 1, skipped: 1, failed: 0}, _metadata}
+      assert_receive {:inbox_updated, :bank_amount_change}
+      assert [^posted, %{source_id: "fctxn_second"} = other] = account_transactions(account)
+      assert Decimal.equal?(posted.amount, "-50.00")
+      updated = Banking.get_bank_account!(account.id, opts)
+      assert updated.last_transaction_refresh_id == "fctxnref_current"
+      assert is_nil(updated.last_refresh_error)
+
+      assert [alert] = Inbox.list_tasks!(opts)
+      assert alert.task_type == :bank_amount_change
+      assert alert.source_id == posted.id
+      assert alert.status == :open
+      assert alert.priority == :high
+      assert alert.metadata["bank_account_id"] == account.id
+      assert alert.description =~ "Restaurant"
+      assert alert.description =~ "-50.00 USD"
+      assert alert.description =~ "-60.00 USD"
+
+      assert {:ok, %{items: [%{id: task_id}]}} =
+               InboxQuery.page(tenant.id, actor,
+                 category: "transactions",
+                 search: "Restaurant"
+               )
+
+      assert task_id == alert.id
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [tipped], "fctxnref_retry"))
+      refute_received {:inbox_updated, :bank_amount_change}
+      assert [^alert] = Inbox.list_tasks!(opts)
+      assert [^posted, ^other] = account_transactions(account)
+
+      # Recording the refresh cursor must still allow an authorized correction.
+      assert {:ok, _} = BankTransactionMutationService.unpost(posted, tenant, actor: actor)
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a feed refresh preserves the effect of a real bank account edit on unposting", %{
+      tenant: tenant
+    } do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      edited = Banking.update_bank_account!(account, %{name: "Updated checking"}, opts)
+      refute edited.updated_at == account.updated_at
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared]))
+      assert Banking.get_bank_account!(account.id, opts).updated_at == edited.updated_at
+
+      assert {:error, :bank_unpost_account_dependency_changed} =
+               BankTransactionMutationService.unpost(posted, tenant, actor: actor)
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "respects review decisions and refreshes a warning when the amount changes again", %{
+      tenant: tenant
+    } do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      assert {:ok, _} = BankTransactionSuccessorService.reconcile(posted, tenant, actor: actor)
+      [reconciled] = account_transactions(account)
+
+      sync = fn amount ->
+        delivery = %{cleared | "amount" => amount}
+        assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [delivery]))
+        Inbox.list_tasks!(opts)
+      end
+
+      # Missing data isn't a $0 charge. A sign reversal is a real change.
+      assert [] = sync.(nil)
+      assert [%{id: id} = alert] = sync.(5000)
+      assert alert.metadata["feed_amount"] == "50.00"
+      %{updated_at: dismissed_at} = Inbox.dismiss_task!(alert, %{}, opts)
+      assert [%{id: ^id, status: :dismissed, updated_at: ^dismissed_at}] = sync.(5000)
+
+      assert [%{id: ^id, status: :open, resolution_type: nil} = reopened] = sync.(-6000)
+      assert reopened.metadata["feed_amount"] == "-60.00"
+      assert [^reopened] = sync.(nil)
+      assert [%{id: ^id, status: :resolved, resolution_type: :auto_resolved}] = sync.(-5000)
+      assert [%{id: ^id, status: :open} = returned] = sync.(-6000)
+      %{updated_at: resolved_at} = Inbox.resolve_task!(returned, %{}, opts)
+      assert [%{id: ^id, status: :resolved, updated_at: ^resolved_at}] = sync.(-6000)
+      assert [%{id: ^id, status: :resolved, resolution_type: :completed}] = sync.(-5000)
+      assert [%{id: ^id, status: :open}] = sync.(-6000)
+      assert [^reconciled] = account_transactions(account)
     end
 
     test "imports identical purchases with distinct Stripe IDs and replays them in place", %{

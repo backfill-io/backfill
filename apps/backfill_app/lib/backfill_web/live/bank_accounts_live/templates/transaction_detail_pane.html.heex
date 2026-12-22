@@ -73,27 +73,33 @@
 
     <:overview_content>
       <div class="space-y-6">
-        <div
+        <.transaction_warning
+          :if={@amount_change}
+          id="bank-transaction-amount-change"
+          title={@amount_change.title}
+        >
+          <p>{@amount_change.description}</p>
+          <.link navigate={~p"/inbox/#{@amount_change.id}"} class="link link-primary">
+            Review in Inbox
+          </.link>
+        </.transaction_warning>
+
+        <.transaction_warning
           :if={@possible_duplicate_id}
           id="bank-transaction-possible-duplicate"
-          role="note"
-          class="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
+          title="Possible duplicate"
         >
-          <.icon name="hero-exclamation-triangle" class="mt-0.5 size-5 shrink-0 text-warning" />
-          <div class="space-y-1">
-            <p class="font-semibold">Possible duplicate</p>
-            <p>
-              Check the entry from your previous bank connection before posting.
-              If it's the same transaction, choose Exclude.
-            </p>
-            <.link
-              patch={~p"/banking/#{@transaction.bank_account_id}/transactions/#{@possible_duplicate_id}"}
-              class="link link-primary"
-            >
-              Review earlier transaction
-            </.link>
-          </div>
-        </div>
+          <p>
+            Check the entry from your previous bank connection before posting.
+            If it's the same transaction, choose Exclude.
+          </p>
+          <.link
+            patch={~p"/banking/#{@transaction.bank_account_id}/transactions/#{@possible_duplicate_id}"}
+            class="link link-primary"
+          >
+            Review earlier transaction
+          </.link>
+        </.transaction_warning>
 
         <.categorize_section
           transaction={@transaction}

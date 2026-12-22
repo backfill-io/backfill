@@ -47,6 +47,7 @@ defmodule Backfill.Workers.FcSyncWorker do
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Stripe.Config, as: StripeConfig
+  alias Backfill.Stripe.FinancialConnections.AmountChange
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
   alias Backfill.Stripe.FinancialConnections.RelinkDuplicates
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
@@ -679,9 +680,18 @@ defmodule Backfill.Workers.FcSyncWorker do
     opts = [account_type: to_string(account.account_type), currency: account.currency]
 
     results =
-      transactions
-      |> TransactionTransformer.to_bank_transactions(account.id, opts)
-      |> Enum.map(&ingest_transaction(&1, tenant.id))
+      Enum.map(transactions, fn transaction ->
+        payload = TransactionTransformer.to_bank_transaction(transaction, account.id, opts)
+        ingest_transaction(payload, tenant.id, transaction["amount"])
+      end)
+
+    if {:skip, :amount_warning_changed} in results do
+      Phoenix.PubSub.broadcast(
+        Backfill.PubSub,
+        "inbox:#{tenant.id}",
+        {:inbox_updated, :bank_amount_change}
+      )
+    end
 
     stats = %{
       imported: Enum.count(results, &match?({:ok, _}, &1)),
@@ -696,7 +706,7 @@ defmodule Backfill.Workers.FcSyncWorker do
     end
   end
 
-  defp ingest_transaction(%{"source_id" => id} = payload, tenant_id)
+  defp ingest_transaction(%{"source_id" => id} = payload, tenant_id, raw_amount)
        when is_binary(id) and id != "" do
     bank_id = payload["bank_account_id"]
     identity = [source_system: payload["source_system"], source_id: id]
@@ -712,7 +722,7 @@ defmodule Backfill.Workers.FcSyncWorker do
                authorize?: false,
                query: [filter: identity, lock: :for_update]
              ),
-           {:ok, prepared} <- prepare_transaction(rows, payload, tenant_id) do
+           {:ok, prepared} <- prepare_transaction(rows, payload, tenant_id, raw_amount) do
         Banking.ingest_bank_transaction(
           %{"tenant_id" => tenant_id, "bank_account_id" => bank_id, "canonical" => prepared},
           tenant: tenant_id,
@@ -731,19 +741,28 @@ defmodule Backfill.Workers.FcSyncWorker do
     end
   end
 
-  defp ingest_transaction(_payload, _tenant_id), do: {:error, :missing_transaction_id}
+  defp ingest_transaction(_payload, _tenant_id, _raw_amount),
+    do: {:error, :missing_transaction_id}
 
-  defp prepare_transaction([], payload, tenant_id),
+  defp prepare_transaction([], payload, tenant_id, _raw_amount),
     do: RelinkDuplicates.flag(payload, tenant_id)
 
-  defp prepare_transaction([existing], payload, tenant_id) do
+  defp prepare_transaction([%{status: status} = posted], payload, _tenant_id, raw_amount)
+       when status in [:posted, :reconciled] do
+    case AmountChange.sync(posted, payload, raw_amount) do
+      :unchanged -> {:skip, :already_posted}
+      {:ok, _task} -> {:skip, :amount_warning_changed}
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp prepare_transaction([existing], payload, tenant_id, _raw_amount) do
     metadata = existing.metadata || %{}
     markers = ~w(bank_mutation_attempt_id bank_unpost_attempt_id bank_successor_attempt_id)
 
     # Even a metadata-only write invalidates the saved state used for unposting,
     # reconciliation or reposting after an authenticated unpost.
-    if existing.status in [:posted, :reconciled] or
-         Enum.any?(markers, &Map.has_key?(metadata, &1)) do
+    if Enum.any?(markers, &Map.has_key?(metadata, &1)) do
       {:skip, :already_posted}
     else
       payload =

@@ -8,6 +8,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Finance
+  alias Backfill.Domains.Inbox
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Inbound.Finance.{ExpenseWorkflow, InvoiceWorkflow, VendorBillWorkflow}
@@ -492,6 +493,66 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       {:ok, _view, html} = live_account(conn, bank_account)
 
       assert html =~ "pending" or html =~ "posted" or html =~ "excluded"
+    end
+
+    test "open amount changes mark the register and link to the Inbox until reviewed", %{
+      conn: conn,
+      tenant: tenant,
+      bank_account: account
+    } do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      {:ok, view, _html} = live_account(conn, account)
+
+      for {status, task_status} <- [{:posted, :open}, {:reconciled, :in_progress}] do
+        transaction =
+          Banking.ingest_bank_transaction!(
+            %{
+              tenant_id: tenant.id,
+              bank_account_id: account.id,
+              canonical: %{
+                "source_system" => "stripe_financial_connections",
+                "source_id" => "fctxn_#{status}",
+                "status" => status,
+                "amount" => "-50.00",
+                "currency" => "USD",
+                "posted_at" => ~U[2026-05-01 12:00:00Z]
+              }
+            },
+            opts
+          )
+
+        task =
+          Inbox.create_task!(
+            %{
+              tenant_id: tenant.id,
+              task_type: :bank_amount_change,
+              source_type: "stripe_bank_transaction_amount",
+              source_id: transaction.id,
+              status: task_status,
+              title: "Bank amount changed after posting",
+              description: "The posted amount was -50.00 USD. The bank now reports -60.00 USD.",
+              metadata: %{"bank_account_id" => account.id}
+            },
+            opts
+          )
+
+        render_patch(
+          view,
+          ~p"/banking/#{account.id}/transactions/#{transaction.id}?status=#{status}"
+        )
+
+        row = "#transactions-table-row-#{transaction.id}"
+        warning = "#detail-pane #bank-transaction-amount-change"
+        assert has_element?(view, row, "Amount changed")
+        assert has_element?(view, warning, task.title)
+        assert has_element?(view, warning, task.description)
+        assert has_element?(view, "#{warning} a[href='/inbox/#{task.id}']", "Review in Inbox")
+
+        Inbox.resolve_task!(task, %{}, opts)
+        send(view.pid, {:bank_account_updated, account.id})
+        refute has_element?(view, row, "Amount changed")
+        refute has_element?(view, warning)
+      end
     end
 
     test "sync failures show the error even when it could not be persisted", %{

@@ -17,6 +17,7 @@ defmodule Backfill.Resources.Inbox.Task do
   ## Task Types
 
   - `:uncategorized_transaction` - Bank transaction needs categorization
+  - `:bank_amount_change` - Bank feed differs from a posted transaction
   - `:import_error` - Failed import/quarantine item
   - `:csv_review` - CSV import needs review/mapping
   - `:ai_question` - AI needs clarification from user
@@ -59,6 +60,7 @@ defmodule Backfill.Resources.Inbox.Task do
       constraints(
         one_of: [
           :uncategorized_transaction,
+          :bank_amount_change,
           :import_error,
           :csv_review,
           :ai_question,

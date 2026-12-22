@@ -267,6 +267,23 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
       assert paths["/v1/items"]["post"]["x-backfill-required-scopes"] == ["finance:write"]
 
+      assert paths["/v1/invoices/{id}/post"]["post"]["x-backfill-restricted-scopes"] == [
+               "finance:read",
+               "receivables:write"
+             ]
+
+      assert paths["/v1/journal_entries"]["post"]["x-backfill-restricted-scopes"] == [
+               "finance:read",
+               "journals:create"
+             ]
+
+      assert paths["/v1/bank/transactions/batch"]["post"]["x-backfill-restricted-scopes"] == [
+               "finance:read",
+               "bank:categorize"
+             ]
+
+      refute paths["/v1/invoices/{id}/approve"]["post"]["x-backfill-restricted-scopes"]
+
       for method <- ~w(put delete) do
         operation = paths["/v1/items/{id}"][method]
         assert operation["x-backfill-required-scopes"] == ["finance:read", "finance:write"]

@@ -23,6 +23,7 @@ defmodule BackfillWeb.Api.BookController do
         "name" => tenant.name,
         "functional_currency" => tenant.functional_currency,
         "invoice_approval_required" => ApprovalSettings.requires_approval?(tenant, "invoice"),
+        "scopes" => Enum.sort(conn.assigns.actor.scopes),
         "capabilities" => ["invoice_post", "invoice_settlement"]
       }
     })

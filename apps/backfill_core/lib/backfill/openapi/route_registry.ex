@@ -566,6 +566,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
                   "name" => %{"type" => "string"},
                   "functional_currency" => %{"type" => "string"},
                   "invoice_approval_required" => %{"type" => "boolean"},
+                  "scopes" => %{"type" => "array", "items" => %{"type" => "string"}},
                   "capabilities" => %{"type" => "array", "items" => %{"type" => "string"}}
                 })
               )

@@ -72,10 +72,30 @@ defmodule Backfill.OpenAPI.Builder do
     |> Map.new(fn {path, operations} ->
       {path,
        Map.new(operations, fn {method, operation} ->
-         {method, common_contract(operation, method)}
+         {method, operation |> common_contract(method) |> restricted_scopes(path, method)}
        end)}
     end)
   end
+
+  # A constrained request can use an explicit pair of narrower grants.
+  # Keep ordinary required scopes accurate for the full operation.
+  @restricted %{
+    "/v1/invoices" => "receivables:write",
+    "/v1/invoices/{id}/post" => "receivables:write",
+    "/v1/invoices/{id}/submit" => "receivables:write",
+    "/v1/attachments" => "receivables:write",
+    "/v1/payments" => "receivables:write",
+    "/v1/journal_entries" => "journals:create",
+    "/v1/bank/transactions/batch" => "bank:categorize"
+  }
+  defp restricted_scopes(operation, path, "post") when is_map_key(@restricted, path) do
+    Map.put(operation, "x-backfill-restricted-scopes", [
+      "finance:read",
+      Map.fetch!(@restricted, path)
+    ])
+  end
+
+  defp restricted_scopes(operation, _path, _method), do: operation
 
   defp paths_for_entry(entry, component_schemas) do
     collection_ops =

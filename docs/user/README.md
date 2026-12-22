@@ -19,6 +19,11 @@ against existing transactions before categorizing it. Entering the same sale
 or expense twice affects the books even when the bank feed itself deduplicates
 delivery.
 
+Use **Vendors → Export** to download the filtered vendor directory. The CSV
+uses the vendor list columns and excludes tax identifiers and raw metadata.
+Use `vendor_id` to match the vendor in the source system and `id` to identify
+the record in Backfill.
+
 ## Reconcile and report
 
 Use the finance inbox to review documents, matches and posting failures.

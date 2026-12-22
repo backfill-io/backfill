@@ -100,6 +100,16 @@ defmodule BackfillWeb.Api.CsvExportDownloadControllerTest do
     assert get_resp_header(conn, "content-disposition") != []
   end
 
+  test "a signed link cannot serve an older vendor CSV containing private fields", ctx do
+    id = Ecto.UUID.generate()
+    name = "vendors_#{id}.csv"
+    path = Path.join([ctx.base_dir, ctx.tenant.id, name])
+    File.write!(path, "vendor_id,name,tax_ids,metadata\nv-1,Example,000000001,private-note\n")
+
+    url = ExportDownloads.download_url(ctx.tenant.id, id, name)
+    assert response(get(ctx.conn, url), 410) == "Please export the vendor list again."
+  end
+
   test "already issued PDF links use the original stored filename", ctx do
     export_id = Ecto.UUID.generate()
     file_name = "reconciliation_#{export_id}.pdf"

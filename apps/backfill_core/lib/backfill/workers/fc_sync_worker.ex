@@ -48,6 +48,7 @@ defmodule Backfill.Workers.FcSyncWorker do
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Stripe.Config, as: StripeConfig
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
+  alias Backfill.Stripe.FinancialConnections.RelinkDuplicates
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
   alias Backfill.Tenants
   alias Ecto.Adapters.SQL
@@ -677,12 +678,10 @@ defmodule Backfill.Workers.FcSyncWorker do
   defp ingest_transactions(transactions, account, tenant) do
     opts = [account_type: to_string(account.account_type), currency: account.currency]
 
-    # The ingest upsert identifies retries by account and provider identity.
-    # Matching amounts, dates and descriptions can represent separate purchases.
     results =
       transactions
       |> TransactionTransformer.to_bank_transactions(account.id, opts)
-      |> Enum.map(&do_ingest(&1, tenant))
+      |> Enum.map(&ingest_transaction(&1, tenant.id))
 
     stats = %{
       imported: Enum.count(results, &match?({:ok, _}, &1)),
@@ -697,53 +696,89 @@ defmodule Backfill.Workers.FcSyncWorker do
     end
   end
 
-  defp do_ingest(payload, tenant) do
-    ingest_args = %{
-      "tenant_id" => tenant.id,
-      "bank_account_id" => payload["bank_account_id"],
-      "canonical" => payload
-    }
+  defp ingest_transaction(%{"source_id" => id} = payload, tenant_id)
+       when is_binary(id) and id != "" do
+    bank_id = payload["bank_account_id"]
+    identity = [source_system: payload["source_system"], source_id: id]
 
-    case Banking.ingest_bank_transaction(ingest_args, tenant: tenant.id, authorize?: false) do
-      {:ok, txn} ->
-        {:ok, txn}
+    Repo.with_tenant(tenant_id, fn ->
+      # Serialize first deliveries as well as retries. Once the row exists, lock
+      # it against concurrent posting or categorization until the upsert finishes.
+      Repo.advisory_xact_lock(tenant_id, "fc_transaction:#{bank_id}:#{id}")
 
-      {:error, %Ash.Error.Invalid{} = err} ->
-        if identity_conflict?(err) do
-          {:skip, :duplicate}
-        else
-          Logger.warning("Failed to ingest FC transaction",
-            source_id: payload["source_id"],
-            error: inspect(err)
-          )
-
-          {:error, err}
-        end
-
-      {:error, reason} ->
-        Logger.warning("Failed to ingest FC transaction",
-          source_id: payload["source_id"],
-          error: inspect(reason)
+      with {:ok, rows} <-
+             Banking.list_bank_transactions_for_account(bank_id,
+               tenant: tenant_id,
+               authorize?: false,
+               query: [filter: identity, lock: :for_update]
+             ),
+           {:ok, prepared} <- prepare_transaction(rows, payload, tenant_id) do
+        Banking.ingest_bank_transaction(
+          %{"tenant_id" => tenant_id, "bank_account_id" => bank_id, "canonical" => prepared},
+          tenant: tenant_id,
+          authorize?: false
         )
+      end
+    end)
+    |> case do
+      {:error, _reason} = error ->
+        # A failed nested write can return the entire bank transaction changeset.
+        Logger.warning("Failed to ingest FC transaction", source_id: id, bank_account_id: bank_id)
+        error
 
-        {:error, reason}
+      result ->
+        result
     end
   end
 
-  defp identity_conflict?(%Ash.Error.Invalid{errors: errors}) do
-    Enum.any?(errors, fn
-      %Ash.Error.Changes.InvalidChanges{message: msg} ->
-        String.contains?(msg || "", "unique")
+  defp ingest_transaction(_payload, _tenant_id), do: {:error, :missing_transaction_id}
 
-      %{class: :invalid, path: [:source_id]} ->
-        true
+  defp prepare_transaction([], payload, tenant_id),
+    do: RelinkDuplicates.flag(payload, tenant_id)
 
-      _ ->
-        false
-    end)
+  defp prepare_transaction([existing], payload, tenant_id) do
+    metadata = existing.metadata || %{}
+    markers = ~w(bank_mutation_attempt_id bank_unpost_attempt_id bank_successor_attempt_id)
+
+    # Even a metadata-only write invalidates the saved state used for unposting,
+    # reconciliation or reposting after an authenticated unpost.
+    if existing.status in [:posted, :reconciled] or
+         Enum.any?(markers, &Map.has_key?(metadata, &1)) do
+      {:skip, :already_posted}
+    else
+      payload =
+        payload
+        |> Map.update!("metadata", &Map.merge(metadata, &1))
+        |> preserve_categorization(existing)
+
+      if existing.status == :pending,
+        do: RelinkDuplicates.flag(payload, tenant_id, existing.inserted_at),
+        else: {:ok, payload}
+    end
   end
 
-  defp identity_conflict?(_), do: false
+  defp preserve_categorization(payload, existing) do
+    # An API user can also edit just the type or label, before choosing an
+    # account. Compare with the last feed values to recognize those edits.
+    previous = existing.metadata || %{}
+
+    assigned =
+      existing.expense_account_id || existing.revenue_account_id || existing.transfer_account_id
+
+    edited? =
+      existing.category != previous["fc_category"] or
+        existing.transaction_type !=
+          Map.get(previous, "fc_transaction_type", existing.transaction_type)
+
+    if assigned || edited? do
+      Map.merge(payload, %{
+        "transaction_type" => existing.transaction_type,
+        "category" => existing.category
+      })
+    else
+      payload
+    end
+  end
 
   defp broadcast_sync_complete(tenant_id, bank_account_id) do
     Phoenix.PubSub.broadcast(

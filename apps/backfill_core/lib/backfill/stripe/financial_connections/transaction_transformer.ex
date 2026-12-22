@@ -19,6 +19,7 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformer do
     amount = normalize_amount(fc_transaction, currency)
     description = fc_transaction["description"] || ""
     account_type = Keyword.get(opts, :account_type, "checking")
+    transaction_type = detect_transaction_type(amount, description, account_type)
 
     %{
       "source_id" => fc_transaction["id"],
@@ -31,9 +32,9 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformer do
       "raw_description" => description,
       "merchant_name" => extract_merchant(description),
       "category" => fc_transaction["category"],
-      "transaction_type" => detect_transaction_type(amount, description, account_type),
+      "transaction_type" => transaction_type,
       "status" => map_status(fc_transaction["status"]),
-      "metadata" => build_metadata(fc_transaction)
+      "metadata" => build_metadata(fc_transaction, transaction_type)
     }
     |> reject_nil_values()
   end
@@ -209,10 +210,12 @@ defmodule Backfill.Stripe.FinancialConnections.TransactionTransformer do
     end
   end
 
-  defp build_metadata(fc_transaction) do
+  defp build_metadata(fc_transaction, transaction_type) do
     %{
       "fc_transaction_id" => fc_transaction["id"],
       "fc_account_id" => fc_transaction["account"],
+      "fc_transaction_type" => transaction_type,
+      "fc_category" => fc_transaction["category"],
       "status_transitions" => fc_transaction["status_transitions"],
       "transaction_refresh" => fc_transaction["transaction_refresh"]
     }

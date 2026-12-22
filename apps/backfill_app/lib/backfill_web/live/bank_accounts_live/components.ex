@@ -353,6 +353,12 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       <div class="text-sm text-base-content truncate max-w-[250px]">
         {transaction_display_name(@txn)}
       </div>
+      <span
+        :if={possible_duplicate_id(@txn)}
+        class="badge badge-warning badge-sm mt-1 whitespace-nowrap"
+      >
+        <.icon name="hero-exclamation-triangle" class="size-3.5" /> Possible duplicate
+      </span>
     </td>
 
     <%!-- Amount --%>
@@ -418,6 +424,20 @@ defmodule BackfillWeb.BankAccountsLive.Components do
     <% end %>
     """
   end
+
+  defp possible_duplicate_id(%{
+         id: id,
+         status: :pending,
+         source_system: "stripe_financial_connections",
+         metadata: %{"possible_duplicate_of" => earlier_id}
+       }) do
+    case Ash.Type.cast_input(:uuid, earlier_id) do
+      {:ok, uuid} when uuid != id -> uuid
+      _ -> nil
+    end
+  end
+
+  defp possible_duplicate_id(_transaction), do: nil
 
   # ===========================================================================
   # No Account Selected Empty State
@@ -601,6 +621,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       |> assign(:party_options, party_options)
       |> assign(:current_party, current_party)
       |> assign(:account_valid, not account_required or account_set)
+      |> assign(:possible_duplicate_id, possible_duplicate_id(assigns.transaction))
 
     transaction_detail_pane_template(assigns)
   end

@@ -5,9 +5,16 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
   use Oban.Testing, repo: Backfill.Repo
 
   import Backfill.TenantsFixtures
+  alias Backfill.AccountsFixtures
+  alias Backfill.Actor
   alias Backfill.Domains.Banking
+  alias Backfill.Domains.Ledger
+  alias Backfill.Finance.BankTransactionMutationService
+  alias Backfill.Finance.BankTransactionSuccessorService
+  alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
+  alias Backfill.Stripe.FinancialConnections.AccountLink
   alias Backfill.Workers.FcSyncWorker
 
   setup do
@@ -577,17 +584,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
                "fctxnref_quality"
     end
 
-    test "single-account sync emits completed telemetry with trigger source", %{tenant: tenant} do
-      {:ok, account} = create_fc_account(tenant)
-
-      setup_stripe_mock(fn _method, path, _body ->
-        if String.contains?(path, "/transactions") do
-          {200, %{"data" => [], "has_more" => false}}
-        else
-          {200, %{"id" => account.source_id, "status" => "succeeded"}}
-        end
-      end)
-
+    defp subscribe_to_sync_completed do
       handler_id = {__MODULE__, :fc_sync_completed, System.unique_integer([:positive])}
 
       :telemetry.attach(
@@ -600,6 +597,20 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       )
 
       on_exit(fn -> :telemetry.detach(handler_id) end)
+    end
+
+    test "single-account sync emits completed telemetry with trigger source", %{tenant: tenant} do
+      {:ok, account} = create_fc_account(tenant)
+
+      setup_stripe_mock(fn _method, path, _body ->
+        if String.contains?(path, "/transactions") do
+          {200, %{"data" => [], "has_more" => false}}
+        else
+          {200, %{"id" => account.source_id, "status" => "succeeded"}}
+        end
+      end)
+
+      subscribe_to_sync_completed()
 
       job = %Oban.Job{
         args: %{
@@ -846,6 +857,57 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert is_nil(updated.last_import_at)
     end
 
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "skips posted and reconciled purchases while advancing the feed", %{
+      tenant: tenant
+    } do
+      create_default_chart(tenant.id)
+      {_user, ^tenant, _membership, actor} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+      ConnectionDefaults.ensure_api_connection_id!(tenant)
+      [bank] = Ledger.get_account_by_slot!("bank", tenant: tenant.id, actor: actor)
+      [expense] = Ledger.get_account_by_slot!("expense", tenant: tenant.id, actor: actor)
+      {:ok, account} = create_fc_account(tenant, %{gl_account_id: bank.id})
+      transacted_at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      cleared = fc_transaction("fctxn_first", account.source_id, transacted_at)
+      pending = %{cleared | "status" => "pending", "transaction_refresh" => "fctxnref_previous"}
+      initial = transaction_sync_job(account, [pending], pending["transaction_refresh"])
+
+      assert :ok = FcSyncWorker.perform(initial)
+      assert [transaction] = account_transactions(account)
+
+      assert {:ok, _result} =
+               BankTransactionMutationService.categorize_and_post(
+                 transaction,
+                 %{transaction_type: "expense", expense_account_id: expense.id},
+                 tenant,
+                 actor: actor
+               )
+
+      assert [posted] = account_transactions(account)
+      assert posted.status == :posted
+      assert posted.metadata["bank_mutation_attempt_id"]
+      subscribe_to_sync_completed()
+
+      next = fc_transaction("fctxn_second", account.source_id, transacted_at + 3600)
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared, next]))
+      assert_receive {:fc_sync_completed, %{imported: 1, skipped: 1, failed: 0}, _metadata}
+
+      assert [^posted, %{source_id: "fctxn_second", status: :pending}] =
+               account_transactions(account)
+
+      updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
+      assert updated.last_transaction_refresh_id == "fctxnref_current"
+      assert is_nil(updated.last_refresh_error)
+
+      assert {:ok, _} = BankTransactionSuccessorService.reconcile(posted, tenant, actor: actor)
+      assert [%{status: :reconciled} = reconciled, other] = account_transactions(account)
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared], "fctxnref_next"))
+      assert_receive {:fc_sync_completed, %{imported: 0, skipped: 1, failed: 0}, _metadata}
+      assert [^reconciled, ^other] = account_transactions(account)
+      latest = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
+      assert latest.last_transaction_refresh_id == "fctxnref_next"
+    end
+
     test "imports identical purchases with distinct Stripe IDs and replays them in place", %{
       tenant: tenant
     } do
@@ -866,6 +928,8 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert second.source_id == "fctxn_second"
       assert first.status == :pending
       assert second.status == :pending
+      refute first.metadata["possible_duplicate_of"]
+      refute second.metadata["possible_duplicate_of"]
 
       updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
       assert updated.last_transaction_refresh_id == "fctxnref_current"
@@ -914,12 +978,157 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert imported.source_system == "stripe_financial_connections"
       assert imported.source_id == "fctxn_overlap"
       assert imported.status == :pending
+      refute imported.metadata["possible_duplicate_of"]
       assert is_nil(imported.canonical_document_version_id)
 
       updated = Banking.get_bank_account!(account.id, tenant: tenant.id, authorize?: false)
       assert updated.last_transaction_refresh_id == "fctxnref_current"
       assert updated.last_import_at
       assert is_nil(updated.last_refresh_error)
+    end
+
+    test "flags re-imported history after a re-link without changing either original", %{
+      tenant: tenant
+    } do
+      {:ok, account} = create_fc_account(tenant, %{mask: "4242"})
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      first = fc_transaction("fctxn_a", account.source_id, at)
+      second = %{first | "id" => "fctxn_b", "description" => "Example Market"}
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [first, second]))
+      [original_a, original_b] = account_transactions(account)
+
+      actor = Actor.for_api_client(tenant, scopes: ["banking:read", "banking:write"])
+      Banking.unlink_bank_account!(account, tenant: tenant.id, actor: actor)
+
+      provider = %{
+        "id" => "fca_relinked",
+        "institution_name" => account.institution_name,
+        "last4" => account.mask,
+        "subcategory" => account.account_type
+      }
+
+      assert {:ok, [relinked]} = AccountLink.link_accounts([provider], tenant.id, actor)
+      assert relinked.id == account.id
+      assert relinked.source_id == provider["id"]
+
+      job =
+        transaction_sync_job(relinked, [
+          %{first | "id" => "fctxn_c", "account" => relinked.source_id},
+          %{
+            second
+            | "id" => "fctxn_d",
+              "account" => relinked.source_id,
+              "description" => "EXAMPLE-MARKET",
+              "transacted_at" => at + 86_400
+          }
+        ])
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^original_a, ^original_b, copy_a, copy_b] = account_transactions(account)
+      assert copy_a.metadata["possible_duplicate_of"] == original_a.id
+      assert copy_b.metadata["possible_duplicate_of"] == original_b.id
+      assert copy_a.status == :pending and copy_b.status == :pending
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^original_a, ^original_b, replay_a, replay_b] = account_transactions(account)
+      assert replay_a.metadata["possible_duplicate_of"] == original_a.id
+      assert replay_b.metadata["possible_duplicate_of"] == original_b.id
+
+      corrected = %{first | "id" => "fctxn_c", "account" => relinked.source_id, "amount" => -5000}
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(relinked, [corrected]))
+      assert [^original_a, ^original_b, updated, ^replay_b] = account_transactions(account)
+      assert updated.id == copy_a.id
+      refute updated.metadata["possible_duplicate_of"]
+    end
+
+    test "a re-link warning requires a matching signed amount, currency, day and description", %{
+      tenant: tenant
+    } do
+      {:ok, account} = create_fc_account(tenant)
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      original = fc_transaction("fctxn_original", account.source_id, at)
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [original]))
+
+      relinked =
+        Banking.update_bank_account!(account, %{source_id: "fca_new"},
+          tenant: tenant.id,
+          authorize?: false
+        )
+
+      purchase = %{original | "account" => relinked.source_id}
+
+      rows = [
+        %{purchase | "id" => "fctxn_refund", "amount" => 1250},
+        %{purchase | "id" => "fctxn_euros", "currency" => "eur"},
+        %{purchase | "id" => "fctxn_later", "transacted_at" => at + 2 * 86_400},
+        %{purchase | "id" => "fctxn_merchant", "description" => "Other merchant"},
+        %{purchase | "id" => "fctxn_unknown", "account" => nil}
+      ]
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(relinked, rows))
+      imported = account_transactions(relinked)
+      assert length(imported) == 6
+      refute Enum.any?(imported, & &1.metadata["possible_duplicate_of"])
+    end
+
+    test "refreshes provider details while keeping a pending purchase's categorization", %{
+      tenant: tenant
+    } do
+      {:ok, account} = create_fc_account(tenant)
+      create_default_chart(tenant.id)
+      opts = [tenant: tenant.id, authorize?: false]
+      [expense] = Ledger.get_account_by_slot!("expense", opts)
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      purchase = fc_transaction("fctxn_categorized", account.source_id, at)
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [purchase]))
+      [original] = account_transactions(account)
+
+      Banking.categorize_bank_transaction!(
+        original,
+        %{
+          transaction_type: "bank_fee",
+          category: "Processing costs",
+          expense_account_id: expense.id,
+          metadata: Map.put(original.metadata, "note", "Reviewed")
+        },
+        opts
+      )
+
+      changed = %{purchase | "description" => "Updated name", "transaction_refresh" => "new"}
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [changed]))
+      assert [updated] = account_transactions(account)
+      assert updated.id == original.id
+      assert updated.status == :pending
+      assert updated.expense_account_id == expense.id
+      assert updated.transaction_type == "bank_fee"
+      assert updated.category == "Processing costs"
+      assert updated.metadata["note"] == "Reviewed"
+      assert updated.description == "Updated name"
+      assert updated.metadata["transaction_refresh"] == "new"
+    end
+
+    test "keeps edits without a chosen account while refreshing unedited classifications", %{
+      tenant: tenant
+    } do
+      {:ok, account} = create_fc_account(tenant)
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      rows = for id <- ~w(fctxn_a fctxn_b fctxn_c), do: fc_transaction(id, account.source_id, at)
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, rows))
+      [a, b, _c] = account_transactions(account)
+      opts = [tenant: tenant.id, authorize?: false]
+      Banking.categorize_bank_transaction!(a, %{transaction_type: "transfer_out"}, opts)
+      Banking.categorize_bank_transaction!(b, %{category: "Meals"}, opts)
+
+      refreshed =
+        Enum.map(rows, &Map.merge(&1, %{"category" => "Fees", "description" => "Service fee"}))
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, refreshed))
+      [a, b, c] = account_transactions(account)
+      assert a.transaction_type == "transfer_out"
+      assert b.category == "Meals"
+      assert c.transaction_type == "bank_fee"
+      assert c.category == "Fees"
     end
 
     defp account_transactions(account) do
@@ -930,7 +1139,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       )
     end
 
-    defp transaction_sync_job(account, transactions) do
+    defp transaction_sync_job(account, transactions, refresh_id \\ "fctxnref_current") do
       setup_stripe_mock(fn "GET", "/v1/financial_connections/transactions", _body ->
         {200, %{"data" => transactions, "has_more" => false}}
       end)
@@ -940,7 +1149,7 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
           "bank_account_id" => account.id,
           "tenant_id" => account.tenant_id,
           "skip_refresh" => true,
-          "transaction_refresh_id" => "fctxnref_current"
+          "transaction_refresh_id" => refresh_id
         }
       }
     end

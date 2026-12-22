@@ -1234,6 +1234,36 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ transaction.merchant_name or html =~ "50.00" or html =~ "Test"
     end
 
+    @tag bank_transaction_attrs: %{source_system: "stripe_financial_connections"}
+    test "only the flagged Stripe purchase warns about a possible duplicate after re-linking",
+         %{bank_account: account, transaction: earlier} = context do
+      {:ok, transaction: flagged} =
+        context
+        |> Map.put(:bank_transaction_attrs, %{
+          source_system: earlier.source_system,
+          posted_at: earlier.posted_at,
+          metadata: %{"possible_duplicate_of" => earlier.id}
+        })
+        |> create_bank_transaction()
+
+      {:ok, view, _html} = live_account(context.conn, account)
+      assert has_element?(view, "#transactions-table-row-#{flagged.id}", "Possible duplicate")
+      refute has_element?(view, "#transactions-table-row-#{earlier.id}", "Possible duplicate")
+
+      render_patch(view, ~p"/banking/#{account.id}/transactions/#{flagged.id}")
+      assert has_element?(view, "#detail-pane", "Possible duplicate")
+      assert has_element?(view, "#detail-pane", "previous bank connection")
+
+      assert has_element?(
+               view,
+               "#detail-pane button[phx-click='post_transaction']:not([disabled])"
+             )
+
+      view |> element("#detail-pane a", "Review earlier transaction") |> render_click()
+      assert_patch(view, ~p"/banking/#{account.id}/transactions/#{earlier.id}")
+      refute has_element?(view, "#detail-pane", "Possible duplicate")
+    end
+
     test "selects transaction via select_record", %{
       conn: conn,
       bank_account: bank_account,

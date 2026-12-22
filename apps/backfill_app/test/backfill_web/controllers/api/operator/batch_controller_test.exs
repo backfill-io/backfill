@@ -53,6 +53,43 @@ defmodule BackfillWeb.Api.Operator.BatchControllerTest do
     end
   end
 
+  test "operator drafts keep their key through a rename, reload and execution", ctx do
+    tag = String.duplicate("03", 64)
+    batch = create(ctx, [Map.put(ctx.change, "draft_key", tag)])
+    path = "/" <> batch["id"]
+    assert [%{"draft_key" => ^tag, "id" => id}] = batch["items"]
+    selection = %{"revision" => batch["revision"], "ids" => [id]}
+    old = Map.put(selection, "fingerprint", preview(ctx, batch, selection)["fingerprint"])
+    rename = %{"action" => "rename", "title" => "  Studio close  "}
+
+    for invalid <- [
+          [%{rename | "title" => "  "}],
+          [%{rename | "title" => "Untrusted\nTitle"}],
+          [rename, Map.put(ctx.change, "draft_key", "not-a-digest")],
+          [rename, Map.put(ctx.change, "draft_key", String.slice(tag, 0, 127))],
+          [rename, Map.put(ctx.change, "draft_key", tag <> "a")],
+          [ctx.change, rename]
+        ] do
+      body = %{"revision" => batch["revision"], "changes" => invalid}
+      assert json_response(post_json(ctx.token, path <> "/changes", body, "edit"), 422)
+      assert json_response(get(auth(ctx.token), @path <> path), 200) == batch
+    end
+
+    body = %{"revision" => batch["revision"], "changes" => [rename]}
+    renamed = json_response(post_json(ctx.token, path <> "/changes", body, "edit"), 200)
+    assert renamed == %{batch | "title" => "Studio close", "revision" => batch["revision"] + 1}
+    assert json_response(post_json(ctx.token, path <> "/changes", body, "edit"), 200) == renamed
+    assert json_response(get(auth(ctx.token), @path <> path), 200) == renamed
+    assert json_response(post_json(ctx.token, path <> "/execute", old, "old"), 409)
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+
+    selection = %{selection | "revision" => renamed["revision"]}
+    command = Map.put(selection, "fingerprint", preview(ctx, renamed, selection)["fingerprint"])
+    result = json_response(post_json(ctx.token, path <> "/execute", command, "post"), 200)
+    assert [%{"draft_key" => ^tag, "id" => ^id, "status" => "applied"}] = result["items"]
+    assert json_response(get(auth(ctx.token), @path <> path), 200) == result
+  end
+
   test "only the authenticated owner can read a batch, approve or replay it", ctx do
     api =
       ApiClientsFixtures.api_client_fixture(%{

@@ -79,6 +79,37 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert Finance.list_canonical_invoices!(ctx.opts) == []
   end
 
+  test "changing a claimed invoice preserves the original submission and refuses stale task links",
+       ctx do
+    request = request(ctx, :invoice)
+    {:ok, receipt} = submit(ctx.client, request, "invoice")
+    id = receipt["id"]
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Receivables"}, "new")
+    [income] = Ledger.get_account_by_slot!("shipping_income", ctx.opts)
+    update = %{"action" => "set_invoice_accounts", "id" => id, "account_ids" => [income.id]}
+    edit = %{"revision" => batch.revision, "changes" => [update]}
+
+    assert {:error, _} = Workspace.changes(ctx.reviewer, batch.id, edit, "not-claimed")
+    include = %{"action" => "include", "id" => id}
+    edit = %{edit | "changes" => [include, update]}
+    assert {:ok, revised} = Workspace.changes(ctx.reviewer, batch.id, edit, "claim")
+    assert {:ok, ^revised} = Workspace.changes(ctx.reviewer, batch.id, edit, "claim")
+    assert {:ok, ^receipt} = submit(ctx.client, request, "invoice")
+    assert [%{original_accounts: [original], draft_key: nil}] = revised.items
+    assert original == ctx.income
+    task = Inbox.get_task!(receipt["inbox_task_id"], ctx.opts)
+    assert FinancialProposals.paired?(Finance.get_proposal!(id, ctx.opts), task)
+
+    stale = Map.put(task.metadata, "digest", "outdated")
+    assert {:ok, _} = Inbox.update_task(task, %{metadata: stale}, ctx.opts)
+    restore = %{update | "account_ids" => [original]}
+    params = %{"revision" => revised.revision, "changes" => [restore]}
+    assert {:error, _} = Workspace.changes(ctx.reviewer, batch.id, params, "restore")
+    assert {:ok, ^revised} = Workspace.show(ctx.reviewer, batch.id)
+    assert Inbox.get_task!(task.id, ctx.opts).metadata == stale
+    assert TenantRecords.count(ctx.tenant.id, Upload) == 1
+  end
+
   test "overlapping screenshots cannot duplicate a deposit with a changed reference", ctx do
     command = request(ctx, :payment)
     draft = stage!(ctx, command)

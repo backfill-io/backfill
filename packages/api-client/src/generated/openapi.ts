@@ -1707,7 +1707,9 @@ export interface Components {
       title: string;
     };
     ProposalBatchChange: {
+      account_ids?: never;
       action: "import_invoice";
+      draft_key?: string;
       evidence: [{
         base64_content: string;
         content_type: "application/pdf";
@@ -1735,8 +1737,11 @@ export interface Components {
         }>;
         total_amount: string;
       };
+      title?: never;
     } | {
+      account_ids?: never;
       action: "record_payment";
+      draft_key?: string;
       evidence: [{
         base64_content: string;
         content_type: "image/png" | "image/jpeg";
@@ -1758,18 +1763,11 @@ export interface Components {
         invoice_id?: never;
         invoice_proposal_id: string;
       });
+      title?: never;
     } | {
-      action: "include";
-      evidence?: never;
-      id: string;
-      payload?: never;
-    } | {
-      action: "dismiss";
-      evidence?: never;
-      id: string;
-      payload?: never;
-    } | {
+      account_ids?: never;
       action: "create_journal";
+      draft_key?: string;
       evidence?: never;
       id?: never;
       payload: {
@@ -1789,8 +1787,11 @@ export interface Components {
         })>;
         memo?: string;
       };
+      title?: never;
     } | {
+      account_ids?: never;
       action: "apply_deposit";
+      draft_key?: string;
       evidence?: never;
       id?: never;
       payload: {
@@ -1810,8 +1811,11 @@ export interface Components {
         invoice_id?: never;
         invoice_proposal_id: string;
       });
+      title?: never;
     } | {
+      account_ids?: never;
       action: "categorize";
+      draft_key?: string;
       evidence?: never;
       id?: never;
       payload: {
@@ -1822,10 +1826,44 @@ export interface Components {
         expense_account_id: string;
         posted_at: string;
       };
+      title?: never;
+    } | {
+      account_ids?: never;
+      action: "rename";
+      draft_key?: never;
+      evidence?: never;
+      id?: never;
+      payload?: never;
+      title: string;
+    } | {
+      account_ids?: never;
+      action: "include";
+      draft_key?: never;
+      evidence?: never;
+      id: string;
+      payload?: never;
+      title?: never;
+    } | {
+      account_ids?: never;
+      action: "dismiss";
+      draft_key?: never;
+      evidence?: never;
+      id: string;
+      payload?: never;
+      title?: never;
+    } | {
+      account_ids: NonEmptyArray<string>;
+      action: "set_invoice_accounts";
+      draft_key?: never;
+      evidence?: never;
+      id: string;
+      payload?: never;
+      title?: never;
     };
     ProposalBatchItem: {
       action: "import_invoice" | "record_payment" | "create_journal" | "apply_deposit" | "categorize";
       document_id?: string | null;
+      draft_key?: string | null;
       evidence?: {
         content_type: string;
         filename: string;
@@ -1833,6 +1871,7 @@ export interface Components {
       } | null;
       id: string;
       message?: string | null;
+      original_accounts?: NonEmptyArray<string> | null;
       payload: Record<string, unknown>;
       revision: string;
       status: "pending_review" | "applied" | "dismissed" | "failed" | "held";

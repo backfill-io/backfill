@@ -91,7 +91,7 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   def create(actor, %{"title" => title} = params, key)
       when is_binary(title) and map_size(params) == 1 and byte_size(title) in 1..240 do
-    if String.trim(title) != "" and not Regex.match?(~r/[[:cntrl:]]/, title) do
+    if valid_title?(title) do
       write(actor, "create", nil, params, key, fn actor ->
         {:ok, Store.new(actor, String.trim(title)), nil}
       end)
@@ -101,6 +101,11 @@ defmodule Backfill.FinancialProposals.Workspace do
   end
 
   def create(_, _, _), do: @invalid
+
+  defp valid_title?(s) when is_binary(s) and byte_size(s) in 1..240,
+    do: String.trim(s) != "" and not Regex.match?(~r/[[:cntrl:]]/, s)
+
+  defp valid_title?(_), do: false
 
   def changes(actor, id, %{"revision" => revision, "changes" => changes} = params, key)
       when map_size(params) == 2 and is_list(changes) and length(changes) in 1..100 do
@@ -119,11 +124,21 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   defp edit(actor, id, revision, changes) do
     with {:ok, batch} <- editable(actor, id, revision),
+         {:ok, title, changes} <- title(batch, changes),
          {:ok, ids} <- stage(actor, batch.item_ids, changes) do
-      updated = Store.save(batch, item_ids: ids, revision: revision + 1, preview: nil)
+      updated =
+        Store.save(batch, title: title, item_ids: ids, revision: revision + 1, preview: nil)
+
       {:ok, updated, nil}
     end
   end
+
+  defp title(_, [%{"action" => "rename", "title" => title} = change | rest])
+       when map_size(change) == 2 do
+    if valid_title?(title), do: {:ok, String.trim(title), rest}, else: @invalid
+  end
+
+  defp title(batch, changes), do: {:ok, batch.title, changes}
 
   defp stage(actor, ids, changes) do
     Enum.reduce_while(changes, {:ok, ids}, fn change, {:ok, acc} ->

@@ -223,6 +223,8 @@ defmodule Backfill.OpenAPI.Operator do
           "enum" => ~w(import_invoice record_payment create_journal apply_deposit categorize)
         },
         "revision" => @string,
+        "draft_key" => Map.put(draft_key(), "type", ["string", "null"]),
+        "original_accounts" => Map.put(array(@uuid, 1), "type", ["array", "null"]),
         "payload" => %{"type" => "object", "additionalProperties" => true},
         "status" => %{
           "type" => "string",
@@ -232,20 +234,33 @@ defmodule Backfill.OpenAPI.Operator do
         "message" => %{"type" => ["string", "null"]},
         "evidence" => Map.put(object(@evidence), "type", ["object", "null"])
       },
-      ~w(document_id message evidence)
+      ~w(document_id message evidence draft_key original_accounts)
     )
   end
 
+  defp draft_key, do: %{"type" => "string", "pattern" => "^[0-9a-f]{128}$"}
+
   defp change do
+    drafts =
+      Proposal.batch_submissions() ++
+        [
+          object(%{"action" => literal("create_journal"), "payload" => journal()}),
+          object(%{"action" => literal("apply_deposit"), "payload" => deposit()}),
+          object(%{"action" => literal("categorize"), "payload" => category()})
+        ]
+
     %{
       "oneOf" =>
-        Proposal.batch_submissions() ++
+        Enum.map(drafts, &put_in(&1, ["properties", "draft_key"], draft_key())) ++
           [
+            object(%{"action" => literal("rename"), "title" => @string}),
             object(%{"action" => literal("include"), "id" => @uuid}),
             object(%{"action" => literal("dismiss"), "id" => @uuid}),
-            object(%{"action" => literal("create_journal"), "payload" => journal()}),
-            object(%{"action" => literal("apply_deposit"), "payload" => deposit()}),
-            object(%{"action" => literal("categorize"), "payload" => category()})
+            object(%{
+              "action" => literal("set_invoice_accounts"),
+              "id" => @uuid,
+              "account_ids" => Map.put(array(@uuid, 1), "maxItems", 1000)
+            })
           ]
     }
   end

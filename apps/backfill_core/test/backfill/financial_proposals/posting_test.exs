@@ -119,6 +119,102 @@ defmodule Backfill.FinancialProposals.PostingTest do
     assert mismatch.message =~ "differ from the preview"
   end
 
+  test "changing the revenue line invalidates approval and keeps the linked Inbox receipt payable",
+       ctx do
+    [revenue] = Ledger.get_account_by_slot!("revenue", ctx.opts)
+    original = invoice_request(%{ctx | income: revenue.id})
+    {:ok, invoice} = FinancialProposals.submit_external(ctx.client, original, "invoice")
+    receipt = payment_request(ctx, invoice["id"])
+    {:ok, payment} = FinancialProposals.submit_external(ctx.client, receipt, "payment")
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Sales"}, "create")
+    ids = [invoice["id"], payment["id"]]
+    include = Enum.map(ids, &%{"action" => "include", "id" => &1})
+    {:ok, before} = edit(ctx, batch, include)
+    [issue, paid] = before.items
+    selection = %{"revision" => before.revision, "ids" => ids}
+    assert {:ok, %{ready: true} = old} = Workspace.preview(ctx.actor, batch.id, selection)
+
+    rename = %{"action" => "rename", "title" => "Freight"}
+
+    assign = %{
+      "action" => "set_invoice_accounts",
+      "id" => issue.id,
+      "account_ids" => [ctx.income]
+    }
+
+    assert {:ok, updated} = edit(ctx, before, [rename, assign])
+    assert updated.title == "Freight"
+    assert updated.revision == before.revision + 1
+    assert [revised, ^paid] = updated.items
+    assert revised.id == issue.id
+    assert revised.evidence == issue.evidence
+    assert revised.original_accounts == [revenue.id]
+    assert revised.revision != issue.revision
+
+    assert revised.payload ==
+             put_in(issue.payload, ["lines", Access.at(0), "account_id"], ctx.income)
+
+    assert {:ok, ^updated} = Workspace.show(ctx.actor, batch.id)
+
+    stale = Map.put(selection, "fingerprint", old.fingerprint)
+    assert {:error, :stale_proposal} = Workspace.execute(ctx.actor, batch.id, stale, "old")
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+    assert jobs(ctx) == []
+    selection = %{selection | "revision" => updated.revision}
+    assert {:ok, %{ready: true} = fresh} = Workspace.preview(ctx.actor, batch.id, selection)
+    assert Enum.any?(hd(fresh.items).lines, &(&1.account_id == ctx.income))
+    refute Enum.any?(hd(fresh.items).lines, &(&1.account_id == revenue.id))
+
+    command = Map.put(selection, "fingerprint", fresh.fingerprint)
+    assert {:ok, result} = Workspace.execute(ctx.actor, batch.id, command, "reviewed")
+
+    assert [%{status: "applied", document_id: inv}, %{status: "applied", document_id: deposit}] =
+             result.items
+
+    assert_paid(ctx, {inv, deposit})
+    for job <- jobs(ctx), do: assert(:ok = RunPoliciesWorker.perform(job))
+    assert_ledger(ctx, {inv, deposit})
+    assert {:ok, posted} = Workspace.show(ctx.actor, batch.id)
+    assert Enum.all?(posted.items, &(&1.message =~ "match the preview"))
+    assert {:error, _} = edit(ctx, posted, [assign])
+  end
+
+  test "invalid account changes roll back the whole edit and preserve the original preview",
+       ctx do
+    [revenue] = Ledger.get_account_by_slot!("revenue", ctx.opts)
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Original"}, "create")
+    key = String.duplicate("04", 64)
+    invoice = invoice_request(ctx) |> Map.delete("batch_id") |> Map.put("draft_key", key)
+    {:ok, batch} = edit(ctx, batch, [invoice])
+    assert [%{draft_key: ^key, id: id}] = batch.items
+    selection = %{"revision" => batch.revision, "ids" => [id]}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    rename = %{"action" => "rename", "title" => "Rollback"}
+    change = %{"action" => "set_invoice_accounts", "id" => id, "account_ids" => [revenue.id]}
+
+    for accounts <- [
+          [],
+          [ctx.bank],
+          [ctx.income, revenue.id],
+          [Ecto.UUID.generate()],
+          ["invalid"]
+        ] do
+      invalid = %{change | "account_ids" => accounts}
+      assert {:error, _} = edit(ctx, batch, [rename, change, invalid])
+      assert {:ok, ^batch} = Workspace.show(ctx.actor, batch.id)
+    end
+
+    command = Map.put(selection, "fingerprint", preview.fingerprint)
+
+    assert {:ok, %{items: [%{draft_key: ^key, status: "applied"}]}} =
+             Workspace.execute(ctx.actor, batch.id, command, "approve")
+  end
+
+  defp edit(ctx, batch, changes) do
+    body = %{"revision" => batch.revision, "changes" => changes}
+    Workspace.changes(ctx.actor, batch.id, body, Ecto.UUID.generate())
+  end
+
   for order <- [:asc, :desc] do
     test "linked invoice and payment post once with #{order} job order and retries", ctx do
       invoice_request = invoice_request(ctx)

@@ -4,7 +4,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
   @moduledoc false
 
   import Ecto.Query
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Finance, Inbox}
   alias Backfill.{FinancialProposals, Repo}
 
   alias Backfill.FinancialProposals.{
@@ -54,10 +54,22 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
       revision: p.digest,
       payload: p.payload,
       document_id: p.result["document_id"],
+      draft_key: draft_key(p),
+      original_accounts: p.result["original_accounts"],
       evidence: source(p),
       message: message(p, status)
     }
   end
+
+  # A client can identify its own drafts after a disconnect. This correlation
+  # field is never a record selector or an authorization credential.
+  defp draft_key(%{
+         origin: :operator,
+         command_key: "operator:" <> <<_::binary-size(36), ":", key::binary>>
+       }),
+       do: key
+
+  defp draft_key(_), do: nil
 
   defp message(%{result: %{"posting" => "pending_approval"}}, _),
     do: "Invoice created. Company approval is still required."
@@ -107,11 +119,32 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     end
   end
 
+  def stage(
+        actor,
+        ids,
+        %{"action" => "set_invoice_accounts", "id" => id, "account_ids" => accounts} = change
+      )
+      when map_size(change) == 3 and is_list(accounts) and length(accounts) in 1..1000 do
+    with true <- id in ids and allowed?(actor, :invoice_import),
+         {:ok, items} <- Store.items(actor, ids, true),
+         %{status: :draft, kind: :invoice_import} = p <- Enum.find(items, &(&1.id == id)),
+         true <- length(p.payload["lines"]) == length(accounts),
+         true <- Enum.all?(accounts, &Store.uuid?/1),
+         :ok <- revise_invoice(actor, p, items, accounts) do
+      {:ok, ids}
+    else
+      _ -> @invalid
+    end
+  end
+
   def stage(actor, ids, %{"action" => action, "payload" => payload} = change)
       when is_map(payload) and is_map_key(@kinds, action) do
+    {tag, change} = Map.pop(change, "draft_key", "")
     key = "operator:" <> Ecto.UUID.generate()
 
-    with true <- is_nil(payload["invoice_proposal_id"]) or payload["invoice_proposal_id"] in ids,
+    with true <- tag == "" or (is_binary(tag) and Regex.match?(~r/\A[0-9a-f]{128}\z/, tag)),
+         key = if(tag == "", do: key, else: key <> ":" <> tag),
+         true <- is_nil(payload["invoice_proposal_id"]) or payload["invoice_proposal_id"] in ids,
          true <- allowed?(actor, @kinds[action]),
          true <- Map.drop(change, ~w(action payload evidence)) == %{},
          {:ok, item} <- create(actor, @kinds[action], change, key) do
@@ -124,6 +157,58 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
   end
 
   def stage(_, _, _), do: @invalid
+
+  # The source and business identity stay immutable. Only the revenue
+  # accounts can change here. Revalidate them with the normal import checks.
+  defp revise_invoice(actor, p, items, accounts) do
+    original = Enum.map(p.payload["lines"], & &1["account_id"])
+    lines = Enum.zip_with(p.payload["lines"], accounts, &Map.put(&1, "account_id", &2))
+
+    with true <- FinancialProposals.digest(p.payload) == p.digest,
+         {:ok, payload, summary} <- InvoiceImport.prepare(actor, %{p.payload | "lines" => lines}),
+         result = p.result |> Map.put_new("original_accounts", original) |> Map.merge(summary),
+         attrs = %{payload: payload, digest: FinancialProposals.digest(payload), result: result},
+         {:ok, updated} <- Finance.update_proposal(p, attrs, FinancialProposals.opts(actor)),
+         :ok <- update_review_digest(actor, p, updated.digest) do
+      rebind_receipts(actor, items, p, updated.digest)
+    end
+  end
+
+  defp update_review_digest(_, %{origin: :operator}, _), do: :ok
+
+  defp update_review_digest(actor, p, digest) do
+    opts = FinancialProposals.opts(actor)
+
+    with {:ok, task} <-
+           Inbox.get_task(p.result["task_id"], Keyword.put(opts, :query, lock: :for_update)),
+         true <- task.status in [:open, :in_progress] and FinancialProposals.paired?(p, task),
+         metadata = Map.put(task.metadata, "digest", digest),
+         {:ok, _} <- Inbox.update_task(task, %{metadata: metadata}, opts) do
+      :ok
+    else
+      _ -> @invalid
+    end
+  end
+
+  # A receipt in this same locked review can follow an account-only edit.
+  # Never refresh an already stale link or reach into a different batch.
+  defp rebind_receipts(actor, items, invoice, digest) do
+    items
+    |> Enum.filter(
+      &(&1.status == :draft and &1.kind == :payment and
+          &1.payload["invoice_proposal_id"] == invoice.id)
+    )
+    |> Enum.reduce_while(:ok, fn payment, :ok ->
+      attrs = %{result: Map.put(payment.result, "parent_digest", digest)}
+
+      with true <- payment.result["parent_digest"] == invoice.digest,
+           {:ok, _} <- Finance.update_proposal(payment, attrs, FinancialProposals.opts(actor)) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, @invalid}
+      end
+    end)
+  end
 
   defp dismiss(actor, %{origin: :api} = p),
     do: FinancialProposals.dismiss_workspace_item(actor, p.id)

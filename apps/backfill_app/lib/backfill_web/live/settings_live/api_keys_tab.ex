@@ -13,16 +13,19 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   @scope_defs [
     {"finance:read", "Financial data (read)",
      "Read invoices, customers, accounts, and other entities"},
+    {"receivables:write", "Customer invoices and payments",
+     "Requires financial read access. Create and submit drafts, attach PDFs, post where allowed and record allocated payments."},
+    {"journals:create", "Manual journals",
+     "Requires financial read access. Create and optionally post a new journal entry."},
+    {"bank:categorize", "Bank categorization",
+     "Requires financial read access. Assign expense accounts to uncategorized pending withdrawals."},
     {"finance:write", "Financial data (write)",
-     "Create and update invoices, customers, accounts, and other entities"},
+     "Broad access to create, modify and delete financial records, including journal entries."},
     {"reports:read", "Reports", "Access profit & loss, balance sheet, and other reports"}
   ]
 
-  @scope_labels %{
-    "finance:read" => "finance:read",
-    "finance:write" => "finance:write",
-    "reports:read" => "reports:read"
-  }
+  @scopes Enum.map(@scope_defs, &elem(&1, 0))
+  @scope_labels Map.new(@scopes, &{&1, &1})
 
   @impl true
   def update(assigns, socket) do
@@ -385,7 +388,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     name = String.trim(params["name"] || "")
 
     scopes =
-      ["finance:read", "finance:write", "reports:read"]
+      @scopes
       |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
 
     with {:ok, expires_at} <- parse_expires_at(params["expires_at"]),
@@ -436,7 +439,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     name = String.trim(params["name"] || "")
 
     scopes =
-      ["finance:read", "finance:write", "reports:read"]
+      @scopes
       |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
 
     token_data = ApiClients.generate_token()

@@ -53,6 +53,7 @@ defmodule Backfill.Actor do
     :scopes,
     :api_client_id,
     :api_client_name,
+    :bookkeeping_operation,
     is_system_admin: false
   ]
 
@@ -66,6 +67,7 @@ defmodule Backfill.Actor do
           scopes: [String.t()] | nil,
           api_client_id: String.t() | nil,
           api_client_name: String.t() | nil,
+          bookkeeping_operation: atom() | nil,
           is_system_admin: boolean()
         }
 

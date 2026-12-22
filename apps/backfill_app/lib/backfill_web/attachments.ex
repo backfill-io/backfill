@@ -316,7 +316,8 @@ defmodule BackfillWeb.Attachments do
 
     case Ash.get(module, record_id, actor: actor, tenant: tenant_id) do
       {:ok, owner} ->
-        if mode == :write and not Permissions.has_permission?(actor, write_perm) do
+        if mode == :write and not Permissions.has_permission?(actor, write_perm) and
+             not Backfill.BookkeepingAccess.attach?(actor, owner, :create) do
           {:error, {:forbidden, "insufficient write permission on #{resource_type}"}}
         else
           {:ok, owner}

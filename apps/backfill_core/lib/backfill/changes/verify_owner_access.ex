@@ -88,7 +88,8 @@ defmodule Backfill.Changes.VerifyOwnerAccess do
                 message: "tenant_id must match owning #{record_type} record"
               )
 
-            mode == :write and not Permissions.has_permission?(actor, write_perm) ->
+            mode == :write and not Permissions.has_permission?(actor, write_perm) and
+                not Backfill.BookkeepingAccess.attach?(actor, owner_record, changeset.action.name) ->
               Ash.Changeset.add_error(changeset,
                 field: :record_id,
                 message: "insufficient write permission on #{record_type}"

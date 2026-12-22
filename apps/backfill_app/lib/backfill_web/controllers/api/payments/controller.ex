@@ -10,9 +10,10 @@ defmodule BackfillWeb.Api.Payments.Controller do
 
   plug(
     BackfillWeb.Plugs.RequireScope,
-    [scope: "finance:write"] when action in [:create, :confirm]
+    [scope: "finance:write"] when action in [:confirm]
   )
 
+  plug(BackfillWeb.Plugs.BookkeepingScope, :payment_create when action == :create)
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query

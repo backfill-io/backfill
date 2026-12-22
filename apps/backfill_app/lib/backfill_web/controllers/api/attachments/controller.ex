@@ -41,7 +41,11 @@ defmodule BackfillWeb.Api.Attachments.Controller do
         do: elem(RecordTypes.resource_and_write_perm(conn.params["record_type"]), 1),
         else: "finance:write"
 
-    RequireScope.call(conn, scope)
+    if action_name(conn) == :create and conn.params["record_type"] == "invoice" do
+      BackfillWeb.Plugs.BookkeepingScope.call(conn, :invoice_pdf)
+    else
+      RequireScope.call(conn, scope)
+    end
   end
 
   @doc """

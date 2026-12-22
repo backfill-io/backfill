@@ -12,9 +12,10 @@ defmodule BackfillWeb.Api.BankTransactions.Controller do
 
   plug(
     BackfillWeb.Plugs.RequireScope,
-    [scope: "finance:write"] when action in [:categorize, :batch, :reconcile, :unreconcile]
+    [scope: "finance:write"] when action in [:categorize, :reconcile, :unreconcile]
   )
 
+  plug(BackfillWeb.Plugs.BookkeepingScope, :bank_expenses when action == :batch)
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query

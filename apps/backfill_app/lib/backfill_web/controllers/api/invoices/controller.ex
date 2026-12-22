@@ -13,11 +13,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
     BackfillWeb.Plugs.RequireScope,
     [scope: "finance:write"]
     when action in [
-           :create,
            :update,
            :delete,
-           :post_draft,
-           :submit,
            :approve,
            :reject,
            :void,
@@ -27,6 +24,9 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   )
 
   plug(BackfillWeb.Plugs.RequireScope, [scope: "finance:read"] when action == :settlement)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_create when action == :create)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_post when action == :post_draft)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_submit when action == :submit)
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
@@ -148,7 +148,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
     tenant_id = tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, provenance} <- actor_provenance(conn, :create),
+    with :ok <- check_new_invoice(actor, params, tenant_id),
+         {:ok, provenance} <- actor_provenance(conn, :create),
          {:ok, validated} <-
            params |> Map.put_new("status", "approved") |> InvoicePayload.validate() do
       canonical =
@@ -172,7 +173,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
                TransactionCalculator.enrich_transaction_payload(canonical, calculation) do
           InvoiceWorkflow.process(tenant, canonical,
             actor: actor,
-            actor_provenance: provenance
+            actor_provenance: provenance,
+            quarantine?: not Backfill.BookkeepingAccess.active?(actor, :invoice_create)
           )
         end
 
@@ -196,6 +198,22 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       end
     end
   end
+
+  # Keep this after idempotency replay so a successful retry can still be read.
+  # The resource also guards the SQL conflict branch against a concurrent create.
+  defp check_new_invoice(%{bookkeeping_operation: :invoice_create} = actor, params, tenant_id) do
+    id = params["invoice_id"]
+    number = params["document_number"] || id
+    query = filter(Invoice, source_id == ^id or document_number == ^number)
+
+    case Ash.exists(query, actor: actor, tenant: tenant_id) do
+      {:ok, false} -> :ok
+      {:ok, true} -> {:error, {:conflict, "An invoice with this identity already exists"}}
+      {:error, _} -> {:error, {:server_error, "Could not check the invoice identity"}}
+    end
+  end
+
+  defp check_new_invoice(_, _, _), do: :ok
 
   @doc """
   PUT /v1/invoices/:id

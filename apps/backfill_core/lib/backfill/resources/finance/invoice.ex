@@ -434,6 +434,14 @@ defmodule Backfill.Resources.Finance.Invoice do
 
       change(&ingest_canonical/2)
 
+      change(fn changeset, context ->
+        # Restricted creates must never update an existing source identity.
+        # The filter applies to the conflict branch of the SQL upsert.
+        if Backfill.BookkeepingAccess.active?(context.actor, :invoice_create),
+          do: Changeset.filter(changeset, expr(is_nil(id))),
+          else: changeset
+      end)
+
       change(fn changeset, _ctx ->
         Changeset.after_action(changeset, fn final_changeset, invoice ->
           snapshot_address(invoice, final_changeset.context[:provenance_invoice_writer?])

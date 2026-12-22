@@ -22,13 +22,17 @@ defmodule BackfillWeb.Plugs.RequireScope do
 
   def init(opts), do: Keyword.get(opts, :scopes) || Keyword.fetch!(opts, :scope)
 
-  def call(conn, required_scope) do
+  def allowed?(conn, required_scope) do
     actor = conn.assigns[:actor]
     scopes = (actor && actor.scopes) || []
     effective_permissions = if actor, do: Permissions.get_effective_permissions(actor), else: []
     allowed_scopes = Enum.uniq(scopes ++ effective_permissions)
 
-    if scope_allowed?(allowed_scopes, required_scope) do
+    scope_allowed?(allowed_scopes, required_scope)
+  end
+
+  def call(conn, required_scope) do
+    if allowed?(conn, required_scope) do
       conn
     else
       conn

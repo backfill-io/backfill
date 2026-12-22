@@ -607,6 +607,7 @@ defmodule BackfillWeb.Router do
     get("/bank/transactions/pending", BankTransactions.Controller, :pending)
     get("/bank/transactions/:id", BankTransactions.Controller, :show)
     post("/bank/transactions/:id/categorize", BankTransactions.Controller, :categorize)
+    post("/bank/transactions/:id/apply_payment", InvoiceDepositsController, :apply_payment)
     post("/bank/transactions/:id/reconcile", BankTransactions.Controller, :reconcile)
     post("/bank/transactions/:id/unreconcile", BankTransactions.Controller, :unreconcile)
     get("/bank/transactions/:id/matches", BankTransactions.Controller, :matches)

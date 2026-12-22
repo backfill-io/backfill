@@ -1,0 +1,300 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
+  use BackfillWeb.ConnCase, async: false
+
+  import Ecto.Query
+
+  alias Backfill.ApiClientsFixtures
+  alias Backfill.Domains.Finance
+  alias Backfill.Inbound.Finance.InvoiceWorkflow
+  alias Backfill.Platform.ConnectionDefaults
+  alias Backfill.Repo
+  alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Payment}
+  alias Backfill.TenantsFixtures
+
+  setup do
+    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    client = client!(tenant)
+    accounts = accounts!(tenant)
+    invoice_id = invoice!(tenant, accounts)
+    invoice = read!(client, "/v1/invoices/#{invoice_id}/settlement")
+
+    bank =
+      Ash.create!(
+        BankAccount,
+        %{
+          tenant_id: tenant.id,
+          source_system: "test",
+          source_id: Ecto.UUID.generate(),
+          institution_name: "Test Bank",
+          name: "Checking",
+          account_type: "checking",
+          currency: "USD",
+          gl_account_id: accounts["bank"].id
+        },
+        tenant: tenant.id,
+        authorize?: false
+      )
+
+    txn = deposit!(tenant, bank)
+    assert read!(client, "/v1/bank/accounts/#{bank.id}")["gl_account_id"] == accounts["bank"].id
+    deposit = read!(client, "/v1/bank/transactions/#{txn.id}")
+
+    payload = %{
+      "invoice_id" => invoice_id,
+      "customer_id" => invoice["customer_id"],
+      "bank_account_id" => bank.id,
+      "deposit_to_account_id" => accounts["bank"].id,
+      "amount" => "100.00",
+      "currency" => "USD",
+      "posted_at" => deposit["posted_at"],
+      "expected_invoice_updated_at" => invoice["updated_at"]
+    }
+
+    %{client: client, tenant: tenant, accounts: accounts, payload: payload, txn: txn, bank: bank}
+  end
+
+  test "one bank mutation settles the invoice, links the deposit and replays without duplicating",
+       ctx do
+    key = Ecto.UUID.generate()
+    invoice_id = ctx.payload["invoice_id"]
+    customer_id = ctx.payload["customer_id"]
+    txn_id = ctx.txn.id
+
+    assert %{
+             "id" => payment_id,
+             "object" => "bank_invoice_payment",
+             "data" => %{
+               "invoice_id" => ^invoice_id,
+               "bank_transaction_id" => ^txn_id,
+               "amount" => "100.00",
+               "currency" => "USD"
+             }
+           } = response = submit(ctx, ctx.payload, key) |> json_response(200)
+
+    assert response == submit(ctx, ctx.payload, key) |> json_response(200)
+    submit(ctx, %{ctx.payload | "amount" => "75.00"}, key) |> json_response(409)
+    submit(ctx, ctx.payload) |> json_response(409)
+    assert count_payments(ctx) == 1
+
+    assert %{
+             "source_system" => "bank_transaction",
+             "allocations" => [%{"invoice_id" => ^invoice_id, "amount" => amount}]
+           } =
+             read!(ctx.client, "/v1/payments/#{payment_id}")
+
+    assert Decimal.eq?(amount, "100.00")
+
+    assert %{
+             "status" => "posted",
+             "transaction_type" => "invoice_payment",
+             "customer_id" => ^customer_id
+           } =
+             read!(ctx.client, "/v1/bank/transactions/#{txn_id}")
+
+    assert %{"payment_status" => "paid", "balance_due" => due, "updated_at" => updated_at} =
+             read!(ctx.client, "/v1/invoices/#{invoice_id}/settlement")
+
+    assert Decimal.eq?(due, "0")
+    duplicate = deposit!(ctx.tenant, ctx.bank)
+
+    submit(%{ctx | txn: duplicate}, %{ctx.payload | "expected_invoice_updated_at" => updated_at})
+    |> json_response(409)
+
+    assert count_payments(ctx) == 1
+  end
+
+  test "rejects stale or mismatched fields, partial deposits and draft invoices", ctx do
+    for {field, value} <- [
+          {"customer_id", Ecto.UUID.generate()},
+          {"bank_account_id", Ecto.UUID.generate()},
+          {"deposit_to_account_id", ctx.accounts["cash"].id},
+          {"amount", "50"},
+          {"posted_at", "2026-01-21T00:00:00Z"},
+          {"expected_invoice_updated_at", "2020-01-01T00:00:00Z"}
+        ] do
+      submit(ctx, Map.put(ctx.payload, field, value)) |> json_response(409)
+    end
+
+    partial = deposit!(ctx.tenant, ctx.bank, %{amount: Decimal.new("20")})
+    submit(%{ctx | txn: partial}, %{ctx.payload | "amount" => "20"}) |> json_response(409)
+
+    assigned =
+      deposit!(ctx.tenant, ctx.bank, %{transaction_type: "deposit", revenue_account_code: "4000"})
+
+    submit(%{ctx | txn: assigned}, ctx.payload) |> json_response(409)
+
+    draft_id = invoice!(ctx.tenant, ctx.accounts, "draft")
+    draft = read!(ctx.client, "/v1/invoices/#{draft_id}/settlement")
+
+    payload = %{
+      ctx.payload
+      | "invoice_id" => draft_id,
+        "customer_id" => draft["customer_id"],
+        "expected_invoice_updated_at" => draft["updated_at"]
+    }
+
+    submit(ctx, payload) |> json_response(409)
+    assert count_payments(ctx) == 0
+  end
+
+  test "malformed commands and missing request identity have no effect", ctx do
+    submit(ctx, ctx.payload, nil) |> json_response(400)
+
+    for invalid <- [
+          %{"amount" => 100},
+          %{"amount" => "-1"},
+          %{"amount" => "100.001"},
+          %{"currency" => "CAD"},
+          %{"memo" => "unexpected"},
+          %{"invoice_id" => "invalid"}
+        ] do
+      submit(ctx, Map.merge(ctx.payload, invalid)) |> json_response(422)
+    end
+
+    assert count_payments(ctx) == 0
+  end
+
+  test "requires all scopes and blocks other tenants' deposits and invoices",
+       ctx do
+    for scopes <- [
+          ~w(finance:read banking:read),
+          ~w(finance:write banking:read),
+          ~w(finance:read finance:write)
+        ] do
+      submit(%{ctx | client: client!(ctx.tenant, scopes)}, ctx.payload) |> json_response(403)
+    end
+
+    other = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    other_id = invoice!(other, accounts!(other))
+    submit(%{ctx | client: client!(other)}, ctx.payload) |> json_response(404)
+    submit(ctx, %{ctx.payload | "invoice_id" => other_id}) |> json_response(404)
+    assert count_payments(ctx) == 0
+  end
+
+  defp client!(tenant, scopes \\ ~w(finance:read finance:write banking:read)) do
+    ApiClientsFixtures.api_client_fixture(%{tenant: tenant, scopes: scopes})
+  end
+
+  defp read!(client, path) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer #{client.token}")
+    |> get(path)
+    |> json_response(200)
+    |> Map.fetch!("data")
+  end
+
+  defp submit(ctx, body, key \\ Ecto.UUID.generate()) do
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{ctx.client.token}")
+      |> put_req_header("content-type", "application/json")
+
+    conn = if key, do: put_req_header(conn, "idempotency-key", key), else: conn
+    post(conn, "/v1/bank/transactions/#{ctx.txn.id}/apply_payment", Jason.encode!(body))
+  end
+
+  defp count_payments(ctx) do
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      Repo.aggregate(from(p in Payment, where: p.tenant_id == ^ctx.tenant.id), :count)
+    end)
+  end
+
+  defp deposit!(tenant, bank, attrs \\ %{}) do
+    Ash.create!(
+      BankTransaction,
+      Map.merge(
+        %{
+          tenant_id: tenant.id,
+          bank_account_id: bank.id,
+          source_system: "test",
+          source_id: Ecto.UUID.generate(),
+          amount: Decimal.new("100.00"),
+          currency: "USD",
+          posted_at: ~U[2026-01-20 12:00:00Z],
+          description: "Invoice deposit",
+          transaction_type: "other",
+          status: :pending
+        },
+        attrs
+      ),
+      tenant: tenant.id,
+      authorize?: false
+    )
+  end
+
+  defp accounts!(tenant) do
+    Repo.with_tenant(tenant.id, fn ->
+      Repo.all(from(a in Account, where: a.tenant_id == ^tenant.id))
+      |> Map.new(&{&1.slot, &1})
+    end)
+  end
+
+  defp invoice!(tenant, accounts, approval \\ "approved") do
+    connection_id = ConnectionDefaults.ensure_api_connection_id!(tenant)
+
+    customer =
+      Finance.create_canonical_customer!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{
+            "source_system" => "test",
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Synthetic API settlement customer",
+            "currency" => "USD"
+          }
+        },
+        tenant: tenant.id,
+        authorize?: false
+      )
+
+    source_id = Ecto.UUID.generate()
+
+    assert {:ok, %{document_id: invoice_id}} =
+             InvoiceWorkflow.process(
+               tenant,
+               %{
+                 "invoice_id" => source_id,
+                 "source_id" => source_id,
+                 "source_system" => "api",
+                 "connection_id" => connection_id,
+                 "customer_id" => customer.id,
+                 "document_number" => source_id,
+                 "status" => approval,
+                 "approval_status" => approval,
+                 "payment_status" => "unpaid",
+                 "currency" => "USD",
+                 "total_amount" => "100",
+                 "balance_due" => "100",
+                 "amount_paid" => "0",
+                 "document_date" => "2026-01-01",
+                 "effective_date" => "2026-01-01",
+                 "issued_at" => "2026-01-01T00:00:00Z",
+                 "due_at" => "2026-01-15T00:00:00Z",
+                 "lines" => [
+                   %{
+                     "line_key" => "synthetic-line",
+                     "line_ref" => "synthetic-line",
+                     "line_type" => "product",
+                     "description" => "Synthetic service",
+                     "amount" => "100",
+                     "quantity" => "1",
+                     "unit_amount" => "100",
+                     "account_id" => accounts["revenue"].id,
+                     "tax_amount" => "0",
+                     "taxable_amount" => "100",
+                     "tax_rate" => "0",
+                     "discount_amount" => "0",
+                     "dimensions" => %{},
+                     "metadata" => %{}
+                   }
+                 ]
+               },
+               reactor_async?: false,
+               quarantine?: false
+             )
+
+    invoice_id
+  end
+end

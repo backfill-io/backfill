@@ -923,6 +923,50 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             success_schema: batch_result_response_schema()
           )
       },
+      "/v1/bank/transactions/{id}/apply_payment" => %{
+        "post" =>
+          secured_operation(
+            "Banking",
+            "Apply a pending USD deposit to one unpaid customer invoice in full",
+            "applyInvoiceDeposit",
+            parameters: [
+              path_param("id", "Bank transaction ID"),
+              %{
+                "in" => "header",
+                "name" => "Idempotency-Key",
+                "required" => true,
+                "schema" => %{"type" => "string"}
+              }
+            ],
+            required_scopes: ["finance:read", "banking:read", "finance:write"],
+            scope_mode: "all",
+            request_body:
+              json_request_body(
+                Records.record(%{
+                  "invoice_id" => uuid_schema(),
+                  "customer_id" => uuid_schema(),
+                  "bank_account_id" => uuid_schema(),
+                  "deposit_to_account_id" => uuid_schema(),
+                  "amount" => decimal_string_schema(),
+                  "currency" => %{"type" => "string", "enum" => ["USD"]},
+                  "posted_at" => %{"type" => "string", "format" => "date-time"},
+                  "expected_invoice_updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              ),
+            additional_errors: %{"409" => "Deposit or invoice changed or cannot be applied"},
+            success_description: "Linked customer payment identified by its payment UUID",
+            success_schema:
+              record_envelope(
+                "bank_invoice_payment",
+                Records.record(%{
+                  "invoice_id" => uuid_schema(),
+                  "bank_transaction_id" => uuid_schema(),
+                  "amount" => decimal_string_schema(),
+                  "currency" => %{"type" => "string"}
+                })
+              )
+          )
+      },
       "/v1/bank/transactions/{id}/matches" => %{
         "get" =>
           secured_operation(

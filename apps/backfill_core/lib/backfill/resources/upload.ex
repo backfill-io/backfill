@@ -27,7 +27,7 @@ defmodule Backfill.Resources.Upload do
 
   policies do
     policy action(:stage_proposal_evidence) do
-      authorize_if({Backfill.FinancialProposals.Submitter, []})
+      authorize_if({Backfill.FinancialProposals.Submitter, [operator: true]})
     end
 
     policy action_type([:read, :update, :destroy]) do

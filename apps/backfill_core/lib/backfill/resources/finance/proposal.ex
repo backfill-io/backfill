@@ -27,6 +27,9 @@ defmodule Backfill.Resources.Finance.Proposal do
         (origin = 'assistant' AND api_client_id IS NULL AND conversation_id IS NOT NULL AND message_id IS NOT NULL)
         OR (origin = 'manual' AND api_client_id IS NULL AND kind = 'payment' AND proposed_by_id IS NOT NULL
             AND conversation_id IS NULL AND message_id IS NULL)
+        OR (origin = 'operator' AND proposed_by_id IS NOT NULL AND api_client_id IS NULL
+            AND kind IN ('invoice_import', 'payment', 'journal_entry', 'bank_category', 'bank_deposit')
+            AND conversation_id IS NULL AND message_id IS NULL)
         OR (origin = 'api' AND api_client_id IS NOT NULL AND proposed_by_id IS NULL
             AND kind IN ('invoice_import', 'payment') AND conversation_id IS NULL AND message_id IS NULL)
         """
@@ -46,7 +49,7 @@ defmodule Backfill.Resources.Finance.Proposal do
     attribute(:origin, :atom,
       allow_nil?: false,
       default: :assistant,
-      constraints: [one_of: [:assistant, :manual, :api]]
+      constraints: [one_of: [:assistant, :manual, :api, :operator]]
     )
 
     attribute(:api_client_id, :uuid)
@@ -66,6 +69,8 @@ defmodule Backfill.Resources.Finance.Proposal do
           :payment,
           :category,
           :invoice_extraction,
+          :bank_deposit,
+          :bank_category,
           :bank_categorization
         ]
       ],
@@ -125,7 +130,8 @@ defmodule Backfill.Resources.Finance.Proposal do
         :evidence
       ])
 
-      validate(one_of(:origin, [:manual, :assistant]))
+      validate(one_of(:origin, [:manual, :assistant, :operator]))
+      validate(present(:proposed_by_id), where: attribute_equals(:origin, :operator))
 
       validate(present([:conversation_id, :message_id]),
         where: attribute_equals(:origin, :assistant)

@@ -8,8 +8,13 @@ defmodule Backfill.FinancialProposals.Submitter do
 
   def describe(_opts), do: "the proposing API client belongs to this company"
 
-  def match?(actor, %{changeset: changeset}, _opts) do
-    authorized?(actor) and Ash.Changeset.get_attribute(changeset, :tenant_id) == actor.tenant.id
+  def match?(actor, %{changeset: changeset}, opts) do
+    allowed =
+      authorized?(actor) or
+        (opts[:operator] == true and
+           Backfill.FinancialProposals.can_write(actor, :operator) == :ok)
+
+    allowed and Ash.Changeset.get_attribute(changeset, :tenant_id) == actor.tenant.id
   end
 
   def authorized?(%Actor{user: nil, api_client_id: id, tenant: %{id: tenant_id}, scopes: scopes})

@@ -22,7 +22,8 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   @pricing ~w(quantity unit_price)
 
   def prepare(actor, input) do
-    with true <- Submitter.authorized?(actor),
+    with true <-
+           Submitter.authorized?(actor) or FinancialProposals.can_write(actor, :operator) == :ok,
          tenant_id = actor.tenant.id,
          {:ok, payload, summary, _settings} <-
            Repo.with_tenant(tenant_id, fn -> review(tenant_id, input) end) do
@@ -34,9 +35,10 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   end
 
   def commit(
-        %{kind: :invoice_import, origin: :api, tenant_id: tenant_id, status: :draft} = proposal,
+        %{kind: :invoice_import, origin: origin, tenant_id: tenant_id, status: :draft} = proposal,
         %Actor{tenant: %{id: tenant_id}, user: %{id: _}} = actor
-      ) do
+      )
+      when origin in [:api, :operator] do
     with :ok <- FinancialProposals.can_write(actor, proposal.origin) do
       run = fn -> commit_locked(proposal, actor) end
 

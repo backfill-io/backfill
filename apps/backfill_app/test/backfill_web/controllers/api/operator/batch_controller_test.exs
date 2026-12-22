@@ -1,0 +1,192 @@
+# Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
+
+defmodule BackfillWeb.Api.Operator.BatchControllerTest do
+  use BackfillWeb.ConnCase, async: false
+
+  alias Backfill.Accounts.{OperatorSession, User}
+  alias Backfill.{AccountsFixtures, ApiClientsFixtures, FinancialProposals, Repo, TenantsFixtures}
+  alias Backfill.Domains.Ledger
+  alias Backfill.FinancialProposals.Workspace
+  alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
+
+  @path "/v1/proposal_batches"
+  @password "fixture-only temporary password"
+
+  setup do
+    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    {user, _, _, actor} = AccountsFixtures.member_fixture(%{tenant: tenant})
+
+    user
+    |> User.password_changeset(%{password: @password, password_confirmation: @password})
+    |> Repo.update!()
+
+    {:ok, login} =
+      OperatorSession.create(
+        %{"tenant_id" => tenant.id, "password" => @password, "email" => user.email},
+        fn _ -> :ok end
+      )
+
+    opts = FinancialProposals.opts(actor)
+    [cash] = Ledger.get_account_by_slot!("bank", opts)
+    [expense] = Ledger.get_account_by_slot!("expense", opts)
+
+    change = %{
+      "action" => "create_journal",
+      "payload" => %{
+        "entry_date" => "2026-01-20",
+        "currency" => "USD",
+        "memo" => "Studio",
+        "lines" => [
+          %{"account_id" => cash.id, "credit_amount" => "4.50"},
+          %{"account_id" => expense.id, "debit_amount" => "4.50"}
+        ]
+      }
+    }
+
+    %{token: login.token, actor: actor, opts: opts, change: change}
+  end
+
+  test "only the authenticated owner can read a batch, approve or replay it", ctx do
+    api =
+      ApiClientsFixtures.api_client_fixture(%{
+        tenant: ctx.actor.tenant,
+        scopes: ["*", "proposals:write"]
+      })
+
+    assert json_response(get(auth(api.token), @path), 401)
+    assert json_response(post_json(api.token, "", %{"title" => "Private"}, "new"), 401)
+    assert json_response(post_json(ctx.token, "", %{"title" => "Private"}, nil), 400)
+
+    batch = create(ctx, [ctx.change, ctx.change])
+    path = "/" <> batch["id"]
+    assert json_response(get(auth(ctx.token), @path), 200)["data"] == [batch]
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.actor.tenant})
+    assert {:error, :not_found} = Workspace.show(other, batch["id"])
+    assert {:ok, []} = Workspace.list(other)
+
+    [first, second] = batch["items"]
+    select = %{"revision" => batch["revision"], "ids" => [first["id"]]}
+    forecast = preview(ctx, batch, select)
+    assert forecast["ready"]
+    assert forecast["totals"] |> hd() |> Map.fetch!("debits") == "4.50"
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+
+    cmd = Map.put(select, "fingerprint", forecast["fingerprint"])
+    assert json_response(post_json(api.token, path <> "/execute", cmd, "execute"), 401)
+
+    for tampered <- [
+          %{cmd | "ids" => [second["id"]]},
+          %{cmd | "revision" => 100},
+          %{cmd | "fingerprint" => "abc"}
+        ] do
+      assert json_response(post_json(ctx.token, path <> "/execute", tampered, "execute"), 409)
+    end
+
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+    output = json_response(post_json(ctx.token, path <> "/execute", cmd, "execute"), 200)
+    assert [%{"status" => "applied"}, %{"status" => "pending_review"}] = output["items"]
+    assert json_response(post_json(ctx.token, path <> "/execute", cmd, "execute"), 200) == output
+    assert json_response(post_json(ctx.token, path <> "/execute", cmd, "fresh"), 409)
+
+    assert json_response(
+             post_json(
+               ctx.token,
+               path <> "/execute",
+               %{cmd | "ids" => [second["id"]]},
+               "execute"
+             ),
+             409
+           )
+
+    assert [%{status: :posted}] = Ledger.list_journal_entries!(ctx.opts)
+    OperatorSession.revoke(ctx.token)
+    assert json_response(post_json(ctx.token, path <> "/execute", cmd, "execute"), 401)
+  end
+
+  test "a changed or expired preview cannot execute, and replacements are atomic", ctx do
+    batch = create(ctx, [ctx.change])
+    [item] = batch["items"]
+    select = %{"revision" => batch["revision"], "ids" => [item["id"]]}
+    cmd = Map.put(select, "fingerprint", preview(ctx, batch, select)["fingerprint"])
+    id = batch["id"]
+
+    Repo.with_tenant(ctx.actor.tenant.id, fn ->
+      current = Repo.get!(Batch, id)
+      Repo.update!(Ecto.Changeset.change(current, preview: %{current.preview | "expires" => 0}))
+    end)
+
+    assert {:error, :stale_proposal} = Workspace.execute(ctx.actor, id, cmd, "expired")
+    cmd = %{cmd | "fingerprint" => preview(ctx, batch, select)["fingerprint"]}
+
+    bad = %{
+      "revision" => batch["revision"],
+      "changes" => [%{"action" => "dismiss", "id" => item["id"]}, %{"action" => "run"}]
+    }
+
+    assert {:error, _} = Workspace.changes(ctx.actor, id, bad, "edit")
+    assert json_response(get(auth(ctx.token), @path <> "/" <> id), 200) == batch
+    edit = %{bad | "changes" => [hd(bad["changes"]), ctx.change]}
+    assert {:ok, changed} = Workspace.changes(ctx.actor, id, edit, "edit")
+    assert {:ok, ^changed} = Workspace.changes(ctx.actor, id, edit, "edit")
+    assert [%{status: "dismissed"}, %{status: "pending_review"}] = changed.items
+    assert {:error, :stale_proposal} = Workspace.execute(ctx.actor, id, cmd, "changed")
+    assert Ledger.list_journal_entries!(ctx.opts) == []
+  end
+
+  test "a disconnect after a committed item leaves an exact resumable selection", ctx do
+    batch = create(ctx, [ctx.change, ctx.change])
+    id = batch["id"]
+    select = %{"revision" => batch["revision"], "ids" => Enum.map(batch["items"], & &1["id"])}
+    cmd = Map.put(select, "fingerprint", preview(ctx, batch, select)["fingerprint"])
+
+    check = fn ->
+      if Process.put(:approved_item, true), do: {:error, :unauthorized}, else: :ok
+    end
+
+    assert {:error, :unauthorized} = Workspace.execute(ctx.actor, id, cmd, "approve", check)
+
+    assert {:ok, %{resume: ^cmd, items: [%{status: "applied"}, %{status: "pending_review"}]}} =
+             Workspace.show(ctx.actor, id)
+
+    assert {:error, :stale_proposal} =
+             Workspace.changes(
+               ctx.actor,
+               id,
+               %{"revision" => batch["revision"] + 1, "changes" => [ctx.change]},
+               "late"
+             )
+
+    assert [%{status: :posted}] = Ledger.list_journal_entries!(ctx.opts)
+    assert {:ok, done} = Workspace.execute(ctx.actor, id, cmd, "approve")
+    refute Map.has_key?(done, :resume)
+    assert Enum.all?(done.items, &(&1.status == "applied"))
+    assert length(Ledger.list_journal_entries!(ctx.opts)) == 2
+
+    Repo.with_tenant(ctx.actor.tenant.id, fn ->
+      req = Repo.get_by!(Request, batch_id: id, operation: "execute")
+      assert map_size(req.receipts) == 2
+      assert req.owner_id == ctx.actor.user.id
+      assert req.approval["selection"] == cmd
+    end)
+  end
+
+  defp create(ctx, changes) do
+    body = %{"title" => "Studio journals"}
+    batch = json_response(post_json(ctx.token, "", body, "create"), 201)
+    assert json_response(post_json(ctx.token, "", body, "create"), 201) == batch
+    params = %{"revision" => batch["revision"], "changes" => changes}
+    json_response(post_json(ctx.token, "/" <> batch["id"] <> "/changes", params, "stage"), 200)
+  end
+
+  defp preview(ctx, batch, selection) do
+    json_response(post_json(ctx.token, "/" <> batch["id"] <> "/preview", selection, nil), 200)
+  end
+
+  defp auth(token), do: put_req_header(build_conn(), "authorization", "Bearer " <> token)
+
+  defp post_json(token, path, body, key) do
+    conn = auth(token) |> put_req_header("content-type", "application/json")
+    conn = if key, do: put_req_header(conn, "idempotency-key", key), else: conn
+    post(conn, @path <> path, Jason.encode!(body))
+  end
+end

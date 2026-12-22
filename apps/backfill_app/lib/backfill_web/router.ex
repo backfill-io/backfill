@@ -45,6 +45,15 @@ defmodule BackfillWeb.Router do
     plug(:accepts, ["json"])
   end
 
+  pipeline :operator_session do
+    plug(BackfillWeb.Plugs.SanitizeLogging)
+  end
+
+  pipeline :operator_auth do
+    plug(BackfillWeb.Plugs.SanitizeLogging)
+    plug(BackfillWeb.Plugs.OperatorAuth)
+  end
+
   pipeline :api_auth do
     plug(BackfillWeb.Plugs.SanitizeLogging)
 
@@ -546,6 +555,26 @@ defmodule BackfillWeb.Router do
     get("/pdf_exports/:export_id", CsvExportDownloadController, :show_pdf)
     get("/attachments", StorageDownloadController, :attachment)
     get("/uploads", StorageDownloadController, :upload)
+  end
+
+  scope "/v1/operator", BackfillWeb.Api.Operator do
+    pipe_through([:api, :operator_session])
+
+    post("/session", SessionController, :create, log: false)
+    delete("/session", SessionController, :delete, log: false)
+  end
+
+  scope "/v1/proposal_batches", BackfillWeb.Api.Operator do
+    pipe_through([:api, :operator_auth])
+
+    get("/", BatchController, :index, log: false)
+    post("/", BatchController, :create, log: false)
+    get("/inbox", BatchController, :inbox, log: false)
+    get("/:id", BatchController, :show, log: false)
+    get("/:id/evidence/:item_id", BatchController, :evidence, log: false)
+    post("/:id/changes", BatchController, :changes, log: false)
+    post("/:id/preview", BatchController, :preview, log: false)
+    post("/:id/execute", BatchController, :execute, log: false)
   end
 
   scope "/v1", BackfillWeb.Api, as: :api do

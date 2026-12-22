@@ -67,7 +67,8 @@ defmodule Backfill.FinancialProposals.Evidence do
     end
   end
 
-  def verify(%{origin: :api, evidence: %{"attachments" => [ref]}} = proposal, actor) do
+  def verify(%{origin: origin, evidence: %{"attachments" => [ref]}} = proposal, actor)
+      when origin in [:api, :operator] do
     with {:ok, upload} <- FinancialProposals.evidence_upload(actor, proposal.id, ref["id"]),
          true <- upload.status == :committed and upload.meta["purpose"] == "financial_proposal",
          true <- upload.content_type == ref["content_type"] and upload.filename == ref["filename"],
@@ -80,6 +81,10 @@ defmodule Backfill.FinancialProposals.Evidence do
   end
 
   def verify(%{origin: :api}, _), do: {:error, :invalid_evidence}
+
+  def verify(%{origin: :operator, kind: kind}, _) when kind in [:invoice_import, :payment],
+    do: {:error, :invalid_evidence}
+
   def verify(_, _), do: {:ok, nil}
 
   def attach(%{kind: :invoice_import} = proposal, actor, {upload, bytes}) do

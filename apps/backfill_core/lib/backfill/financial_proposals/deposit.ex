@@ -20,7 +20,8 @@ defmodule Backfill.FinancialProposals.Deposit do
   @targets ~w(invoice_id invoice_proposal_id)
 
   def prepare(actor, input) do
-    with true <- Submitter.authorized?(actor),
+    with true <-
+           Submitter.authorized?(actor) or FinancialProposals.can_write(actor, :operator) == :ok,
          {:ok, payload} <- validate(actor, input),
          {:ok, account} <- account(actor, payload),
          {:ok, payload, summary} <- target(actor, payload) do
@@ -139,14 +140,20 @@ defmodule Backfill.FinancialProposals.Deposit do
     end
   end
 
-  defp parent(tenant_id, client_id, id) do
-    Repo.one(
+  # A human may review imports from any submitter within this company.
+  # A submitting key can reference only its own invoices.
+  def parent(tenant_id, client_id, id) do
+    query =
       from(p in Proposal,
-        where: p.tenant_id == ^tenant_id and p.api_client_id == ^client_id and p.id == ^id,
-        where: p.origin == :api and p.kind == :invoice_import,
-        lock: "FOR SHARE"
+        where: p.tenant_id == ^tenant_id and p.id == ^id and p.kind == :invoice_import,
+        where: p.origin in [:api, :operator]
       )
-    )
+
+    if client_id do
+      Repo.one(from(p in query, where: p.api_client_id == ^client_id))
+    else
+      Repo.one(query)
+    end
   end
 
   defp link(input, id),

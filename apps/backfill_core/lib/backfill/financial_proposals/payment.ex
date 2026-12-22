@@ -5,9 +5,13 @@ defmodule Backfill.FinancialProposals.Payment do
 
   import Backfill.FinancialProposals, only: [opts: 1, digest: 1, workflow_opts: 3]
 
+  import Ecto.Query
+
   alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.FinancialProposals.Submitter
   alias Backfill.Inbound.Finance.PaymentWorkflow
+  alias Backfill.Repo
+  alias Backfill.Resources.Finance.{BankAccount, BankTransaction}
 
   def prepare(actor, input) do
     with {:ok, invoice} <- valid_payment(actor, input) do
@@ -28,6 +32,7 @@ defmodule Backfill.FinancialProposals.Payment do
     input = proposal.payload
 
     with {:ok, invoice} <- valid_payment(actor, input, lock: :for_update),
+         :ok <- check_evidence_credit(proposal, actor, invoice.customer_id),
          true <- digest(invoice_summary(invoice)) == proposal.result["invoice_digest"] do
       occurred_at = input["payment_date"] <> "T00:00:00Z"
 
@@ -72,6 +77,36 @@ defmodule Backfill.FinancialProposals.Payment do
       error -> error
     end
   end
+
+  defp check_evidence_credit(%{origin: origin, payload: input}, actor, customer_id)
+       when origin in [:api, :operator],
+       do: check_bank_credit(actor, customer_id, input)
+
+  defp check_evidence_credit(_, _, _), do: :ok
+
+  # A screenshot is evidence, never permission to duplicate an imported credit.
+  # Recheck the same UTC payment day at review and at approval.
+  def check_bank_credit(actor, customer_id, %{"deposit_account_id" => gl_account_id} = input) do
+    tenant_id = actor.tenant.id
+    start = DateTime.new!(Date.from_iso8601!(input["payment_date"]), ~T[00:00:00], "Etc/UTC")
+    cutoff = DateTime.add(start, 1, :day)
+    amount = Decimal.new(input["amount"])
+
+    match =
+      from(tx in BankTransaction,
+        join: bank in BankAccount,
+        on: tx.bank_account_id == bank.id and bank.tenant_id == ^tenant_id,
+        where: tx.tenant_id == ^tenant_id and bank.gl_account_id == ^gl_account_id,
+        where: tx.posted_at >= ^start and tx.posted_at < ^cutoff,
+        where: tx.amount == ^amount and tx.currency == ^input["currency"],
+        where: tx.status in [:pending, :posted, :reconciled],
+        where: is_nil(tx.customer_id) or tx.customer_id == ^customer_id
+      )
+
+    if Repo.exists?(match), do: {:error, :matching_bank_credit}, else: :ok
+  end
+
+  def check_bank_credit(_, _, %{"bank_transaction_id" => _}), do: :ok
 
   @required ~w(invoice_id deposit_account_id amount currency payment_date)
   @allowed @required ++ ["reference"]

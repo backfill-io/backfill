@@ -41,6 +41,14 @@ defmodule Backfill.FinancialProposals.External do
     end
   end
 
+  @doc "Prepare a private operator draft with the same evidence and duplicate checks as API intake."
+  def stage_operator(actor, params, key) do
+    with :ok <- FinancialProposals.can_write(actor, :operator),
+         {:ok, request} <- decode(params, actor, key) do
+      prepare(actor, %{request | key: key})
+    end
+  end
+
   defp authorize(actor) do
     if Submitter.authorized?(actor), do: :ok, else: {:error, :forbidden}
   end
@@ -128,6 +136,19 @@ defmodule Backfill.FinancialProposals.External do
     end
   end
 
+  defp save(%{user: %{id: id}} = actor, attrs, ref, file) do
+    attrs =
+      attrs
+      |> Map.delete(:batch_id)
+      |> Map.update!(:result, &Map.delete(&1, "task_id"))
+      |> Map.merge(%{origin: :operator, proposed_by_id: id})
+
+    with {:ok, proposal} <- Finance.create_proposal(attrs, FinancialProposals.opts(actor)),
+         :ok <- Evidence.store(actor, ref, file) do
+      {:ok, proposal}
+    end
+  end
+
   defp save(actor, attrs, ref, file) do
     opts = FinancialProposals.opts(actor)
 
@@ -190,7 +211,7 @@ defmodule Backfill.FinancialProposals.External do
     query =
       from(p in Proposal,
         where:
-          p.tenant_id == ^tenant_id and p.origin == :api and p.kind == ^kind and
+          p.tenant_id == ^tenant_id and p.origin in [:api, :operator] and p.kind == ^kind and
             p.status in [:draft, :complete],
         where: ^match
       )

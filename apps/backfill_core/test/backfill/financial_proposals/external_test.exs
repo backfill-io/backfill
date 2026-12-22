@@ -6,6 +6,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Storage, TenantsFixtures}
   alias Backfill.Domains.{Finance, Inbox, Ledger}
+  alias Backfill.FinancialProposals.Workspace
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.RunPoliciesWorker
@@ -187,6 +188,59 @@ defmodule Backfill.FinancialProposals.ExternalTest do
       assert {:ok, _} = approve(ctx, replacement)
       assert {:error, _} = Inbox.reopen_task(Inbox.get_task!(task_id, ctx.opts), ctx.opts)
     end
+  end
+
+  test "the operator can include a submitted PDF and review a linked screenshot in one selection",
+       ctx do
+    actor = ctx.reviewer
+    invoice = stage!(ctx, request(ctx, :invoice))
+    assert {:ok, [available]} = Workspace.inbox(actor)
+    assert available.id == invoice.id
+    assert {:ok, batch} = Workspace.create(actor, %{"title" => "Studio"}, "batch")
+
+    receipt = %{
+      "action" => "record_payment",
+      "evidence" => [file("bank.jpg", "image/jpeg", <<255, 216, 255, "Bank deposits">>)],
+      "payload" => %{
+        "invoice_proposal_id" => invoice.id,
+        "deposit_account_id" => ctx.bank,
+        "payment_date" => "2026-11-10",
+        "reference" => "ACH",
+        "currency" => "USD",
+        "amount" => "100.00"
+      }
+    }
+
+    changes = %{
+      "revision" => batch.revision,
+      "changes" => [%{"action" => "include", "id" => invoice.id}, receipt]
+    }
+
+    assert {:ok, batch} = Workspace.changes(actor, batch.id, changes, "items")
+    assert {:ok, []} = Workspace.inbox(actor)
+    assert {:ok, source} = Workspace.evidence(actor, batch.id, invoice.id)
+    assert source["base64_content"] == hd(request(ctx, :invoice)["evidence"])["base64_content"]
+    [_, payment] = batch.items
+    assert {:error, :forbidden} = Workspace.evidence(ctx.client, batch.id, invoice.id)
+    assert {:error, :forbidden} = Workspace.show(ctx.client, batch.id)
+    selected = %{"revision" => batch.revision, "ids" => [payment.id]}
+    assert {:ok, %{ready: false, items: [blocked]}} = Workspace.preview(actor, batch.id, selected)
+    assert :invoice_not_selected in blocked.blockers
+    selected = %{selected | "ids" => [payment.id, invoice.id]}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(actor, batch.id, selected)
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+    execute = Map.put(selected, "fingerprint", preview.fingerprint)
+    assert {:ok, result} = Workspace.execute(actor, batch.id, execute, "approve")
+    assert Enum.all?(result.items, &(&1.status == "applied"))
+    assert [%{payment_status: :paid}] = Finance.list_canonical_invoices!(ctx.opts)
+    assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+    assert Inbox.get_task!(invoice.result["task_id"], ctx.opts).status == :resolved
+
+    assert {:ok, %{"status" => "applied"} = remote} =
+             FinancialProposals.get_external(ctx.client, invoice.id)
+
+    refute Map.has_key?(remote, "payload")
+    refute Map.has_key?(remote, "evidence")
   end
 
   defp client(tenant) do

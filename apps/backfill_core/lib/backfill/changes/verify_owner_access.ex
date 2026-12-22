@@ -62,42 +62,9 @@ defmodule Backfill.Changes.VerifyOwnerAccess do
     else
       {module, write_perm} = RecordTypes.resource_and_write_perm(record_type)
 
-      # Step 1: verify record exists and actor has read access
       case Ash.get(module, record_id, actor: actor, tenant: tenant) do
         {:ok, owner_record} ->
-          owner_tenant_id = Map.get(owner_record, :tenant_id)
-          input_tenant_id = Ash.Changeset.get_attribute(changeset, :tenant_id)
-
-          cond do
-            is_nil(owner_tenant_id) ->
-              Ash.Changeset.add_error(changeset,
-                field: :tenant_id,
-                message: "owning #{record_type} record is missing tenant_id"
-              )
-
-            to_string(owner_tenant_id) != to_string(tenant) ->
-              Ash.Changeset.add_error(changeset,
-                field: :tenant_id,
-                message: "tenant context does not match owning #{record_type} record"
-              )
-
-            not is_nil(input_tenant_id) and
-                to_string(input_tenant_id) != to_string(owner_tenant_id) ->
-              Ash.Changeset.add_error(changeset,
-                field: :tenant_id,
-                message: "tenant_id must match owning #{record_type} record"
-              )
-
-            mode == :write and not Permissions.has_permission?(actor, write_perm) and
-                not Backfill.BookkeepingAccess.attach?(actor, owner_record, changeset.action.name) ->
-              Ash.Changeset.add_error(changeset,
-                field: :record_id,
-                message: "insufficient write permission on #{record_type}"
-              )
-
-            true ->
-              Ash.Changeset.force_change_attribute(changeset, :tenant_id, owner_tenant_id)
-          end
+          verify_owner(changeset, record_type, owner_record, actor, mode, write_perm)
 
         {:error, _} ->
           Ash.Changeset.add_error(changeset,
@@ -105,6 +72,47 @@ defmodule Backfill.Changes.VerifyOwnerAccess do
             message: "cannot access owning #{record_type} record"
           )
       end
+    end
+  end
+
+  defp writable?(actor, owner, action, permission) do
+    Permissions.has_permission?(actor, permission) or
+      Backfill.BookkeepingAccess.attach?(actor, owner, action)
+  end
+
+  defp verify_owner(changeset, record_type, owner_record, actor, mode, write_perm) do
+    tenant = changeset.tenant
+    owner_tenant_id = Map.get(owner_record, :tenant_id)
+    input_tenant_id = Ash.Changeset.get_attribute(changeset, :tenant_id)
+
+    cond do
+      is_nil(owner_tenant_id) ->
+        Ash.Changeset.add_error(changeset,
+          field: :tenant_id,
+          message: "owning #{record_type} record is missing tenant_id"
+        )
+
+      to_string(owner_tenant_id) != to_string(tenant) ->
+        Ash.Changeset.add_error(changeset,
+          field: :tenant_id,
+          message: "tenant context does not match owning #{record_type} record"
+        )
+
+      not is_nil(input_tenant_id) and
+          to_string(input_tenant_id) != to_string(owner_tenant_id) ->
+        Ash.Changeset.add_error(changeset,
+          field: :tenant_id,
+          message: "tenant_id must match owning #{record_type} record"
+        )
+
+      mode == :write and not writable?(actor, owner_record, changeset.action.name, write_perm) ->
+        Ash.Changeset.add_error(changeset,
+          field: :record_id,
+          message: "insufficient write permission on #{record_type}"
+        )
+
+      true ->
+        Ash.Changeset.force_change_attribute(changeset, :tenant_id, owner_tenant_id)
     end
   end
 end

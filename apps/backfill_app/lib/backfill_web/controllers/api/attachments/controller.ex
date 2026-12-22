@@ -25,7 +25,7 @@ defmodule BackfillWeb.Api.Attachments.Controller do
   alias BackfillWeb.Api.ResponseHelpers
   alias BackfillWeb.Attachments, as: Core
   alias BackfillWeb.DownloadHeaders
-  alias BackfillWeb.Plugs.RequireScope
+  alias BackfillWeb.Plugs.{BookkeepingScope, RequireScope}
 
   @object_name "attachment"
   @sort_fields %{
@@ -42,7 +42,7 @@ defmodule BackfillWeb.Api.Attachments.Controller do
         else: "finance:write"
 
     if action_name(conn) == :create and conn.params["record_type"] == "invoice" do
-      BackfillWeb.Plugs.BookkeepingScope.call(conn, :invoice_pdf)
+      BookkeepingScope.call(conn, :invoice_pdf)
     else
       RequireScope.call(conn, scope)
     end

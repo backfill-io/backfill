@@ -565,9 +565,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   defp format_scope_list([]), do: "none"
 
   defp format_scope_list(scopes) do
-    scopes
-    |> Enum.map(fn scope -> Map.get(@scope_labels, scope, scope) end)
-    |> Enum.join(", ")
+    Enum.map_join(scopes, ", ", fn scope -> Map.get(@scope_labels, scope, scope) end)
   end
 
   defp format_datetime(nil), do: "—"

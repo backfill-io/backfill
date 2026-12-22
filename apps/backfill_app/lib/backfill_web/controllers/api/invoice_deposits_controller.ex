@@ -160,20 +160,24 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   end
 
   defp check_invoice(invoice, txn, body, amount) do
-    paid = invoice.amount_paid || Decimal.new(0)
-    due = invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
-
-    if invoice.approval_status == :approved and invoice.payment_status == :unpaid and
+    if invoice.approval_status == :approved and
          invoice.currency == "USD" and invoice.customer_id == body["customer_id"] and
          H.format_datetime(invoice.updated_at) == body["expected_invoice_updated_at"] and
          is_struct(invoice.document_date, Date) and
          Date.compare(DateTime.to_date(txn.posted_at), invoice.document_date) != :lt and
-         Decimal.equal?(invoice.total_amount, amount) and Decimal.equal?(paid, 0) and
-         Decimal.equal?(due, amount) do
+         fully_outstanding?(invoice, amount) do
       :ok
     else
       conflict("Expected an unchanged, approved, unpaid invoice matching the full USD deposit")
     end
+  end
+
+  defp fully_outstanding?(invoice, amount) do
+    paid = invoice.amount_paid || Decimal.new(0)
+    due = invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
+
+    invoice.payment_status == :unpaid and Decimal.equal?(invoice.total_amount, amount) and
+      Decimal.equal?(paid, 0) and Decimal.equal?(due, amount)
   end
 
   defp conflict(message), do: {:error, {:conflict, message}}

@@ -5,7 +5,7 @@ alias Backfill.{AccountsFixtures, ApiClientsFixtures, TenantsFixtures}
 alias Backfill.Domains.{Finance, Ledger}
 alias BackfillWeb.Endpoint
 
-[dir] = System.argv()
+[dir, mode] = System.argv()
 :test = Mix.env()
 "backfill_proposal_trial" = Application.fetch_env!(:backfill_core, Backfill.Repo)[:database]
 "backfill_app" = Application.fetch_env!(:backfill_core, Backfill.Repo)[:username]
@@ -29,7 +29,39 @@ tenant =
     clock: DateTime.utc_now()
   })
 
-{user, _, _, reviewer} = AccountsFixtures.admin_fixture(%{tenant: tenant, name: "Trial Reviewer"})
+{user, _, _, reviewer} =
+  AccountsFixtures.admin_fixture(%{
+    tenant: tenant,
+    name: "Trial Reviewer",
+    email: "reviewer@example.com"
+  })
+
+if mode == "api" do
+  password = Base.url_encode64(:crypto.strong_rand_bytes(15), padding: false)
+
+  user
+  |> Backfill.Accounts.User.password_changeset(%{
+    password: password,
+    password_confirmation: password
+  })
+  |> Backfill.Repo.update!()
+
+  reader =
+    ApiClientsFixtures.api_client_fixture(%{
+      tenant: tenant,
+      name: "Trial chart reader",
+      profile: "operator",
+      scopes: ["finance:read"]
+    })
+
+  File.write!(Path.join(dir, "reviewer"), "#{user.email}\n#{password}\n")
+
+  File.write!(Path.join(dir, "operator.env"), """
+  export BACKFILL_URL='#{Endpoint.url()}'
+  export BACKFILL_TOKEN='#{reader.token}'
+  """)
+end
+
 opts = Backfill.FinancialProposals.opts(reviewer)
 [bank] = Ledger.get_account_by_slot!("bank", opts)
 [income] = Ledger.get_account_by_slot!("revenue", opts)
@@ -106,16 +138,27 @@ File.write!(
   Enum.map(env, fn {name, value} -> "export #{name}='#{value}'\n" end)
 )
 
-query = URI.encode_query(user_id: user.id, tenant_id: tenant.id, return_to: "/inbox?type=drafts")
+if mode == "browser" do
+  query =
+    URI.encode_query(user_id: user.id, tenant_id: tenant.id, return_to: "/inbox?type=drafts")
+
+  IO.puts("""
+  Open the disposable Finance Inbox in your browser
+  #{Endpoint.url()}/__test__/session?#{query}
+
+  Select both drafts and choose Review selected. Check the PDF and screenshot,
+  then approve both. Invoice WL-1042 should show USD 825.00 paid and zero due.
+  """)
+else
+  IO.puts("""
+  Review the two sample proposals with a local API client.
+  The read-only key and server URL are in '#{dir}/operator.env'.
+  The temporary reviewer login is in '#{dir}/reviewer'.
+  Keep these files private and separate from the submission key.
+  """)
+end
 
 IO.puts("""
-
-Open this local trial link in your browser
-#{Endpoint.url()}/__test__/session?#{query}
-
-Select both drafts and choose Review selected. Check the PDF and screenshot,
-then approve both. Invoice WL-1042 should show USD 825.00 paid and zero due.
-
 In another terminal at the repository root you can check the receipts
   (source '#{dir}/env' && python3 #{helper} --status '#{dir}/receipts.json')
 

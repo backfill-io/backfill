@@ -5,6 +5,14 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 
+mode=browser
+if [[ $# == 1 && $1 == --api ]]; then
+  mode=api
+elif [[ $# != 0 ]]; then
+  echo "Usage: ./scripts/trial-financial-proposals [--api]" >&2
+  exit 2
+fi
+
 runtime=$(command -v podman || command -v docker) || {
   echo "This trial needs Podman or Docker to isolate the sample books." >&2
   exit 1
@@ -22,7 +30,7 @@ if ! compgen -G "${MIX_ARCHIVES:-$HOME/.mix/archives}/hex-*" >/dev/null &&
   export MIX_ARCHIVES="$HOME/.mix/archives"
 fi
 mix compile
-if [[ ! -s apps/backfill_app/priv/static/assets/js/app.js || ! -s apps/backfill_app/priv/static/assets/css/app.css ]]; then
+if [[ $mode == browser && ( ! -s apps/backfill_app/priv/static/assets/js/app.js || ! -s apps/backfill_app/priv/static/assets/css/app.css ) ]]; then
   mix assets.setup
   mix assets.build
 fi
@@ -47,4 +55,4 @@ mix ecto.migrate --no-compile -r Backfill.Repo --quiet > "$trial/migrations.log"
 mix run --no-compile -e 'Backfill.Policies.sync_templates!()'
 export DB_USER=backfill_app
 # A single interrupt should end the VM and run the shell cleanup trap.
-elixir --erl "-noshell -noinput +B" -S mix run --no-start --no-compile scripts/financial_proposals_trial.exs "$trial"
+elixir --erl "-noshell -noinput +B" -S mix run --no-start --no-compile scripts/financial_proposals_trial.exs "$trial" "$mode"

@@ -123,6 +123,29 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
     {:ok, conn: conn, client: client, tenant: tenant, payload: payload, invoice_id: invoice_id}
   end
 
+  test "payment list includes the same canonical allocations and reference as detail", ctx do
+    payload =
+      Map.merge(ctx.payload, %{"reference_number" => "ACH-901", "memo" => "Invoice receipt"})
+
+    %{"id" => id} = create_payment(ctx, payload, Ecto.UUID.generate()) |> json_response(201)
+
+    read = fn path ->
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{ctx.client.token}")
+      |> get(path)
+      |> json_response(200)
+    end
+
+    assert %{"data" => [%{"id" => ^id, "data" => listed}]} = read.("/v1/payments")
+    assert %{"data" => ^listed} = read.("/v1/payments/#{id}")
+    assert listed["reference_number"] == "ACH-901"
+    assert listed["memo"] == "Invoice receipt"
+    assert listed["customer_id"] == payload["customer_id"]
+    assert [%{"invoice_id" => invoice_id, "amount" => amount}] = listed["allocations"]
+    assert invoice_id == ctx.invoice_id
+    assert Decimal.eq?(amount, "100")
+  end
+
   test "completed REST payment applies the invoice exactly once after response loss", ctx do
     key = Ecto.UUID.generate()
     first = create_payment(ctx, ctx.payload, key)

@@ -83,6 +83,11 @@ defmodule BackfillWeb.Live.Canonical.DirectoryForm do
             DocumentEditor.finish_save(socket, result, action, label, path, &inspect/1)
         end
 
+      {_, {:error, _}} when is_struct(party, Vendor) ->
+        DocumentEditor.finish_save(socket, result, action, label, path, fn _ ->
+          "Check the vendor details and try again."
+        end)
+
       _ ->
         DocumentEditor.finish_save(socket, result, action, label, path, &inspect/1)
     end

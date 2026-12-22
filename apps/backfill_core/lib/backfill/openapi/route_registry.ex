@@ -126,8 +126,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             SurfaceContracts.Customer,
             ~w(tax_exempt_status tax_exempt_reason tax_exemption_certificate tax_ids)
           ),
-        record_schema:
-          Records.serialized(SurfaceContracts.Customer, ~w(customer_id name tax_exempt_status)),
+        record_schema: Records.customer(),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(
@@ -135,7 +134,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "/v1/vendors",
         "Vendors",
         update_input_schema: update_input_schema(SurfaceContracts.Vendor, ~w(tax_ids)),
-        record_schema: Records.serialized(SurfaceContracts.Vendor, ~w(vendor_id name)),
+        record_schema: Records.vendor(),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(
@@ -158,8 +157,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "Expenses",
         projection_entry_opts(CanonicalExpenseContract, ExpenseProjections,
           update_fields: ~w(amount category currency description document_date effective_date
-            expense_account_code expense_account_id expense_date metadata payment_account_id
-            payment_method tax_amount vendor_id vendor_name),
+            expense_account_code expense_account_id expense_date form_1099_type is_1099_eligible
+            metadata payment_account_id payment_method tax_amount vendor_id vendor_name),
           custom_actions: document_lifecycle_actions(),
           idempotency: :command,
           query_params: [

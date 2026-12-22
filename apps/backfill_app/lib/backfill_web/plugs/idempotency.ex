@@ -8,6 +8,9 @@ defmodule BackfillWeb.Plugs.Idempotency do
   Install after the controller's current scope checks. Replays return stored
   responses without running the action, so router-level placement bypasses
   controller authorization after a credential's scopes change.
+
+  An optional `:replay_filter` receives the stored body and current actor
+  before replay, including for responses saved by older releases.
   """
   import Plug.Conn
 
@@ -19,23 +22,23 @@ defmodule BackfillWeb.Plugs.Idempotency do
 
   def init(opts), do: opts
 
-  def call(%{method: "POST", request_path: "/v1/" <> _} = conn, _opts) do
-    idempotent_request(conn)
+  def call(%{method: "POST", request_path: "/v1/" <> _} = conn, opts) do
+    idempotent_request(conn, opts)
   end
 
-  def call(%{method: "PUT", path_info: ["v1", "credit_memos", _id]} = conn, _opts) do
-    idempotent_request(conn)
+  def call(%{method: "PUT", path_info: ["v1", "credit_memos", _id]} = conn, opts) do
+    idempotent_request(conn, opts)
   end
 
   def call(conn, _opts), do: conn
 
-  defp idempotent_request(conn) do
+  defp idempotent_request(conn, opts) do
     case idempotency_key(conn) do
       {:ok, nil} ->
         conn
 
       {:ok, key} ->
-        claim_or_replay(conn, key)
+        claim_or_replay(conn, key, opts)
 
       {:error, message} ->
         send_error(conn, :bad_request, "invalid_idempotency_key", message)
@@ -48,7 +51,7 @@ defmodule BackfillWeb.Plugs.Idempotency do
     |> ControllerHelpers.optional_idempotency_key()
   end
 
-  defp claim_or_replay(conn, key) do
+  defp claim_or_replay(conn, key, opts) do
     tenant_id = conn.assigns.current_tenant.id
     api_client_id = conn.assigns.api_client.id
     request = request_fingerprint(conn)
@@ -58,7 +61,7 @@ defmodule BackfillWeb.Plugs.Idempotency do
         capture_response(conn, record)
 
       {:ok, {:replay, record}} ->
-        replay_response(conn, record)
+        replay_response(conn, record, opts[:replay_filter])
 
       {:error, :different_request} ->
         send_error(
@@ -136,7 +139,19 @@ defmodule BackfillWeb.Plugs.Idempotency do
 
   # Records contain a prior response from this API and only replay allowlisted response headers.
   # sobelow_skip ["XSS.SendResp"]
-  defp replay_response(conn, %IdempotencyRecord{} = record) do
+  defp replay_response(conn, %IdempotencyRecord{} = record, filter) do
+    stored = record.response_body || ""
+    body = if filter, do: filter.(stored, conn.assigns.actor), else: stored
+
+    # Replace stale sensitive bodies without expiring the key or repeating the write.
+    if body != stored do
+      ApiClients.complete_idempotency_record(record, %{
+        status: record.response_status,
+        headers: record.response_headers,
+        body: body
+      })
+    end
+
     conn =
       record.response_headers
       |> Enum.reduce(conn, fn {name, value}, conn ->
@@ -145,7 +160,7 @@ defmodule BackfillWeb.Plugs.Idempotency do
       |> put_resp_header("idempotency-replayed", "true")
 
     conn
-    |> send_resp(record.response_status || 200, record.response_body || "")
+    |> send_resp(record.response_status || 200, body)
     |> halt()
   end
 

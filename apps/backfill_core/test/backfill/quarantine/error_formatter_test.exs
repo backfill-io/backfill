@@ -8,6 +8,18 @@ defmodule Backfill.Quarantine.ErrorFormatterTest do
   @generic_error_message "An unexpected error occurred. Please retry or contact support if the issue persists."
 
   describe "summary/2" do
+    test "retry messages omit rejected identifiers and retain other validation errors" do
+      details = %{errors: %{"taxIds" => ["invalid 000000001"], "name" => ["is missing"]}}
+
+      summary = ErrorFormatter.summary("invalid_payload", details)
+      assert summary =~ "Name is missing"
+      assert summary =~ "Protected Fields must be corrected at the source"
+      refute summary =~ "000000001"
+
+      assert ErrorFormatter.validation_messages(%{"errors" => %{"tin" => ["000000002"]}}) ==
+               ["Protected Fields must be corrected at the source"]
+    end
+
     test "uses sanitized details error before humanizing the reason" do
       assert ErrorFormatter.summary("processing_error", %{
                "error" => "Provider rejected the invoice total"

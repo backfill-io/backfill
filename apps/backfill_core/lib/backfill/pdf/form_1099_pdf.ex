@@ -5,6 +5,7 @@ defmodule Backfill.PDF.Form1099PDF do
   Generates PDF summaries for Form 1099 reports using Typst.
   """
 
+  alias Backfill.Ledger.Reports.Form1099
   alias Backfill.PDF.Helpers
 
   @template_dir Path.join(
@@ -28,7 +29,8 @@ defmodule Backfill.PDF.Form1099PDF do
     %{
       company_name_markup: company_name_markup(company_name),
       year: escape(to_string(report.year)),
-      threshold: Helpers.format_amount(report.threshold, currency),
+      threshold_summary: threshold_summary(report, currency),
+      threshold_warning: escape(Map.get(report, :threshold_warning)),
       grand_total: Helpers.format_amount(report.totals.grand, currency),
       nec_total: Helpers.format_amount(report.totals.nec, currency),
       misc_total: Helpers.format_amount(report.totals.misc, currency),
@@ -40,6 +42,11 @@ defmodule Backfill.PDF.Form1099PDF do
       generated_at: Helpers.format_datetime(DateTime.utc_now())
     }
   end
+
+  defp threshold_summary(%{threshold_summary: summary}, _) when is_binary(summary),
+    do: escape(summary)
+
+  defp threshold_summary(report, currency), do: Helpers.format_amount(report.threshold, currency)
 
   defp company_name_markup(""), do: ""
 
@@ -57,23 +64,49 @@ defmodule Backfill.PDF.Form1099PDF do
 
   defp render_rows(rows, currency) do
     Enum.map_join(rows, "", fn row ->
-      threshold_label = if row.meets_threshold?, do: "Meets", else: "Below"
-      tin_label = if row.tin, do: row.tin, else: "Missing"
-
       """
-      #grid(
-        columns: (1.7fr, 70pt, 70pt, 70pt, 60pt, 70pt),
-        inset: (x: 5pt, y: 6pt),
-        [#{escape(row.vendor_name)}],
-        [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(row.nec_total, currency)}]]],
-        [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(row.misc_total, currency)}]]],
-        [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"), weight: "bold")[#{Helpers.format_amount(row.total, currency)}]]],
-        [#text(size: 8pt)[#{escape(threshold_label)}]],
-        [#text(size: 8pt)[#{escape(tin_label)}]],
-      )
-      #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
+      #block(breakable: false)[
+        #grid(
+          columns: (1.7fr, 70pt, 70pt, 70pt, 60pt, 70pt),
+          inset: (x: 5pt, y: 6pt),
+          [#{escape(row.vendor_name)}],
+          [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(row.nec_total, currency)}]]],
+          [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"))[#{Helpers.format_amount(row.misc_total, currency)}]]],
+          [#align(right)[#text(font: ("IBM Plex Mono", "Courier New"), weight: "bold")[#{Helpers.format_amount(row.total, currency)}]]],
+          [#text(size: 8pt)[#{reporting_status(row)}]],
+          [#text(size: 8pt)[#{escape(tin_label(row))}]],
+        )
+        #{render_categories(Map.get(row, :category_totals, []), currency)}
+        #line(length: 100%, stroke: 0.5pt + rgb("#e5e7eb"))
+      ]
       """
     end)
+  end
+
+  defp render_categories(categories, currency) do
+    Enum.map_join(categories, "", fn category ->
+      """
+      #pad(left: 12pt, bottom: 4pt)[
+        #text(size: 8pt, fill: rgb("#4b5563"))[
+          #{escape(category.label)} · Paid #{Helpers.format_amount(category.amount, currency)}
+          · Threshold #{Helpers.format_amount(category.threshold, currency)}
+          · #{reporting_status(category)}
+        ]
+      ]
+      """
+    end)
+  end
+
+  defp reporting_status(%{backup_withholding?: true}), do: "Backup withholding"
+  defp reporting_status(%{meets_threshold?: true}), do: "Meets threshold"
+  defp reporting_status(_), do: "Below threshold"
+
+  defp tin_label(row) do
+    case Form1099.masked_tin(row) do
+      nil -> "Missing"
+      tin when row.tax_id_source == :metadata -> tin <> " (last four only)"
+      tin -> tin
+    end
   end
 
   defp render_exceptions([], _currency) do

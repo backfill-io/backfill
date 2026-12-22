@@ -11,25 +11,20 @@ defmodule Backfill.Workers.AuditLogWorker do
   """
   use Oban.Worker, queue: :audit, max_attempts: 5, tags: ["audit"]
 
+  alias Backfill.Audit.Redaction
+  alias Backfill.Domains.Platform
+
   require Logger
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: attrs}) do
-    # Old queued payloads may outlive the notifier version that created them.
-    attrs =
-      case attrs do
-        %{"resource_type" => "vendor", "metadata" => %{"changes" => %{"tax_id_number" => _}}} ->
-          put_in(attrs, ["metadata", "changes", "tax_id_number"], %{"redacted" => true})
-
-        _ ->
-          attrs
-      end
-
+    # Redact old jobs before the original arguments can appear in an error.
+    attrs = Redaction.event(attrs)
     tenant_id = attrs["tenant_id"]
     opts = [authorize?: false]
     opts = if tenant_id, do: Keyword.put(opts, :tenant, tenant_id), else: opts
 
-    case Backfill.Domains.Platform.create_audit_log(attrs, opts) do
+    case Platform.create_audit_log(attrs, opts) do
       {:ok, _log} ->
         :ok
 

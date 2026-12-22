@@ -24,6 +24,10 @@ config :backfill_core,
   ecto_repos: [Backfill.Repo],
   generators: [timestamp_type: :utc_datetime]
 
+# Ecto SQL logs include all bind values, even for sensitive Ash attributes.
+# Query timings and parameterized statements remain available via telemetry.
+config :backfill_core, Backfill.Repo, log: false
+
 # The application assembly explicitly registers its reviewed native package.
 # A separate deployment can replace this list with its own release dependencies.
 mercury_path = Path.expand("../connectors/mercury", __DIR__)
@@ -300,16 +304,9 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
-config :phoenix, :filter_parameters, [
-  "password",
-  "token",
-  "access_token",
-  "refresh_token",
-  "code",
-  "state",
-  "secret",
-  "client_secret"
-]
+# Keep parameter names for debugging. Values can contain tax identifiers under
+# arbitrary metadata keys or inside a JSON string in a LiveView submission.
+config :phoenix, :filter_parameters, {:keep, []}
 
 config :ex_money,
   default_currency: :USD,

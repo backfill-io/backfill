@@ -30,6 +30,22 @@ defmodule Backfill.Csv.ExportFile do
     publish(table, tenant_id, opts, &write_rows(&1, headers, rows, opts))
   end
 
+  @doc "Resolve a published CSV using the writer's path rules and require its exact header."
+  def resolve_with_header(tenant_id, name, headers) do
+    header = Csv.encode_row(headers) <> "\n"
+
+    with {:ok, path} <- safe_path(hd(base_dirs([])), tenant_id, name),
+         true <- File.regular?(path) do
+      case File.open(path, [:read, :binary], &IO.binread(&1, byte_size(header))) do
+        {:ok, ^header} -> {:ok, path}
+        _ -> {:error, :invalid_header}
+      end
+    else
+      false -> :not_found
+      {:error, _} = error -> error
+    end
+  end
+
   @doc "Consume lazy query results and their projections inside the same tenant snapshot."
   def write_query(table, headers, tenant_id, opts, fetch) do
     publish(table, tenant_id, opts, fn file ->
@@ -112,11 +128,17 @@ defmodule Backfill.Csv.ExportFile do
   end
 
   defp safe_path!(root, tenant_id, name) do
-    with true <- Path.basename(tenant_id) == tenant_id and Path.basename(name) == name,
-         {:ok, path} <- StoragePath.resolve(root, [tenant_id, name]) do
-      path
+    case safe_path(root, tenant_id, name) do
+      {:ok, path} -> path
+      {:error, _} -> raise ArgumentError, "invalid CSV export path"
+    end
+  end
+
+  defp safe_path(root, tenant_id, name) do
+    if Path.basename(tenant_id) == tenant_id and Path.basename(name) == name do
+      StoragePath.resolve(root, [tenant_id, name])
     else
-      _ -> raise ArgumentError, "invalid CSV export path"
+      {:error, :invalid_storage_path}
     end
   end
 

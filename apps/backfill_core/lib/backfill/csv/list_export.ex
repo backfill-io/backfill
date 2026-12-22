@@ -92,6 +92,13 @@ defmodule Backfill.Csv.ListExport do
   defp projection_query(query, Surface.VendorBill),
     do: Query.select(query, Surface.VendorBillProjectionData.list_attributes())
 
+  # The full directory contracts include tax identifiers and unrestricted metadata.
+  defp projection_query(query, Surface.Customer),
+    do: Query.select(query, Surface.CustomerProjectionData.list_attributes())
+
+  defp projection_query(query, Surface.Vendor),
+    do: Query.select(query, Surface.VendorProjectionData.list_attributes())
+
   defp projection_query(query, Surface.Payment) do
     query
     |> Query.select(Surface.PaymentProjectionData.list_attributes())
@@ -156,6 +163,16 @@ defmodule Backfill.Csv.ListExport do
   defp projection(Surface.VendorBill, _, _) do
     {Surface.VendorBillProjectionMetadata,
      fn rows -> Enum.map(rows, &Surface.VendorBillProjectionData.list_row/1) end}
+  end
+
+  defp projection(Surface.Customer, _, _) do
+    {Surface.CustomerProjectionMetadata,
+     fn rows -> Enum.map(rows, &Surface.CustomerProjectionData.list_row/1) end}
+  end
+
+  defp projection(Surface.Vendor, _, _) do
+    {Surface.VendorProjectionMetadata,
+     fn rows -> Enum.map(rows, &Surface.VendorProjectionData.list_row/1) end}
   end
 
   defp projection(_, _, _), do: nil

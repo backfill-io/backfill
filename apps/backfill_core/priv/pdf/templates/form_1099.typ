@@ -17,8 +17,7 @@
   [
     <%= @company_name_markup %>
     #block(above: 15pt, below: 15pt, text(size: 18pt, weight: "bold", fill: rgb("#111827"))[Form 1099 Summary])
-    #block(above: 8pt, below: 8pt, text(size: 10pt, fill: rgb("#6b7280"))[Tax year <%= @year %>])
-    #block(text(size: 10pt, fill: rgb("#6b7280"))[Cash basis - threshold <%= @threshold %>])
+    #block(above: 8pt, below: 8pt, text(size: 10pt, fill: rgb("#6b7280"))[Tax year <%= @year %> · Cash basis])
   ],
   [
     #box(fill: rgb("#eef2ff"), inset: (x: 14pt, y: 12pt), radius: 6pt, stroke: 1pt + rgb("#c7d2fe"))[
@@ -30,6 +29,11 @@
     ]
   ],
 )
+
+#block(above: 10pt)[*Reporting thresholds* <%= @threshold_summary %>]
+<%= if @threshold_warning != "" do %>
+#block(above: 4pt)[#text(fill: rgb("#b45309"), weight: "medium")[<%= @threshold_warning %>]]
+<% end %>
 
 #v(15pt)
 #line(length: 100%, stroke: 1.5pt + rgb("#e5e7eb"))
@@ -72,14 +76,15 @@
 #block(text(weight: "bold", size: 10pt, fill: rgb("#111827"))[Recipients])
 #v(6pt)
 
-#box(width: 100%, inset: (x: 5pt, y: 8pt), fill: rgb("#f3f4f6"))[
+#box(width: 100%, inset: (y: 8pt), fill: rgb("#f3f4f6"))[
   #grid(
     columns: (1.7fr, 70pt, 70pt, 70pt, 60pt, 70pt),
+    inset: (x: 5pt),
     [#text(size: 7.5pt, fill: rgb("#6b7280"))[VENDOR]],
     [#align(right)[#text(size: 7.5pt, fill: rgb("#6b7280"))[NEC]]],
     [#align(right)[#text(size: 7.5pt, fill: rgb("#6b7280"))[MISC]]],
     [#align(right)[#text(size: 7.5pt, fill: rgb("#6b7280"))[TOTAL]]],
-    [#text(size: 7.5pt, fill: rgb("#6b7280"))[THRESHOLD]],
+    [#text(size: 7.5pt, fill: rgb("#6b7280"))[STATUS]],
     [#text(size: 7.5pt, fill: rgb("#6b7280"))[TIN]],
   )
 ]

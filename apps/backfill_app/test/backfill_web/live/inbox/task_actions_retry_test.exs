@@ -11,6 +11,7 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
 
   alias Backfill.Domains.Inbox
   alias Backfill.Quarantine
+  alias Backfill.Repo
 
   alias Backfill.Resources.{
     CanonicalMutation,
@@ -19,7 +20,7 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
     PolicyRun
   }
 
-  alias Backfill.Resources.Finance.{Invoice, JournalEntry}
+  alias Backfill.Resources.Finance.{Customer, Invoice, JournalEntry}
 
   setup :register_and_log_in_user
 
@@ -167,6 +168,168 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
 
       html = render_click(view, "retry_import", %{})
       assert html =~ "This item can&#39;t be retried automatically"
+    end
+
+    for party <- ["customer", "vendor"] do
+      test "#{party} import tasks, previews and editors omit tax identifiers", %{
+        conn: conn,
+        tenant: tenant
+      } do
+        payload = %{
+          "name" => "Visible name",
+          "tax_ids" => [%{"value" => "000000001"}],
+          "tax_id_number" => "000000002",
+          "tax_exemption_certificate" => %{"number" => "000000003"},
+          "metadata" => %{"nested" => [%{"taxIds" => ["000000004"], "label" => "Visible label"}]}
+        }
+
+        {:ok, record} =
+          Quarantine.create(%{
+            tenant_id: tenant.id,
+            workflow: "inbound.#{unquote(party)}",
+            reason: "invalid_payload",
+            details: %{"errors" => %{"tin" => ["invalid 000000005"], "email" => ["is invalid"]}},
+            payload: payload
+          })
+
+        {:ok, task} = Inbox.get_task_for_source("quarantine_record", record.id, tenant: tenant.id)
+        refute Jason.encode!(task.metadata) =~ "00000000"
+        refute task.description =~ "00000000"
+
+        {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+        select_task(view, task.id)
+        assert render(view) =~ "Visible label"
+        refute render(view) =~ "00000000"
+        render_click(view, "open_resubmit_editor", %{})
+        assert has_element?(view, "#inbox-import-resubmit-payload", "Visible name")
+        assert render(view) =~ "Fields containing tax IDs are hidden"
+        refute render(view) =~ "00000000"
+
+        # A payload with no identity must not be redirected to another party.
+        redirected = %{"#{unquote(party)}_id" => "another-record", "name" => "Visible name"}
+
+        render_submit(view, "resubmit_import_payload", %{
+          "resubmit" => %{"payload" => Jason.encode!(redirected)}
+        })
+
+        assert has_element?(view, "#inbox-import-resubmit-parse-error", "Protected fields")
+        assert Quarantine.get!(record.id, tenant: tenant.id).payload == payload
+      end
+    end
+
+    test "scrubs historical payloads when only task metadata is available", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      task =
+        create_task!(tenant, %{
+          metadata: %{
+            "workflow" => "inbound.vendor",
+            "reason" => "invalid_payload",
+            "payload" => %{"name" => "Visible name", "metadata" => %{"TIN" => "000000001"}}
+          }
+        })
+
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      select_task(view, task.id)
+      assert render(view) =~ "Visible name"
+      refute render(view) =~ "000000001"
+    end
+
+    test "editing an import preserves server-side tax fields and rejects overrides", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      edited = %{
+        "customer_id" => "customer-1",
+        "name" => "Corrected customer",
+        "connection_id" => create_tenant_connection!(tenant).id
+      }
+
+      original =
+        edited
+        |> Map.delete("name")
+        |> Map.put("tax_ids", [%{"value" => "000000001"}])
+        |> Map.put("metadata", %{"tin" => "000000002"})
+
+      {:ok, record} =
+        Quarantine.create(%{
+          tenant_id: tenant.id,
+          workflow: "inbound.customer",
+          reason: "invalid_payload",
+          payload: original
+        })
+
+      {:ok, task} = Inbox.get_task_for_source("quarantine_record", record.id, tenant: tenant.id)
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      select_task(view, task.id)
+      render_click(view, "open_resubmit_editor", %{})
+
+      for rejected <- [
+            Map.put(edited, "tax_ids", [%{"value" => "000000003"}]),
+            Map.put(edited, "metadata", %{}),
+            Map.put(edited, "customer_id", "someone-else")
+          ] do
+        render_submit(view, "resubmit_import_payload", %{
+          "resubmit" => %{"payload" => Jason.encode!(rejected)}
+        })
+
+        assert has_element?(view, "#inbox-import-resubmit-parse-error")
+        refute render(view) =~ "00000000"
+        assert Quarantine.get!(record.id, tenant: tenant.id).status == :open
+      end
+
+      render_submit(view, "resubmit_import_payload", %{
+        "resubmit" => %{"payload" => Jason.encode!(edited)}
+      })
+
+      assert Quarantine.get!(record.id, tenant: tenant.id).status == :resolved
+
+      customer =
+        Repo.with_tenant(tenant.id, fn -> Repo.get_by!(Customer, source_id: "customer-1") end)
+
+      assert customer.name == edited["name"]
+      assert customer.tax_ids == original["tax_ids"]
+      assert customer.metadata == original["metadata"]
+    end
+
+    test "a JSON typo keeps the browser draft editable without reflecting unparsed input", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      original = %{"customer_id" => "original", "tax_ids" => [%{"value" => "000000001"}]}
+
+      {:ok, record} =
+        Quarantine.create(%{
+          tenant_id: tenant.id,
+          workflow: "inbound.customer",
+          reason: "invalid_payload",
+          payload: original
+        })
+
+      {:ok, task} = Inbox.get_task_for_source("quarantine_record", record.id, tenant: tenant.id)
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      select_task(view, task.id)
+      render_click(view, "open_resubmit_editor", %{})
+
+      # LiveViewTest models the server DOM, not the browser's dirty textarea value.
+      # Only the draft stays client-owned so errors and buttons can still update.
+      draft = "#inbox-import-resubmit-draft-#{task.id}[phx-update=ignore] textarea"
+      assert has_element?(view, draft, "original")
+
+      view
+      |> form("#inbox-import-resubmit-form",
+        resubmit: %{payload: ~s({"name":"Draft","tin":"000000002",})}
+      )
+      |> render_submit()
+
+      assert has_element?(view, "#inbox-import-resubmit-parse-error", "Enter a valid JSON object")
+      assert has_element?(view, draft)
+      refute render(view) =~ "00000000"
+      assert Quarantine.get!(record.id, tenant: tenant.id).payload == original
+
+      render_click(view, "close_resubmit_editor", %{})
+      refute has_element?(view, draft)
     end
 
     test "edit and resubmit shows invalid payload errors inline", %{conn: conn, tenant: tenant} do

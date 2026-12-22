@@ -4,9 +4,9 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
   @moduledoc """
   Resolves bill vendor references with the same scope as canonical ingestion.
 
-  UUID references identify a canonical vendor. Other references identify a
-  vendor only within its tenant, source system and connection. Ambiguous legacy
-  identities are left unassigned rather than duplicating or misattributing debt.
+  A matching canonical vendor UUID takes precedence. Otherwise the reference
+  must identify one vendor in the same tenant, source system and connection.
+  Source IDs can themselves be UUIDs.
   """
   import Ecto.Query
 
@@ -23,8 +23,7 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
         where(query, false)
 
       vendor ->
-        if source_identity_unique?(tenant_id, vendor) and
-             Ecto.UUID.cast(vendor.source_id) == :error do
+        if source_identity_unique?(tenant_id, vendor) do
           where(
             query,
             [b],
@@ -44,12 +43,10 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
 
   @doc "Adds canonical vendor identity and display fields to bill snapshot maps."
   def resolve(tenant_id, bills) do
-    vendors = vendors(tenant_id)
-    by_id = Map.new(vendors, &{&1.id, &1})
-    by_source = Enum.group_by(vendors, &scope(&1, &1.source_id))
+    lookup = lookup(vendors(tenant_id))
 
     Enum.map(bills, fn bill ->
-      vendor = vendor_for_reference(bill, by_id, by_source)
+      vendor = lookup.(bill)
 
       Map.merge(bill, %{
         vendor_id: vendor && vendor.id,
@@ -60,16 +57,28 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
     end)
   end
 
+  @doc "Builds a scoped vendor lookup for bills, payments and expenses from one tenant."
+  def lookup(vendors) do
+    by_id = Map.new(vendors, &{&1.id, &1})
+    by_source = Enum.group_by(vendors, &scope(&1, &1.source_id))
+    &vendor_for_reference(&1, by_id, by_source)
+  end
+
+  @doc "Only textual UUIDs can be canonical IDs in a text vendor reference."
+  # Ecto.UUID.cast/1 also accepts every 16-byte string as binary UUID data.
+  def cast_reference(ref) when byte_size(ref) == 36, do: Ecto.UUID.cast(ref)
+  def cast_reference(_), do: :error
+
   defp unmatched_identity(tenant_id, bill) do
     identity = Jason.encode!([tenant_id, bill.connection_id, bill.source_system, bill.vendor_id])
     "unassigned:" <> Base.url_encode64(:crypto.hash(:sha256, identity), padding: false)
   end
 
   defp vendor_for_reference(bill, by_id, by_source) do
-    case Ecto.UUID.cast(bill.vendor_id) do
-      {:ok, id} ->
-        Map.get(by_id, id)
-
+    with {:ok, id} <- cast_reference(bill.vendor_id),
+         {:ok, vendor} <- Map.fetch(by_id, id) do
+      vendor
+    else
       :error ->
         case Map.get(by_source, scope(bill, bill.vendor_id), []) do
           [vendor] -> vendor
@@ -79,20 +88,27 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
   end
 
   defp source_identity_unique?(tenant_id, vendor) do
-    is_nil(
-      Repo.one(
-        from(v in Vendor,
-          where: v.tenant_id == ^tenant_id and v.id != ^vendor.id,
-          where: v.source_system == ^vendor.source_system and v.source_id == ^vendor.source_id,
-          where:
-            fragment(
-              "? IS NOT DISTINCT FROM ?",
-              v.connection_id,
-              type(^vendor.connection_id, :binary_id)
-            ),
-          select: v.id,
-          limit: 1
-        )
+    same_source =
+      dynamic(
+        [v],
+        v.source_system == ^vendor.source_system and v.source_id == ^vendor.source_id and
+          fragment(
+            "? IS NOT DISTINCT FROM ?",
+            v.connection_id,
+            type(^vendor.connection_id, :binary_id)
+          )
+      )
+
+    conflict =
+      case cast_reference(vendor.source_id) do
+        {:ok, id} -> dynamic([v], v.id == ^id or ^same_source)
+        :error -> same_source
+      end
+
+    not Repo.exists?(
+      from(v in Vendor,
+        where: v.tenant_id == ^tenant_id and v.id != ^vendor.id,
+        where: ^conflict
       )
     )
   end

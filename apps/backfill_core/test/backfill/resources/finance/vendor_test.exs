@@ -5,6 +5,7 @@ defmodule Backfill.Resources.Finance.VendorTest do
 
   alias Backfill.Domains.Finance
   alias Backfill.Domains.Ledger
+  alias Backfill.Platform.ConnectionDefaults
   alias Backfill.TenantsFixtures
 
   setup do
@@ -161,6 +162,51 @@ defmodule Backfill.Resources.Finance.VendorTest do
 
       assert vendor.tax_id_number == "123456789"
       assert vendor.tax_id_type == :ein
+    end
+
+    test "upserts only supplied tax fields and still normalizes replacements", %{tenant: tenant} do
+      opts = [tenant: tenant.id]
+
+      identity = %{
+        tenant_id: tenant.id,
+        connection_id: ConnectionDefaults.ensure_api_connection_id!(tenant),
+        source_system: "api",
+        source_id: Ecto.UUID.generate(),
+        name: "Tax ID vendor"
+      }
+
+      original =
+        Ledger.create_canonical_vendor!(
+          Map.merge(identity, %{tax_id_number: "000000001", tax_id_type: :ein}),
+          opts
+        )
+
+      direct = Ledger.create_canonical_vendor!(Map.put(identity, :name, "Renamed"), opts)
+      assert direct.id == original.id
+      assert direct.tax_id_number == "000000001"
+      assert direct.tax_id_type == :ein
+
+      canonical = Map.new(identity, fn {key, value} -> {to_string(key), value} end)
+
+      replaced =
+        Ledger.create_canonical_vendor!(
+          %{tenant_id: tenant.id, canonical: Map.put(canonical, "tax_id_number", "00-0000002")},
+          opts
+        )
+
+      assert replaced.id == original.id
+      assert replaced.tax_id_number == "000000002"
+      assert replaced.tax_id_type == :ein
+
+      retyped =
+        Ledger.create_canonical_vendor!(
+          %{tenant_id: tenant.id, canonical: Map.put(canonical, "tax_id_type", "SSN")},
+          opts
+        )
+
+      assert retyped.id == original.id
+      assert retyped.tax_id_number == "000000002"
+      assert retyped.tax_id_type == :ssn
     end
 
     test "creates vendor with metadata", %{tenant: tenant} do

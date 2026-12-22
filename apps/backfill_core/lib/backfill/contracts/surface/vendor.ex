@@ -31,6 +31,7 @@ defmodule Backfill.Contracts.Surface.Vendor do
     )
 
     field(:source_system, :string, system: true, label: "Source", sortable: true)
-    field(:metadata, :map, default: %{})
+    # Preserve omission on API syncs. New vendors get the resource default.
+    field(:metadata, :map)
   end
 end

@@ -13,6 +13,7 @@ defmodule BackfillWeb.InboxLive.Views do
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
   alias Backfill.Quarantine.Guidance
+  alias Backfill.TaxIdPrivacy
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.InboxLive.DocumentReview
@@ -742,6 +743,9 @@ defmodule BackfillWeb.InboxLive.Views do
       <%= if @resubmit_editor_open do %>
         <div id="inbox-import-resubmit-editor" class="bg-base-200/30 rounded-lg p-4">
           <h3 class="text-sm font-medium text-base-content mb-3">Edit & Resubmit</h3>
+          <p :if={@protected_fields?} class="text-sm text-base-content/70 mb-3">
+            Fields containing tax IDs are hidden and will be kept when you resubmit.
+          </p>
           <.form
             for={@resubmit_form}
             id="inbox-import-resubmit-form"
@@ -760,12 +764,16 @@ defmodule BackfillWeb.InboxLive.Views do
                 </ul>
               </div>
             <% end %>
-            <textarea
-              id="inbox-import-resubmit-payload"
-              name={@resubmit_form[:payload].name}
-              rows="14"
-              class="textarea textarea-bordered w-full font-mono text-xs"
-            >{@resubmit_form[:payload].value}</textarea>
+            <%!-- Keep malformed drafts in the browser. Only seed the textarea when
+                  the editor opens, since unparsed input cannot be safely redacted. --%>
+            <div id={"inbox-import-resubmit-draft-#{@task.id}"} phx-update="ignore">
+              <textarea
+                id="inbox-import-resubmit-payload"
+                name={@resubmit_form[:payload].name}
+                rows="14"
+                class="textarea textarea-bordered w-full font-mono text-xs"
+              >{@resubmit_form[:payload].value}</textarea>
+            </div>
             <div class="flex justify-end gap-2">
               <button type="button" phx-click="close_resubmit_editor" class="btn btn-ghost btn-sm">
                 Cancel
@@ -782,7 +790,7 @@ defmodule BackfillWeb.InboxLive.Views do
       <%= if @payload do %>
         <details id="inbox-import-error-raw-payload" class="group">
           <summary class="cursor-pointer text-sm font-medium text-base-content mb-2">
-            Raw payload
+            Import payload
           </summary>
           <div class="bg-base-200 rounded-lg p-3 overflow-auto max-h-48">
             <pre class="text-xs font-mono">{Jason.encode!(@payload, pretty: true)}</pre>
@@ -797,7 +805,7 @@ defmodule BackfillWeb.InboxLive.Views do
   defp import_error_summary(task) do
     metadata = task.metadata || %{}
     reason = metadata["reason"] || task.description
-    details = metadata["details"] || %{}
+    details = TaxIdPrivacy.without_identifiers(metadata["details"] || %{})
 
     case ErrorFormatter.summary(reason, details) do
       "" -> task.description || "Import error"
@@ -906,7 +914,8 @@ defmodule BackfillWeb.InboxLive.Views do
     workflow = import_error_workflow(task, quarantine_record)
     reason = import_error_reason(task, quarantine_record)
     details = import_error_details(task, quarantine_record)
-    payload = import_error_payload(task, quarantine_record)
+    payload = quarantine_value(quarantine_record, :payload) || (task.metadata || %{})["payload"]
+    visible_payload = TaxIdPrivacy.without_identifiers(payload)
     retryable? = retryable_import_error?(quarantine_record, workflow)
     gl_replay_retired? = Quarantine.gl_replay_retired?(quarantine_record || workflow)
     occurrence_count = quarantine_value(quarantine_record, :occurrence_count)
@@ -918,7 +927,8 @@ defmodule BackfillWeb.InboxLive.Views do
     |> assign(:workflow, workflow)
     |> assign(:reason, reason_key(reason))
     |> assign(:details, details)
-    |> assign(:payload, payload)
+    |> assign(:payload, visible_payload)
+    |> assign(:protected_fields?, visible_payload != payload)
     |> assign(:retryable, retryable?)
     |> assign(
       :explanation,
@@ -956,11 +966,10 @@ defmodule BackfillWeb.InboxLive.Views do
   end
 
   defp import_error_details(task, quarantine_record) do
-    quarantine_value(quarantine_record, :details) || (task.metadata || %{})["details"] || %{}
-  end
+    details =
+      quarantine_value(quarantine_record, :details) || (task.metadata || %{})["details"] || %{}
 
-  defp import_error_payload(task, quarantine_record) do
-    quarantine_value(quarantine_record, :payload) || (task.metadata || %{})["payload"]
+    TaxIdPrivacy.without_identifiers(details)
   end
 
   defp quarantine_value(nil, _field), do: nil

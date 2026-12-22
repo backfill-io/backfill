@@ -11,6 +11,8 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
   alias Backfill.Actor
   alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Inbound.Finance.ExpenseWorkflow
+  alias Backfill.Ledger.Reports.Form1099
+  alias Backfill.Policies.Engine
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, LedgerMutationGroup}
 
@@ -47,11 +49,14 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
     test "creates an actor-attributed covered expense", %{conn: conn, tenant: tenant, user: user} do
       {:ok, view, _html} = live(conn, ~p"/expenses/new")
 
+      assert has_element?(view, "#expense-form-1099-type option[value=''][selected]")
+
       view
-      |> form("form[phx-submit='save']", %{
+      |> form("#expense-form", %{
         "expense" => %{
           "expense_date" => Date.to_iso8601(Date.utc_today()),
           "description" => "Test expense from form",
+          "form_1099_type" => "1099-MISC-2",
           "category" => "office"
         },
         "lines" => %{
@@ -64,6 +69,8 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       {:ok, expenses} = Finance.list_expenses(tenant: tenant.id)
       expense = Enum.find(expenses, &(&1.description == "Test expense from form"))
       assert expense
+      assert expense.is_1099_eligible
+      assert expense.form_1099_type == "1099-MISC-2"
 
       assert {[group], [mutation], [version]} = provenance_rows(tenant.id)
 
@@ -76,6 +83,7 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert mutation.result_version_id == version.id
       assert version.mutation_id == mutation.id
       assert version.provenance_coverage_state == :covered
+      assert version.payload["form_1099_type"] == "1099-MISC-2"
 
       assert Enum.any?(all_enqueued(worker: Backfill.Workers.AuditLogWorker), fn job ->
                job.args["resource_id"] == expense.id and job.args["actor_id"] == user.id
@@ -294,6 +302,73 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
     end
   end
 
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "editing a refund description preserves net 1099 payments and journal direction",
+       %{conn: conn, tenant: tenant} = context do
+    opts = [tenant: tenant.id, actor: conn.assigns.actor]
+    bank = create_account!(context, "Checking", "cash", "asset")
+    cost = create_account!(context, "Services", "expense", "expense")
+
+    vendor =
+      Ledger.create_canonical_vendor!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "manual",
+          source_id: Ecto.UUID.generate(),
+          name: "Contractor",
+          metadata: %{"is_1099" => true}
+        },
+        opts
+      )
+
+    payload = %{
+      "source_system" => "manual",
+      "vendor_id" => vendor.id,
+      "status" => "approved",
+      "expense_date" => "2026-06-01",
+      "payment_method" => "check",
+      "currency" => "USD",
+      "expense_account_id" => cost.id,
+      "payment_account_id" => bank.id
+    }
+
+    [_, refund_id] =
+      for {type, amount} <- [{"expense", "2500.00"}, {"refund", "1000.00"}] do
+        data =
+          Map.merge(payload, %{
+            "transaction_type" => type,
+            "amount" => amount,
+            "description" => type
+          })
+
+        assert {:ok, %{document_id: id}} =
+                 ExpenseWorkflow.process(tenant, data,
+                   actor: conn.assigns.actor,
+                   actor_provenance: provenance(:create, Ecto.UUID.generate())
+                 )
+
+        id
+      end
+
+    before_edit = Document.get_latest_document_version!(refund_id, opts)
+    original = post_refund_version!(before_edit, opts)
+    assert_refund(tenant.id, original, bank.id, cost.id)
+
+    {:ok, view, _} = live(conn, ~p"/expenses/#{refund_id}/edit")
+
+    view
+    |> form("#expense-form", %{"expense" => %{"description" => "Corrected description"}})
+    |> render_submit()
+
+    edited = Document.get_latest_document_version!(refund_id, opts)
+    assert edited.parent_version_id == before_edit.id
+    assert edited.payload["description"] == "Corrected description"
+    replacement = post_refund_version!(edited, opts)
+    assert Ledger.read_one_journal_entry!(original.id, opts).status == :reversed
+    assert_refund(tenant.id, replacement, bank.id, cost.id)
+    assert edited.payload["transaction_type"] == "refund"
+  end
+
   describe "edit expense" do
     setup %{tenant: tenant, user: user, tenant_user: tenant_user} do
       actor = Actor.new(user, tenant, tenant_user)
@@ -309,6 +384,11 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
                    "expense_date" => Date.to_iso8601(Date.utc_today()),
                    "source_system" => "manual",
                    "status" => "draft",
+                   "is_1099_eligible" => true,
+                   "form_1099_type" => "1099-MISC-2",
+                   "payment_method_type" => "credit_card",
+                   "payment_method_details" => %{"processor" => "Acquirer"},
+                   "metadata" => %{"note" => "Keep on edit"},
                    "description" => "Existing expense"
                  },
                  actor: actor,
@@ -346,6 +426,25 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert html =~ "Changed description"
     end
 
+    test "can exclude an expense or return it to the vendor setting", %{
+      conn: conn,
+      tenant: tenant,
+      expense: expense
+    } do
+      for {selection, expected_type} <- [{"excluded", "excluded"}, {"", nil}] do
+        {:ok, view, _} = live(conn, ~p"/expenses/#{expense.id}/edit")
+
+        view
+        |> form("#expense-form", %{"expense" => %{"form_1099_type" => selection}})
+        |> render_submit()
+
+        updated = Finance.get_expense!(expense.id, tenant: tenant.id)
+        refute updated.is_1099_eligible
+        assert updated.form_1099_type == expected_type
+        assert updated.metadata["note"] == "Keep on edit"
+      end
+    end
+
     test "updates through authenticated provenance with exact base lineage", %{
       conn: conn,
       tenant: tenant,
@@ -353,8 +452,10 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
     } do
       {:ok, view, _html} = live(conn, ~p"/expenses/#{expense.id}/edit")
 
+      assert has_element?(view, "#expense-form-1099-type option[value='1099-MISC-2'][selected]")
+
       view
-      |> form("form[phx-submit='save']", %{
+      |> form("#expense-form", %{
         "expense" => %{
           "expense_date" => Date.to_iso8601(Date.utc_today()),
           "description" => "Updated through LiveView"
@@ -367,6 +468,11 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
 
       {:ok, updated} = Finance.get_expense(expense.id, tenant: tenant.id)
       assert updated.description == "Updated through LiveView"
+      assert updated.is_1099_eligible
+      assert updated.form_1099_type == "1099-MISC-2"
+      assert updated.metadata["note"] == "Keep on edit"
+      assert updated.payment_method_type == "credit_card"
+      assert updated.payment_method_details["processor"] == "Acquirer"
       assert Decimal.eq?(updated.amount, Decimal.new("225.00"))
 
       {groups, mutations, versions} = provenance_rows(tenant.id)
@@ -383,6 +489,25 @@ defmodule BackfillWeb.Canonical.ExpenseFormLiveTest do
       assert update_mutation.expected_base_version_id == latest.parent_version_id
       assert latest.mutation_id == update_mutation.id
     end
+  end
+
+  defp post_refund_version!(version, opts) do
+    assert {:ok, [{:ok, run}]} = Engine.run_for_canonical(version)
+    Ledger.read_one_journal_entry!(run.journal_entry_id, [load: [:lines]] ++ opts)
+  end
+
+  defp assert_refund(tenant_id, journal, bank_id, expense_account_id) do
+    assert journal.status == :posted
+    assert length(journal.lines) == 2
+    bank = Enum.find(journal.lines, &(&1.account_id == bank_id))
+    expense = Enum.find(journal.lines, &(&1.account_id == expense_account_id))
+    assert Decimal.eq?(bank.credit_amount || 0, 0)
+    assert Decimal.eq?(bank.debit_amount, "1000.00")
+    assert Decimal.eq?(expense.debit_amount || 0, 0)
+    assert Decimal.eq?(expense.credit_amount, "1000.00")
+    assert [row] = Form1099.generate(tenant_id, 2026).rows
+    assert Decimal.eq?(row.total, "1500.00")
+    refute row.meets_threshold?
   end
 
   defp create_covered_expense!(context, key, ready?) do

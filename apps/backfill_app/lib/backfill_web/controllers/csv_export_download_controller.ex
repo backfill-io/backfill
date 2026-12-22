@@ -5,6 +5,7 @@ defmodule BackfillWeb.CsvExportDownloadController do
 
   alias Backfill.Connectors.Csv.Exports
   alias Backfill.Contracts.Surface.{CustomerProjectionMetadata, VendorProjectionMetadata}
+  alias Backfill.Csv.ExportFile
   alias Backfill.Ledger.Reports.Export, as: ReportExport
   alias Backfill.TokenSalts
   alias BackfillWeb.DownloadHeaders
@@ -12,7 +13,7 @@ defmodule BackfillWeb.CsvExportDownloadController do
 
   @max_age_seconds 60 * 10
 
-  # The signed token scopes the export and ExportPath enforces the storage root.
+  # The signed token scopes the export. ExportFile and ExportPath enforce the storage root.
   # content_type_for/1 returns one of two hard-coded MIME types.
   # sobelow_skip ["Traversal.SendFile", "XSS.ContentType"]
   def show(conn, %{"export_id" => export_id, "token" => token}) do
@@ -22,9 +23,10 @@ defmodule BackfillWeb.CsvExportDownloadController do
              max_age: @max_age_seconds
            ),
          :ok <- validate_export_id(token_data, export_id),
-         file_path when is_binary(file_path) <- find_export_file(token_data, export_id),
-         {:ok, file_path} <- ExportPath.validate_existing_file(file_path),
-         :ok <- validate_directory_export(file_path, export_id) do
+         requested_path when is_binary(requested_path) <- find_export_file(token_data, export_id),
+         {:ok, path} <- ExportPath.validate_existing_file(requested_path),
+         true <- Path.basename(path) == Path.basename(requested_path),
+         {:ok, file_path} <- csv_download_path(path, token_data.tenant_id, export_id) do
       filename = Path.basename(file_path)
 
       conn
@@ -191,24 +193,27 @@ defmodule BackfillWeb.CsvExportDownloadController do
   end
 
   # A still-valid link or a job from an older release can point to a directory
-  # file with private columns. Only read the expected header, including its newline.
-  defp validate_directory_export(path, export_id) do
+  # file with private columns. Resolve it by signed tenant and exact filename.
+  defp csv_download_path(path, tenant_id, export_id) do
     customers = "customers_#{export_id}.csv"
     vendors = "vendors_#{export_id}.csv"
 
     case Path.basename(path) do
-      ^customers -> validate_header(path, :customer, CustomerProjectionMetadata.csv_headers())
-      ^vendors -> validate_header(path, :vendor, VendorProjectionMetadata.csv_headers())
-      _ -> :ok
+      ^customers ->
+        directory_path(tenant_id, customers, :customer, CustomerProjectionMetadata.csv_headers())
+
+      ^vendors ->
+        directory_path(tenant_id, vendors, :vendor, VendorProjectionMetadata.csv_headers())
+
+      _ ->
+        {:ok, path}
     end
   end
 
-  defp validate_header(path, directory, headers) do
-    header = Backfill.Csv.encode_row(headers) <> "\n"
-
-    case File.open(path, [:read, :binary], &IO.binread(&1, byte_size(header))) do
-      {:ok, ^header} -> :ok
-      _ -> {:outdated_directory_export, directory}
+  defp directory_path(tenant_id, name, directory, headers) do
+    case ExportFile.resolve_with_header(tenant_id, name, headers) do
+      {:error, :invalid_header} -> {:outdated_directory_export, directory}
+      result -> result
     end
   end
 

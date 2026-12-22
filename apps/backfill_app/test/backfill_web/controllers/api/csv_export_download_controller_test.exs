@@ -9,6 +9,7 @@ defmodule BackfillWeb.Api.CsvExportDownloadControllerTest do
   import Ecto.Query, only: [from: 2]
 
   alias Backfill.ApiClients.ApiClient
+  alias Backfill.Contracts.Surface.CustomerProjectionMetadata
   alias Backfill.Domains.Platform
   alias Backfill.Repo
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
@@ -115,6 +116,31 @@ defmodule BackfillWeb.Api.CsvExportDownloadControllerTest do
       url = ExportDownloads.download_url(ctx.tenant.id, id, name)
       assert response(get(ctx.conn, url), 410) == "Please export the #{directory} list again."
     end
+  end
+
+  test "directory downloads reject links to another tenant's file under the export root", ctx do
+    id = Ecto.UUID.generate()
+    name = "customers_#{id}.csv"
+    other_dir = Path.join(ctx.base_dir, Ecto.UUID.generate())
+    File.mkdir_p!(other_dir)
+    target = Path.join(other_dir, name)
+    headers = CustomerProjectionMetadata.csv_headers()
+    File.write!(target, Backfill.Csv.encode_row(headers) <> "\n")
+    File.ln_s!(target, Path.join([ctx.base_dir, ctx.tenant.id, name]))
+
+    url = ExportDownloads.download_url(ctx.tenant.id, id, name)
+    assert response(get(ctx.conn, url), 403) == "invalid token"
+  end
+
+  test "a link with a different target name cannot bypass the directory header check", ctx do
+    id = Ecto.UUID.generate()
+    name = "vendors_#{id}.csv"
+    target = Path.join([ctx.base_dir, ctx.tenant.id, "other.csv"])
+    File.write!(target, "vendor_id,name,tax_ids\n")
+    File.ln_s!(target, Path.join([ctx.base_dir, ctx.tenant.id, name]))
+
+    url = ExportDownloads.download_url(ctx.tenant.id, id, name)
+    assert response(get(ctx.conn, url), 404) == "export not ready"
   end
 
   test "already issued PDF links use the original stored filename", ctx do

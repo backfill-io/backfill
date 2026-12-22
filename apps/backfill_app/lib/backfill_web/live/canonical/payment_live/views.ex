@@ -9,6 +9,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Finance.PaymentApplications
   alias BackfillWeb.Canonical.PaymentLive.Form
   alias BackfillWeb.Components.ListPage.BulkActionModal
   alias BackfillWeb.Components.ListPage.DataTable
@@ -87,6 +88,13 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   defp cell_content(%{column: "amount"} = assigns) do
     ~H"""
     <span class="tabular-nums">{format_amount(DataTable.row_value(@payment_row, "amount", @payment.amount), DataTable.row_value(@payment_row, "currency", @payment.currency))}</span>
+    <span
+      :if={@payment_row["unapplied_amount"] && Decimal.positive?(@payment_row["unapplied_amount"])}
+      id={"payment-unapplied-#{@payment.id}"}
+      class="block text-xs text-base-content/70 tabular-nums"
+    >
+      {format_amount(@payment_row["unapplied_amount"], @payment.currency)} unapplied
+    </span>
     """
   end
 
@@ -338,6 +346,13 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   attr(:allocations, :list, required: true)
 
   def overview_tab(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :unapplied_amount,
+        PaymentApplications.unapplied(assigns.payment, assigns.allocations)
+      )
+
     ~H"""
     <div class="space-y-6">
       <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
@@ -368,6 +383,12 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
           <div>
             <dt class="text-base-content/60">Payment Method</dt>
             <dd class="font-medium">{format_payment_method(@payment.payment_method)}</dd>
+          </div>
+          <div :if={@payment.status == :completed}>
+            <dt class="text-base-content/60">Unapplied amount</dt>
+            <dd id="payment-unapplied" class="font-medium tabular-nums">
+              {if @unapplied_amount, do: format_amount(@unapplied_amount, @payment.currency), else: "Review allocations"}
+            </dd>
           </div>
         </dl>
       </div>

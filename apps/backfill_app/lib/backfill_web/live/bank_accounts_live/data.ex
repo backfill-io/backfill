@@ -45,11 +45,20 @@ defmodule BackfillWeb.BankAccountsLive.Data do
 
         Phoenix.Component.assign(socket,
           bank_accounts: sorted_accounts,
+          book_balances:
+            if(socket.assigns[:live_action] == :index,
+              do: BankAccountService.book_balances(tenant.id, sorted_accounts, actor),
+              else: %{}
+            ),
           unlinked_gl_accounts: overview_gl_accounts(socket, sorted_accounts)
         )
 
       {:error, _reason} ->
-        Phoenix.Component.assign(socket, bank_accounts: [], unlinked_gl_accounts: [])
+        Phoenix.Component.assign(socket,
+          bank_accounts: [],
+          unlinked_gl_accounts: [],
+          book_balances: %{}
+        )
     end
   end
 

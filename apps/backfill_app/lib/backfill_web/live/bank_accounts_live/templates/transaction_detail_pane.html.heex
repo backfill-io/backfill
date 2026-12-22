@@ -102,6 +102,19 @@
           </.link>
         </.transaction_warning>
 
+        <p
+          :if={@transaction.status == :pending && @register_id && Backfill.Permissions.permitted_in_tenant?(@actor, @tenant.id, "finance:read")}
+          class="text-sm text-base-content/70"
+        >
+          Check for an existing entry before posting.
+          <.link
+            href={comparison_path(@register_id, @transaction.posted_at)}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link link-primary"
+          >Compare with register <.icon name="hero-arrow-top-right-on-square" class="size-4" /></.link>
+        </p>
+
         <.categorize_section
           transaction={@transaction}
           form={@form}

@@ -19,14 +19,10 @@ defmodule Backfill.Dashboard.DashboardData do
 
   import Ecto.Query
 
-  require Ash.Query
-
-  alias Backfill.Domains.Ledger
-  alias Backfill.Domains.Platform
+  alias Backfill.Finance.BankAccountService
   alias Backfill.Ledger.CurrencyResolution
-  alias Backfill.Ledger.Queries.AccountBalance
+  alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Ledger.Reports.{ApAging, ArAging, BalanceSheet, IncomeStatement}
-  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.Permissions
   alias Backfill.Repo
 
@@ -40,23 +36,20 @@ defmodule Backfill.Dashboard.DashboardData do
     JournalEntry,
     JournalEntryLine,
     Payment,
-    Vendor,
     VendorBill
   }
 
   alias Backfill.Finance.BankTransactionPostingService
 
   alias Backfill.Resources.{
-    CanonicalVersion,
     ImportJob,
     TenantConnection
   }
 
-  alias Backfill.Domains.Inbox
+  alias Backfill.Inbox.Query, as: InboxQuery
   alias Decimal
 
   @gl_statuses [:posted, :pending_reversal, :reversed]
-  @invoice_document_types ["finance.invoice", "invoice"]
 
   # ============================================================================
   # Cash Balance
@@ -239,7 +232,7 @@ defmodule Backfill.Dashboard.DashboardData do
 
   @doc """
   Returns active feed accounts and bank/credit-card GL accounts visible to the caller.
-  A ledger balance, when readable and available, takes precedence over the feed balance.
+  Keeps each provider observation separate from the dated functional-currency book balance.
   """
   def bank_accounts_with_balances(tenant_id, actor) do
     feeds =
@@ -247,13 +240,31 @@ defmodule Backfill.Dashboard.DashboardData do
         do: active_bank_accounts(tenant_id),
         else: []
 
-    accounts =
-      if Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read"),
-        do: add_gl_balances(tenant_id, feeds, actor),
-        else: feeds
+    books = BankAccountService.book_balances(tenant_id, feeds, actor)
+    linked = MapSet.new(feeds, & &1.gl_account_id)
 
-    accounts
-    |> Enum.map(&Map.delete(&1, :gl_account_id))
+    bank_accounts =
+      Enum.map(feeds, fn feed ->
+        feed
+        |> Map.put(:book, Map.get(books, feed.gl_account_id))
+        |> Map.delete(:gl_account_id)
+      end)
+
+    manual =
+      for {id, book} <- books, not MapSet.member?(linked, id) do
+        %{
+          id: id,
+          institution_name: "Manual",
+          name: book.name,
+          mask: nil,
+          account_type: if(book.kind == "credit_card", do: "credit_card", else: "checking"),
+          current_balance: nil,
+          book: book,
+          source: "gl_account"
+        }
+      end
+
+    (bank_accounts ++ manual)
     |> Enum.sort_by(fn account -> {account.institution_name || "", account.name || ""} end)
   end
 
@@ -270,66 +281,11 @@ defmodule Backfill.Dashboard.DashboardData do
           account_type: ba.account_type,
           current_balance: ba.current_balance,
           currency: ba.currency,
-          last_import_at: ba.last_import_at,
+          balance_as_of: ba.balance_as_of,
           source: "bank_account"
         }
       )
     )
-  end
-
-  defp add_gl_balances(tenant_id, feeds, actor) do
-    today = Date.utc_today()
-    CurrencyResolution.ensure_resolved!(tenant_id, nil, today)
-
-    functional_currency =
-      Platform.get_tenant!(tenant_id, tenant: tenant_id, actor: actor).functional_currency
-
-    linked_ids = feeds |> Enum.map(& &1.gl_account_id) |> Enum.reject(&is_nil/1)
-
-    query =
-      Account
-      |> Ash.Query.filter(
-        id in ^linked_ids or
-          (active and (slot in ["bank", "credit_card"] or sub_type in ["bank", "credit_card"]))
-      )
-      |> Ash.Query.select([:id, :name, :type, :slot, :sub_type])
-
-    gl_accounts = Ledger.list_canonical_accounts!(tenant: tenant_id, actor: actor, query: query)
-
-    balances = AccountBalance.balances_as_of(tenant_id, gl_accounts, today)
-
-    enriched_feeds =
-      Enum.map(feeds, fn feed ->
-        case Map.get(balances, feed.gl_account_id) do
-          nil -> feed
-          balance -> %{feed | current_balance: balance, currency: functional_currency}
-        end
-      end)
-
-    linked = MapSet.new(linked_ids)
-
-    manual =
-      for account <- gl_accounts, not MapSet.member?(linked, account.id) do
-        %{
-          id: account.id,
-          institution_name: "Manual",
-          name: account.name,
-          mask: nil,
-          account_type:
-            if((account.sub_type || account.slot) == "credit_card",
-              do: "credit_card",
-              else: "checking"
-            ),
-          current_balance: Map.get(balances, account.id),
-          currency: functional_currency,
-          last_import_at: nil,
-          source: "gl_account"
-        }
-      end
-
-    enriched_feeds ++ manual
-  rescue
-    UnresolvedCurrencyError -> feeds
   end
 
   # ============================================================================
@@ -440,63 +396,14 @@ defmodule Backfill.Dashboard.DashboardData do
   @doc """
   Returns invoice aging summary.
   """
-  def invoice_summary(tenant_id) do
-    report = ArAging.generate(tenant_id, Date.utc_today())
-    invoices = Enum.flat_map(report.rows, & &1.invoices)
-
-    %{
-      total_count: length(invoices),
-      total_amount: report.functional_total_outstanding,
-      overdue_count: Enum.count(invoices, &(&1.days_outstanding > 0)),
-      overdue_amount: report.functional_total_overdue,
-      currency: report.functional_currency,
-      totals_by_currency: report.totals_by_currency,
-      functional_totals_complete?: report.functional_totals_complete?
-    }
+  def invoice_summary(tenant_id, limit \\ 3) do
+    tenant_id
+    |> ArAging.generate(Date.utc_today())
+    |> aging_summary(:invoices, limit)
   end
 
-  @doc """
-  Returns recent overdue invoices.
-  """
-  def overdue_invoices(tenant_id, limit \\ 5) do
-    today = Date.utc_today()
-
-    invoices =
-      from(i in Invoice,
-        left_join: v in CanonicalVersion,
-        on:
-          v.tenant_id == i.tenant_id and v.document_id == i.id and v.latest == true and
-            v.document_type in ^@invoice_document_types,
-        where: i.tenant_id == ^tenant_id,
-        where:
-          i.approval_status == ^:approved and i.payment_status in ^[:unpaid, :partially_paid],
-        select: %{
-          id: i.id,
-          document_number: i.document_number,
-          customer_id: i.customer_id,
-          total_amount: i.total_amount,
-          currency: i.currency,
-          document_date: i.document_date,
-          due_date:
-            fragment(
-              "COALESCE(NULLIF(LEFT(?->>'due_at', 10), '')::date, ?, ?)",
-              v.payload,
-              v.effective_date,
-              i.effective_date
-            )
-        }
-      )
-
-    query =
-      from(i in subquery(invoices),
-        where: i.due_date < ^today,
-        order_by: [asc: i.due_date],
-        limit: ^limit,
-        select_merge: %{days_overdue: fragment("? - ?", ^today, i.due_date)}
-      )
-
-    Repo.all(query)
-  end
+  @doc "Returns overdue invoices, oldest due date first."
+  def overdue_invoices(tenant_id, limit \\ 5), do: invoice_summary(tenant_id, limit).overdue
 
   @doc """
   Returns the most recent invoices (any status) with customer names resolved,
@@ -556,19 +463,18 @@ defmodule Backfill.Dashboard.DashboardData do
   end
 
   @doc """
-  Returns the most recent vendor bills with vendor names resolved via the
-  `Vendor.source_id` join (bill `vendor_id` is a source-system string).
+  Returns recent bills with canonical or source-scoped vendor names.
   """
   def recent_bills(tenant_id, limit \\ 8) do
     query =
       from(b in VendorBill,
-        left_join: v in Vendor,
-        on: v.source_id == b.vendor_id and v.tenant_id == b.tenant_id,
         where: b.tenant_id == ^tenant_id,
         select: %{
           id: b.id,
           document_number: b.document_number,
-          vendor_name: v.name,
+          vendor_id: b.vendor_id,
+          connection_id: b.connection_id,
+          source_system: b.source_system,
           total_amount: b.total_amount,
           currency: b.currency,
           approval_status: b.approval_status,
@@ -584,8 +490,11 @@ defmodule Backfill.Dashboard.DashboardData do
         limit: ^limit
       )
 
-    Repo.all(query)
+    resolve_vendors(tenant_id, Repo.all(query))
   end
+
+  defp resolve_vendors(_tenant_id, []), do: []
+  defp resolve_vendors(tenant_id, rows), do: VendorBillIdentity.resolve(tenant_id, rows)
 
   # ============================================================================
   # Bills (AP)
@@ -594,71 +503,59 @@ defmodule Backfill.Dashboard.DashboardData do
   @doc """
   Returns bill aging summary.
   """
-  def bill_summary(tenant_id) do
-    report = ApAging.generate(tenant_id, Date.utc_today())
-    bills = Enum.flat_map(report.rows, & &1.bills)
+  def bill_summary(tenant_id, limit \\ 3) do
+    tenant_id
+    |> ApAging.generate(Date.utc_today())
+    |> aging_summary(:bills, limit)
+  end
+
+  @doc "Returns overdue bills, oldest due date first."
+  def overdue_bills(tenant_id, limit \\ 5), do: bill_summary(tenant_id, limit).overdue
+
+  # Derive the preview and its totals from one dated settlement history.
+  defp aging_summary(report, kind, limit) do
+    documents = Enum.flat_map(report.rows, &Map.fetch!(&1, kind))
+    overdue = Enum.filter(documents, &(&1.days_outstanding > 0))
+
+    preview =
+      overdue
+      |> Enum.sort_by(&{-&1.days_outstanding, &1.id})
+      |> Enum.take(limit)
+      |> Enum.map(&overdue_row/1)
 
     %{
-      total_count: length(bills),
+      total_count: length(documents),
       total_amount: report.functional_total_outstanding,
-      overdue_count: Enum.count(bills, &(&1.days_outstanding > 0)),
+      overdue_count: length(overdue),
       overdue_amount: report.functional_total_overdue,
+      overdue: preview,
       currency: report.functional_currency,
       totals_by_currency: report.totals_by_currency,
       functional_totals_complete?: report.functional_totals_complete?
     }
   end
 
-  @doc """
-  Returns overdue bills.
-  """
-  def overdue_bills(tenant_id, limit \\ 5) do
-    today = Date.utc_today()
-
-    query =
-      from(b in VendorBill,
-        where: b.tenant_id == ^tenant_id,
-        where:
-          b.approval_status == ^:approved and b.payment_status in ^[:unpaid, :partially_paid],
-        where: b.due_date < ^today,
-        select: %{
-          id: b.id,
-          document_number: b.document_number,
-          vendor_id: b.vendor_id,
-          total_amount: b.total_amount,
-          currency: b.currency,
-          due_date: b.due_date,
-          days_overdue: fragment("? - ?", ^today, b.due_date)
-        },
-        order_by: [asc: b.due_date],
-        limit: ^limit
-      )
-
-    Repo.all(query)
+  defp overdue_row(document) do
+    %{
+      id: document.id,
+      document_number: document.document_number,
+      currency: document.currency,
+      due_date: Map.get(document, :due_date) || document.effective_date,
+      days_overdue: document.days_outstanding,
+      # AP aging carries the remaining obligation in total_amount.
+      balance_due: Map.get(document, :balance_due) || document.total_amount
+    }
   end
 
   # ============================================================================
   # Inbox Summary
   # ============================================================================
 
-  @doc """
-  Returns inbox task summary.
-  """
-  def inbox_summary(tenant_id) do
-    case Inbox.count_open_tasks(tenant: tenant_id, authorize?: false) do
-      {:ok, count} ->
-        recent_tasks = if count > 0, do: load_recent_tasks(tenant_id), else: []
-        %{open_count: count, recent_tasks: recent_tasks}
-
-      _ ->
-        %{open_count: 0, recent_tasks: []}
-    end
-  end
-
-  defp load_recent_tasks(tenant_id) do
-    case Inbox.list_open_tasks(tenant: tenant_id, authorize?: false) do
-      {:ok, tasks} -> Enum.take(tasks, 10)
-      _ -> []
+  @doc "Returns the same authorized open items and count as the Finance Inbox."
+  def inbox_summary(tenant_id, actor) do
+    case InboxQuery.page(tenant_id, actor, per_page: 10) do
+      {:ok, page} -> %{open_count: page.total_count, recent_tasks: page.items}
+      {:error, _reason} -> nil
     end
   end
 
@@ -756,9 +653,8 @@ defmodule Backfill.Dashboard.DashboardData do
   Returns vendor-and-currency spend over a trailing window, aggregated from
   vendor bills and expenses (journal entries don't carry vendor identity).
 
-  Vendor names resolve via the `Vendor.source_id` join — `vendor_id` on these
-  documents is a source-system string, not a Vendor UUID. Expenses fall back
-  to their denormalized `vendor_name`, and unresolved rows show "Unassigned".
+  Resolves canonical vendor IDs and unambiguous source references within their
+  connection. Expenses fall back to their stored vendor name.
 
   Options: `:days` (default 90), `:limit` (default 8). When more vendors than
   `limit` have spend, an "Everything else" rollup row is appended so the list
@@ -773,18 +669,17 @@ defmodule Backfill.Dashboard.DashboardData do
 
     bill_rows =
       from(b in VendorBill,
-        left_join: v in Vendor,
-        on: v.source_id == b.vendor_id and v.tenant_id == b.tenant_id,
         where: b.tenant_id == ^tenant_id,
         where: not is_nil(b.vendor_id),
         where: b.approval_status not in ^[:rejected, :void],
         where: coalesce(b.document_date, b.bill_date) >= ^start_date,
         where: coalesce(b.document_date, b.bill_date) <= ^end_date,
-        group_by: [b.vendor_id, v.id, v.name, b.currency],
+        group_by: [b.vendor_id, b.connection_id, b.source_system, b.currency],
         select: %{
-          vendor_key: coalesce(fragment("?::text", v.id), b.vendor_id),
-          vendor_uuid: v.id,
-          vendor_name: v.name,
+          vendor_id: b.vendor_id,
+          connection_id: b.connection_id,
+          source_system: b.source_system,
+          expense_name: nil,
           currency: b.currency,
           total: coalesce(sum(b.total_amount), 0),
           count: count(b.id)
@@ -794,18 +689,17 @@ defmodule Backfill.Dashboard.DashboardData do
 
     expense_rows =
       from(e in Expense,
-        left_join: v in Vendor,
-        on: v.source_id == e.vendor_id and v.tenant_id == e.tenant_id,
         where: e.tenant_id == ^tenant_id,
         where: not is_nil(e.vendor_id) or not is_nil(e.vendor_name),
         where: e.approval_status not in ^[:rejected, :void],
         where: e.expense_date >= ^start_date,
         where: e.expense_date <= ^end_date,
-        group_by: [e.vendor_id, e.vendor_name, v.id, v.name, e.currency],
+        group_by: [e.vendor_id, e.vendor_name, e.connection_id, e.source_system, e.currency],
         select: %{
-          vendor_key: coalesce(fragment("?::text", v.id), coalesce(e.vendor_id, e.vendor_name)),
-          vendor_uuid: v.id,
-          vendor_name: coalesce(v.name, e.vendor_name),
+          vendor_id: e.vendor_id,
+          connection_id: e.connection_id,
+          source_system: e.source_system,
+          expense_name: e.vendor_name,
           currency: e.currency,
           total: coalesce(sum(coalesce(e.total_amount, e.amount)), 0),
           count: count(e.id)
@@ -813,14 +707,13 @@ defmodule Backfill.Dashboard.DashboardData do
       )
       |> Repo.all()
 
-    (bill_rows ++ expense_rows)
-    |> Enum.group_by(&{&1.vendor_key, &1.currency})
-    |> Enum.map(fn {{_key, currency}, rows} ->
-      named = Enum.find(rows, & &1.vendor_name) || hd(rows)
-
+    tenant_id
+    |> resolve_vendors(bill_rows ++ expense_rows)
+    |> Enum.group_by(&{&1.vendor_id || {&1.vendor_identity, &1.expense_name}, &1.currency})
+    |> Enum.map(fn {{_key, currency}, [named | _] = rows} ->
       %{
-        vendor_uuid: named.vendor_uuid,
-        vendor_name: named.vendor_name || "Unassigned",
+        vendor_uuid: named.vendor_id,
+        vendor_name: named.vendor_name || named.expense_name || "Unassigned",
         currency: currency,
         total: sum_decimals(Enum.map(rows, & &1.total)),
         count: rows |> Enum.map(& &1.count) |> Enum.sum(),

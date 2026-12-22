@@ -293,6 +293,45 @@ defmodule BackfillWeb.InboxLive.TaskActionsRetryTest do
       assert customer.metadata == original["metadata"]
     end
 
+    test "a JSON typo keeps the browser draft editable without reflecting unparsed input", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      original = %{"customer_id" => "original", "tax_ids" => [%{"value" => "000000001"}]}
+
+      {:ok, record} =
+        Quarantine.create(%{
+          tenant_id: tenant.id,
+          workflow: "inbound.customer",
+          reason: "invalid_payload",
+          payload: original
+        })
+
+      {:ok, task} = Inbox.get_task_for_source("quarantine_record", record.id, tenant: tenant.id)
+      {:ok, view, _} = live(conn, ~p"/inbox?type=errors")
+      select_task(view, task.id)
+      render_click(view, "open_resubmit_editor", %{})
+
+      # LiveViewTest models the server DOM, not the browser's dirty textarea value.
+      # Only the draft stays client-owned so errors and buttons can still update.
+      draft = "#inbox-import-resubmit-draft-#{task.id}[phx-update=ignore] textarea"
+      assert has_element?(view, draft, "original")
+
+      view
+      |> form("#inbox-import-resubmit-form",
+        resubmit: %{payload: ~s({"name":"Draft","tin":"000000002",})}
+      )
+      |> render_submit()
+
+      assert has_element?(view, "#inbox-import-resubmit-parse-error", "Enter a valid JSON object")
+      assert has_element?(view, draft)
+      refute render(view) =~ "00000000"
+      assert Quarantine.get!(record.id, tenant: tenant.id).payload == original
+
+      render_click(view, "close_resubmit_editor", %{})
+      refute has_element?(view, draft)
+    end
+
     test "edit and resubmit shows invalid payload errors inline", %{conn: conn, tenant: tenant} do
       {:ok, quarantine_record} =
         Quarantine.create(%{

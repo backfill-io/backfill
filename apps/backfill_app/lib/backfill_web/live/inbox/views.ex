@@ -762,12 +762,16 @@ defmodule BackfillWeb.InboxLive.Views do
                 </ul>
               </div>
             <% end %>
-            <textarea
-              id="inbox-import-resubmit-payload"
-              name={@resubmit_form[:payload].name}
-              rows="14"
-              class="textarea textarea-bordered w-full font-mono text-xs"
-            >{@resubmit_form[:payload].value}</textarea>
+            <%!-- Keep malformed drafts in the browser. Only seed the textarea when
+                  the editor opens, since unparsed input cannot be safely redacted. --%>
+            <div id={"inbox-import-resubmit-draft-#{@task.id}"} phx-update="ignore">
+              <textarea
+                id="inbox-import-resubmit-payload"
+                name={@resubmit_form[:payload].name}
+                rows="14"
+                class="textarea textarea-bordered w-full font-mono text-xs"
+              >{@resubmit_form[:payload].value}</textarea>
+            </div>
             <div class="flex justify-end gap-2">
               <button type="button" phx-click="close_resubmit_editor" class="btn btn-ghost btn-sm">
                 Cancel

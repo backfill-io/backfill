@@ -34,7 +34,7 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
 
   test "restricted credentials never become general writers and require explicit read access",
        ctx do
-    scopes = ~w(finance:read receivables:write journals:create bank:categorize)
+    scopes = ~w(finance:read receivables:write journals:create banking:categorize)
     client = api_client_fixture(%{tenant: ctx.tenant, scopes: scopes})
     actor = Actor.for_api_client(ctx.tenant, scopes: scopes, api_client_id: client.id)
     refute Permissions.has_permission?(actor, "finance:write")
@@ -66,7 +66,7 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
           ~w(receivables:write),
           ~w(finance:read receivables:*),
           ~w(finance:read journals:create),
-          ~w(finance:read bank:categorize)
+          ~w(finance:read banking:categorize)
         ] do
       limited = api_client_fixture(%{tenant: ctx.tenant, scopes: grants})
       request(limited, "/v1/invoices", invoice(ctx)) |> json_response(403)
@@ -164,7 +164,7 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
   end
 
   test "batch can categorize only unclassified pending withdrawals", ctx do
-    client = operator(ctx, "bank:categorize")
+    client = operator(ctx, "banking:categorize")
 
     bank =
       Ash.create!(
@@ -209,6 +209,18 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
       "transaction_type" => "expense",
       "expense_account_id" => ctx.chart["expense"]
     }
+
+    auth(client) |> get("/v1/bank/accounts") |> json_response(403)
+    request(client, "/v1/bank/accounts/#{bank.id}/sync", %{}) |> json_response(403)
+
+    for scopes <- [
+          ~w(banking:categorize),
+          ~w(finance:read banking:read banking:write),
+          ~w(finance:read banking:*)
+        ] do
+      limited = api_client_fixture(%{tenant: ctx.tenant, scopes: scopes})
+      request(limited, path, %{"transactions" => [row]}) |> json_response(403)
+    end
 
     for invalid <- [
           %{row | "action" => "exclude"},

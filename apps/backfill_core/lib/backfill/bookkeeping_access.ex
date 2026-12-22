@@ -36,7 +36,7 @@ defmodule Backfill.BookkeepingAccess do
     journal_create:
       {"journals:create",
        [{JournalEntry, :create}, {JournalEntryLine, :create}, {JournalEntry, :manual_post}]},
-    bank_expenses: {"bank:categorize", [{BankTransaction, :categorize}]}
+    bank_expenses: {"banking:categorize", [{BankTransaction, :categorize}]}
   }
 
   def granted?(%Actor{api_client_id: id, role: :member, scopes: scopes}, operation)

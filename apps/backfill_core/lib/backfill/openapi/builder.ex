@@ -86,7 +86,7 @@ defmodule Backfill.OpenAPI.Builder do
     "/v1/attachments" => "receivables:write",
     "/v1/payments" => "receivables:write",
     "/v1/journal_entries" => "journals:create",
-    "/v1/bank/transactions/batch" => "bank:categorize"
+    "/v1/bank/transactions/batch" => "banking:categorize"
   }
   defp restricted_scopes(operation, path, "post") when is_map_key(@restricted, path) do
     Map.put(operation, "x-backfill-restricted-scopes", [

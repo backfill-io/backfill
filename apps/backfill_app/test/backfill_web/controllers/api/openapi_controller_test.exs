@@ -279,7 +279,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
 
       assert paths["/v1/bank/transactions/batch"]["post"]["x-backfill-restricted-scopes"] == [
                "finance:read",
-               "bank:categorize"
+               "banking:categorize"
              ]
 
       refute paths["/v1/invoices/{id}/approve"]["post"]["x-backfill-restricted-scopes"]

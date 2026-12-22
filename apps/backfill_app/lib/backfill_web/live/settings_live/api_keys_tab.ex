@@ -19,7 +19,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
      "Requires financial read access. Create and submit drafts, attach PDFs, post where allowed and record allocated payments."},
     {"journals:create", "Manual journals",
      "Requires financial read access. Create and optionally post a new journal entry."},
-    {"bank:categorize", "Bank categorization",
+    {"banking:categorize", "Bank categorization",
      "Requires financial read access. Assign expense accounts to uncategorized pending withdrawals."},
     {"finance:write", "Financial data (write)",
      "Broad access to create, modify and delete financial records, including journal entries."},

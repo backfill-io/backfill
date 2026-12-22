@@ -11,6 +11,12 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   import BackfillWeb.Components.Modal, only: [modal: 1]
 
   @scope_defs [
+    {"reports:summary", "Private report totals",
+     "Fixed metrics across reporting periods. No account names, IDs or exports of raw records."},
+    {"finance:activity", "Private activity",
+     "Allow amounts, dates, currencies and status for invoices, payments, journals and pending bank rows."},
+    {"receivables:approve", "Approve pending invoices",
+     "Requires operator and financial read access. Confirm the reviewed revision."},
     {"finance:read", "Financial data (read)",
      "Read invoices, customers, accounts, and other entities"},
     {"banking:read", "Linked bank accounts (read)",
@@ -180,6 +186,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                 <tr class="hover:bg-base-200/30">
                   <td class="px-4 py-3">
                     <div class="font-medium text-base-content">{client.name}</div>
+                    <div class="text-xs text-base-content/60">{client.profile}</div>
                   </td>
                   <td class="px-4 py-3">
                     <div class="flex flex-wrap gap-1">
@@ -299,6 +306,24 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                   }
                   class="input input-bordered w-full"
                 />
+              </div>
+              <div>
+                <label for="key-purpose" class="block text-sm font-medium mb-1">Key purpose</label>
+                <%= if @editing_client == :new do %>
+                  <select name="profile" id="key-purpose" class="select select-bordered w-full">
+                    <option value="private_agent">Private agent · report totals with optional activity or proposals</option>
+                    <option value="detailed_agent">Detailed agent · financial read with optional reports, banking or proposals</option>
+                    <option value="submission">Submission only · proposals for review</option>
+                    <option value="operator">Operator · financial read and selected bookkeeping commands</option>
+                    <option value="legacy">Compatibility · general API access with editable permissions</option>
+                  </select>
+                <% else %>
+                  <div id="key-purpose">{@editing_client.profile}</div>
+                <% end %>
+                <p class="mt-1 text-xs text-base-content/60">
+                  Purpose-specific keys can only lose permissions. Create a replacement to expand access.
+                  Only a signed-in human can execute proposals.
+                </p>
               </div>
               <div>
                 <label class="block text-sm font-medium text-base-content mb-2">Permissions</label>
@@ -430,7 +455,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
            |> notify_flash(:success, "API key updated")}
 
         {:error, _changeset} ->
-          {:noreply, notify_flash(socket, :error, "Failed to update API key")}
+          {:noreply,
+           notify_flash(socket, :error, "Check permissions. Issue a new key to expand access.")}
       end
     else
       nil -> {:noreply, notify_flash(socket, :error, "API key not found")}
@@ -453,6 +479,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
       {:ok, expires_at} ->
         case ApiClients.create_api_client(%{
                name: name,
+               profile: params["profile"] || "legacy",
                token_hash: token_data.token_hash,
                token_prefix: token_data.token_prefix,
                tenant_id: tenant_id,
@@ -469,6 +496,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
               resource_id: client.id,
               summary: "Created API key",
               metadata: %{
+                profile: client.profile,
+                scopes: scopes,
                 token_prefix: token_data.token_prefix,
                 expires_at: expires_at && DateTime.to_iso8601(expires_at)
               },
@@ -483,7 +512,12 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
              |> notify_flash(:success, "API key created for #{tenant.name}")}
 
           {:error, _changeset} ->
-            {:noreply, notify_flash(socket, :error, "Failed to create API key")}
+            {:noreply,
+             notify_flash(
+               socket,
+               :error,
+               "Check the key purpose, permissions, name and expiration."
+             )}
         end
 
       :error ->

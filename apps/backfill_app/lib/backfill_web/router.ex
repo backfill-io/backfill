@@ -580,6 +580,7 @@ defmodule BackfillWeb.Router do
   scope "/v1", BackfillWeb.Api, as: :api do
     pipe_through([:api, :api_auth])
 
+    get("/access", AccessController, :show, private: %{api_surface: :access}, log: false)
     get("/book", BookController, :show)
 
     # Outbound webhooks
@@ -604,8 +605,15 @@ defmodule BackfillWeb.Router do
     patch("/journal_entries/:id/memo", JournalEntries.Controller, :update_memo)
 
     # Submitted documents and bank screenshots are private to the review.
-    post("/proposals", Proposals.Controller, :create, log: false)
-    get("/proposals/:id", Proposals.Controller, :show)
+    post("/proposals", Proposals.Controller, :create,
+      private: %{api_surface: :proposal},
+      log: false
+    )
+
+    get("/proposals/:id", Proposals.Controller, :show,
+      private: %{api_surface: :proposal},
+      log: false
+    )
 
     # Invoices
     get("/invoices", Invoices.Controller, :index)
@@ -785,6 +793,46 @@ defmodule BackfillWeb.Router do
 
   scope "/v1", BackfillWeb.Api, as: :api do
     pipe_through([:api, :api_auth, :api_report_rate_limit])
+
+    get("/summary/reports/income_statement", SummaryController, :income_statement,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/trial_balance", SummaryController, :trial_balance,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/balance_sheet", SummaryController, :balance_sheet,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/cash_flow", SummaryController, :cash_flow,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/invoices", SummaryController, :invoices,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/payments", SummaryController, :payments,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/journals", SummaryController, :journals,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/bank", SummaryController, :bank,
+      private: %{api_surface: :summary},
+      log: false
+    )
 
     # Report API endpoints
     get("/reports/trial_balance", ReportsController, :trial_balance)

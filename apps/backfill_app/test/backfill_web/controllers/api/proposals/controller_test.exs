@@ -55,6 +55,38 @@ defmodule BackfillWeb.Api.Proposals.ControllerTest do
              json_response(lookup(ctx.client, payment["id"]), 200)
   end
 
+  test "private and submission-only receipts omit source labels, task and resulting document IDs",
+       ctx do
+    for {profile, grants} <- [
+          {"private_agent", ["reports:summary" | @scope]},
+          {"submission", @scope}
+        ] do
+      client =
+        api_client_fixture(%{tenant: ctx.reviewer.tenant, profile: profile, scopes: grants})
+
+      input =
+        ctx.invoice
+        |> Map.put("batch_id", "Sensitive label")
+        |> put_in(["payload", "document_number"], "INV-" <> profile)
+        |> update_in(["evidence", Access.at(0), "base64_content"], fn encoded ->
+          Base.encode64(Base.decode64!(encoded) <> profile)
+        end)
+
+      created = json_response(submit(client, input), 201)
+      assert created["data"]["status"] == "pending_review"
+      assert %{"batch_id" => nil, "document_id" => nil, "inbox_task_id" => nil} = created["data"]
+      proposal = Finance.get_proposal!(created["id"], ctx.opts)
+
+      assert {:ok, applied} =
+               FinancialProposals.approve(ctx.reviewer, proposal.id, proposal.digest)
+
+      assert is_binary(applied.result["document_id"])
+
+      assert json_response(lookup(client, created["id"]), 200) ==
+               put_in(created, ["data", "status"], "applied")
+    end
+  end
+
   test "identical retries replay one receipt and changed evidence conflicts", ctx do
     first = submit(ctx.client, ctx.invoice, "import-42")
     replay = submit(ctx.client, ctx.invoice, "import-42")

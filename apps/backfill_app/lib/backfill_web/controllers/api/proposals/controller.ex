@@ -22,7 +22,7 @@ defmodule BackfillWeb.Api.Proposals.Controller do
              conn.body_params,
              String.trim(key)
            ) do
-      conn |> put_status(:created) |> json(envelope(proposal))
+      conn |> put_status(:created) |> json(envelope(conn, proposal))
     else
       [] -> error(conn, :idempotency_key_required)
       {:error, reason} -> error(conn, reason)
@@ -31,13 +31,20 @@ defmodule BackfillWeb.Api.Proposals.Controller do
 
   def show(conn, %{"id" => id}) do
     case FinancialProposals.get_external(conn.assigns.actor, id) do
-      {:ok, proposal} -> json(conn, envelope(proposal))
+      {:ok, proposal} -> json(conn, envelope(conn, proposal))
       {:error, :not_found} -> ResponseHelpers.not_found(conn, "Proposal not found")
       {:error, reason} -> error(conn, reason)
     end
   end
 
-  defp envelope(proposal) do
+  defp envelope(conn, proposal) do
+    proposal =
+      if conn.assigns.api_client.profile in ["private_agent", "submission"] do
+        Map.merge(proposal, %{"document_id" => nil, "inbox_task_id" => nil, "batch_id" => nil})
+      else
+        proposal
+      end
+
     %{
       id: proposal["id"],
       object: "proposal",

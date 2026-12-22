@@ -23,7 +23,7 @@ defmodule Backfill.ApiClientsFixtures do
       ])
 
     token_data = ApiClients.generate_token()
-    create_attrs = Map.take(attrs, [:expires_at])
+    create_attrs = Map.take(attrs, [:expires_at, :profile])
     lifecycle_attrs = Map.take(attrs, [:revoked_at, :last_used_at])
 
     {:ok, client} =

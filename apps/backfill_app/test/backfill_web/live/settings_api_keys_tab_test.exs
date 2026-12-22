@@ -68,6 +68,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
+        "profile" => "detailed_agent",
         "name" => "Reporting Key",
         "scopes" => %{"finance:read" => "true", "reports:read" => "true"}
       })
@@ -86,6 +87,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
+        "profile" => "detailed_agent",
         "name" => "Expiring Key",
         "expires_at" => "2026-12-31T23:59",
         "scopes" => %{"finance:read" => "true"}
@@ -197,6 +199,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
+        "profile" => "legacy",
         "name" => "Invoice reviewer",
         "scopes" => %{"proposals:write" => "true"}
       })
@@ -252,6 +255,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
+        "profile" => "detailed_agent",
         "name" => "Dismiss Test",
         "scopes" => %{"finance:read" => "true"}
       })

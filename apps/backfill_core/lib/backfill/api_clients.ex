@@ -7,6 +7,7 @@ defmodule Backfill.ApiClients do
   import Ecto.Query
   alias Backfill.ApiClients.ApiClient
   alias Backfill.ApiClients.IdempotencyRecord
+  alias Backfill.ApiClients.Profile
   alias Backfill.Repo
   alias Backfill.Tenants
 
@@ -22,13 +23,9 @@ defmodule Backfill.ApiClients do
     changeset = ApiClient.create_changeset(%ApiClient{}, attrs)
 
     if tenant_id do
-      Repo.transaction(fn ->
+      Repo.transact(fn ->
         Repo.put_tenant(tenant_id)
-
-        case Repo.insert(changeset) do
-          {:ok, client} -> client
-          {:error, changeset} -> Repo.rollback(changeset)
-        end
+        Repo.insert(changeset)
       end)
     else
       Repo.insert(changeset)
@@ -49,8 +46,15 @@ defmodule Backfill.ApiClients do
       |> where([c], is_nil(c.expires_at) or c.expires_at > ^now)
       |> Repo.one()
     end)
+    |> verified_profile()
     |> touch_last_used(now)
     |> maybe_attach_tenant()
+  end
+
+  defp verified_profile(nil), do: nil
+
+  defp verified_profile(client) do
+    if Profile.valid?(client.profile, client.scopes), do: client
   end
 
   @spec list_for_tenant(String.t()) :: [ApiClient.t()]
@@ -69,7 +73,16 @@ defmodule Backfill.ApiClients do
     Repo.transaction(fn ->
       Repo.put_tenant(client.tenant_id)
 
-      case client |> ApiClient.update_changeset(attrs) |> Repo.update() do
+      # Never restore grants removed by another administrator's concurrent update.
+      current =
+        Repo.one!(
+          from(c in ApiClient,
+            where: c.id == ^client.id and c.tenant_id == ^client.tenant_id,
+            lock: "FOR UPDATE"
+          )
+        )
+
+      case current |> ApiClient.update_changeset(attrs) |> Repo.update() do
         {:ok, client} -> client
         {:error, changeset} -> Repo.rollback(changeset)
       end
@@ -221,7 +234,8 @@ defmodule Backfill.ApiClients do
     if Map.has_key?(attrs, :expires_at) or Map.has_key?(attrs, "expires_at") do
       attrs
     else
-      Map.put(attrs, :expires_at, default_expires_at())
+      field = if Map.has_key?(attrs, "tenant_id"), do: "expires_at", else: :expires_at
+      Map.put(attrs, field, default_expires_at())
     end
   end
 

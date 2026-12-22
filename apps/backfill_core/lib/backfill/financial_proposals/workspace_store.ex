@@ -5,6 +5,7 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   import Ecto.Query
   alias Backfill.{FinancialProposals, Repo}
+  alias Backfill.FinancialProposals.ReviewAccess
   alias Backfill.Resources.Finance.Proposal
 
   defmodule Batch do
@@ -76,14 +77,56 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
   end
 
   def inbox(actor) do
+    kinds = Enum.filter([:invoice_import, :payment], &ReviewAccess.allowed?(actor, &1))
+
     Repo.all(
       from(p in Proposal,
         as: :item,
         where: p.tenant_id == ^actor.tenant.id and p.origin == :api and p.status == :draft,
-        where: not exists(from(b in own(Batch, actor), where: parent_as(:item).id in b.item_ids)),
+        where: p.kind in ^kinds,
+        where:
+          not exists(
+            from(b in Batch,
+              where: b.tenant_id == ^actor.tenant.id and parent_as(:item).id in b.item_ids
+            )
+          ),
         order_by: [asc: p.inserted_at, asc: p.id]
       )
     )
+  end
+
+  # Call under the proposal row lock. The submitted batch_id is a label, and
+  # checking only this owner's batches would let two reviewers claim one item.
+  def claimed?(actor, id) do
+    Repo.exists?(from(b in Batch, where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids))
+  end
+
+  def editable_item?(actor, id) do
+    Repo.exists?(
+      from(b in own(Batch, actor), where: ^id in b.item_ids and is_nil(b.execution_id))
+    )
+  end
+
+  # Only the owner's next uncommitted item in an approved execution can use
+  # the workspace path. The batch and proposal are locked by Workspace.step.
+  def executing_item?(actor, id) do
+    query =
+      from(b in own(Batch, actor),
+        join: r in Request,
+        on:
+          r.id == b.execution_id and r.batch_id == b.id and r.tenant_id == b.tenant_id and
+            r.owner_id == b.owner_id,
+        where: ^id in b.item_ids and r.operation == "execute",
+        select: {r.approval, r.receipts}
+      )
+
+    case Repo.one(query) do
+      {%{"order" => order}, receipts} ->
+        Enum.find(order, &(not Map.has_key?(receipts, &1))) == id
+
+      _ ->
+        false
+    end
   end
 
   def save(row, changes), do: row |> Ecto.Changeset.change(changes) |> Repo.update!()
@@ -97,7 +140,7 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
   # including any later per-item receipts, after authorization.
   def once(actor, operation, id, params, key, action)
       when is_binary(key) and byte_size(key) in 1..255 do
-    if String.trim(key) == "" do
+    if Regex.match?(~r/[^!-~]/, key) do
       {:error, :idempotency_key_required}
     else
       hash = FinancialProposals.digest({operation, id, params})

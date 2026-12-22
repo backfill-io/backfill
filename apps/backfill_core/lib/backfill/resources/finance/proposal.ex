@@ -8,9 +8,14 @@ defmodule Backfill.Resources.Finance.Proposal do
     authorizers: [Ash.Policy.Authorizer]
 
   use Backfill.ResourceRls
-  use Backfill.ResourcePolicy, write_actions: [:create, :update]
+  use Backfill.ResourcePolicy, write_actions: []
 
   policies do
+    policy action([:create, :update]) do
+      authorize_if({Backfill.Checks.HasPermission, permission: "finance:write"})
+      authorize_if({Backfill.FinancialProposals.ReviewAccess, []})
+    end
+
     policy action(:submit_external) do
       authorize_if({Backfill.FinancialProposals.Submitter, []})
     end

@@ -190,6 +190,129 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     end
   end
 
+  test "a journal-only reviewer cannot discover, include or stage invoice work", ctx do
+    {_, _, _, actor} = AccountsFixtures.user_with_role_fixture(:accountant, %{tenant: ctx.tenant})
+    {:ok, batch} = Workspace.create(actor, %{"title" => "Journals"}, "journal-review")
+    command = Map.delete(request(ctx, :invoice), "batch_id")
+
+    assert {:error, _} =
+             Workspace.changes(
+               actor,
+               batch.id,
+               %{"revision" => batch.revision, "changes" => [command]},
+               "invoice"
+             )
+
+    assert Finance.list_proposals!(ctx.opts) == []
+    draft = stage!(ctx, command)
+    assert {:ok, []} = Workspace.inbox(actor)
+    include = %{"action" => "include", "id" => draft.id}
+
+    assert {:error, _} =
+             Workspace.changes(
+               actor,
+               batch.id,
+               %{"revision" => batch.revision, "changes" => [include]},
+               "claim"
+             )
+
+    assert {:error, :forbidden} = FinancialProposals.approve(actor, draft.id, draft.digest)
+    assert {:ok, [%{id: id}]} = Workspace.inbox(ctx.reviewer)
+    assert id == draft.id
+    assert_pending(ctx, draft)
+  end
+
+  test "claiming an API draft excludes other batches and blocks Inbox actions for all reviewers",
+       ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    draft = stage!(ctx, request(ctx, :invoice))
+    id = draft.id
+    task = Inbox.get_task!(draft.result["task_id"], ctx.opts)
+    {:ok, batch} = Workspace.create(owner, %{"title" => "Claimed"}, "owner")
+    stage = %{"revision" => batch.revision, "changes" => [%{"action" => "include", "id" => id}]}
+    assert {:ok, claimed} = Workspace.changes(owner, batch.id, stage, "claim")
+
+    for reviewer <- [owner, other] do
+      assert {:ok, []} = Workspace.inbox(reviewer)
+      {:ok, another} = Workspace.create(reviewer, %{"title" => "Another"}, "another")
+      assert {:error, _} = Workspace.changes(reviewer, another.id, stage, "second-claim")
+
+      assert {:error, :workspace_required} =
+               FinancialProposals.approve(reviewer, id, draft.digest)
+
+      assert [{^id, {:error, :workspace_required}}] =
+               FinancialProposals.approve_selected(reviewer, [{id, draft.digest}])
+
+      assert {:error, _} = FinancialProposals.approve_workspace_item(reviewer, id, draft.digest)
+      assert {:error, _} = FinancialProposals.dismiss(reviewer, id)
+      assert {:error, _} = Inbox.dismiss_task(task, %{}, FinancialProposals.opts(reviewer))
+    end
+
+    assert_pending(ctx, draft)
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+
+    dismiss = %{
+      "revision" => claimed.revision,
+      "changes" => [%{"action" => "dismiss", "id" => id}]
+    }
+
+    assert {:ok, %{items: [%{status: "dismissed"}]}} =
+             Workspace.changes(owner, batch.id, dismiss, "dismiss")
+
+    dismissed = Inbox.get_task!(task.id, ctx.opts)
+    assert dismissed.status == :dismissed
+
+    for reviewer <- [owner, other] do
+      assert {:error, _} = Inbox.reopen_task(dismissed, FinancialProposals.opts(reviewer))
+    end
+
+    assert Finance.get_proposal!(id, ctx.opts).status == :dismissed
+    assert Inbox.get_task!(task.id, ctx.opts).status == :dismissed
+  end
+
+  test "a later invalid edit rolls back only that edit's uploaded evidence", ctx do
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Files"}, "files")
+    invoice = Map.delete(request(ctx, :invoice), "batch_id")
+    stage = %{"revision" => batch.revision, "changes" => [invoice]}
+    {:ok, saved} = Workspace.changes(ctx.reviewer, batch.id, stage, "first")
+    files = fn -> Path.wildcard(ctx.tmp_dir <> "/**/*") |> Enum.filter(&File.regular?/1) end
+    assert [_] = original = files.()
+
+    second = invoice |> rescan() |> put_in(["payload", "document_number"], "SECOND-123")
+    changes = %{"revision" => saved.revision, "changes" => [second, %{"action" => "invalid"}]}
+    assert {:error, _} = Workspace.changes(ctx.reviewer, batch.id, changes, "rollback")
+    assert files.() == original
+    assert {:ok, ^saved} = Workspace.show(ctx.reviewer, batch.id)
+
+    assert {:ok, _} =
+             Workspace.changes(
+               ctx.reviewer,
+               batch.id,
+               %{changes | "changes" => [second]},
+               "retry"
+             )
+
+    assert length(files.()) == 2
+  end
+
+  test "shared review and evidence reads cannot expose another operator's draft", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    {:ok, batch} = Workspace.create(owner, %{"title" => "Private"}, "new")
+    command = Map.delete(request(ctx, :invoice), "batch_id")
+    stage = %{"revision" => batch.revision, "changes" => [command]}
+    assert {:ok, %{items: [%{id: id}]}} = Workspace.changes(owner, batch.id, stage, "stage")
+    assert {:ok, draft} = FinancialProposals.get(owner, id)
+    upload_id = hd(draft.evidence["attachments"])["id"]
+    assert {:ok, _} = FinancialProposals.evidence_upload(owner, id, upload_id)
+    assert {:error, :not_found} = FinancialProposals.get(other, id)
+    assert {:error, :unavailable} = FinancialProposals.evidence_upload(other, id, upload_id)
+    assert {:error, :not_found} = Workspace.evidence(other, batch.id, id)
+    assert {:error, :workspace_required} = FinancialProposals.approve(other, id, draft.digest)
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+  end
+
   test "the operator can include a submitted PDF and review a linked screenshot in one selection",
        ctx do
     actor = ctx.reviewer
@@ -230,11 +353,22 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert {:ok, %{ready: true} = preview} = Workspace.preview(actor, batch.id, selected)
     assert Finance.list_canonical_invoices!(ctx.opts) == []
     execute = Map.put(selected, "fingerprint", preview.fingerprint)
+
+    assert {:error, :unauthorized} =
+             Workspace.execute(actor, batch.id, execute, "approve", fn ->
+               {:error, :unauthorized}
+             end)
+
+    assert {:error, :workspace_required} = approve(ctx, invoice)
+    assert {:error, _} = FinancialProposals.dismiss(actor, invoice.id)
+    assert_pending(ctx, invoice)
     assert {:ok, result} = Workspace.execute(actor, batch.id, execute, "approve")
     assert Enum.all?(result.items, &(&1.status == "applied"))
     assert [%{payment_status: :paid}] = Finance.list_canonical_invoices!(ctx.opts)
     assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
     assert Inbox.get_task!(invoice.result["task_id"], ctx.opts).status == :resolved
+    assert {:ok, %{status: :complete}} = approve(ctx, invoice)
+    assert [_] = Finance.list_canonical_invoices!(ctx.opts)
 
     assert {:ok, %{"status" => "applied"} = remote} =
              FinancialProposals.get_external(ctx.client, invoice.id)

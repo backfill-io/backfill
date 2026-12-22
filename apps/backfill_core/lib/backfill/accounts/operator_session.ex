@@ -13,6 +13,7 @@ defmodule Backfill.Accounts.OperatorSession do
 
   alias Backfill.{Accounts, Actor, FinancialProposals, Repo, TenantContext}
   alias Backfill.Accounts.{TOTP, User, UserToken}
+  alias Backfill.FinancialProposals.ReviewAccess
 
   @purpose "operator:proposals:"
   @minutes 10
@@ -130,7 +131,7 @@ defmodule Backfill.Accounts.OperatorSession do
 
       with {:ok, actor} <- FinancialProposals.refresh_actor(previous),
            true <- not is_nil(actor.user.confirmed_at),
-           :ok <- FinancialProposals.can_write(actor, :api) do
+           :ok <- ReviewAccess.session(actor) do
         {:ok, actor}
       else
         _ -> {:error, :forbidden}

@@ -10,6 +10,28 @@ defmodule Backfill.FinancialProposals.Evidence do
   alias Backfill.Domains.{Document, Finance, Import}
   alias Backfill.{FinancialProposals, Storage}
 
+  @uploads {__MODULE__, :uploads}
+
+  # Storage is outside the database transaction. Track only files created by
+  # this synchronous edit, never existing evidence or replayed requests. An
+  # uncertain commit (e.g. a lost connection) must not delete reviewed files.
+  def with_rollback_cleanup(transaction) do
+    previous = Process.put(@uploads, [])
+
+    try do
+      case transaction.() do
+        {:error, _} = rollback ->
+          Enum.each(Process.get(@uploads), &Storage.delete_attachment/1)
+          rollback
+
+        committed ->
+          committed
+      end
+    after
+      if previous == nil, do: Process.delete(@uploads), else: Process.put(@uploads, previous)
+    end
+  end
+
   @max_bytes 5_000_000
 
   def decode(kind, [
@@ -143,6 +165,7 @@ defmodule Backfill.FinancialProposals.Evidence do
   defp persist(key, write) do
     case write.() do
       {:ok, _} ->
+        if keys = Process.get(@uploads), do: Process.put(@uploads, [key | keys])
         :ok
 
       {:error, _} ->

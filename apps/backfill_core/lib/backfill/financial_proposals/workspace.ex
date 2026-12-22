@@ -8,7 +8,7 @@ defmodule Backfill.FinancialProposals.Workspace do
   """
 
   alias Backfill.{FinancialProposals, Repo}
-  alias Backfill.FinancialProposals.{Evidence, Preview}
+  alias Backfill.FinancialProposals.{Evidence, Posting, Preview, ReviewAccess}
   alias Backfill.FinancialProposals.Workspace.{Change, Store}
 
   @invalid {:error, :invalid_selection}
@@ -25,7 +25,11 @@ defmodule Backfill.FinancialProposals.Workspace do
       by_id = Map.new(items, &{&1.id, &1})
 
       {:ok,
-       Enum.map(batches, fn batch ->
+       batches
+       |> Enum.filter(fn b ->
+         Enum.all?(b.item_ids, &ReviewAccess.allowed?(actor, by_id[&1].kind))
+       end)
+       |> Enum.map(fn batch ->
          view(actor, batch, Enum.map(batch.item_ids, &Map.fetch!(by_id, &1)))
        end)}
     end
@@ -45,7 +49,8 @@ defmodule Backfill.FinancialProposals.Workspace do
     run(actor, fn actor ->
       with {:ok, batch} <- Store.batch(actor, id),
            true <- item_id in batch.item_ids,
-           {:ok, [item]} <- Store.items(actor, [item_id]) do
+           {:ok, [item]} <- Store.items(actor, [item_id]),
+           true <- ReviewAccess.allowed?(actor, item.kind) do
         Change.evidence(actor, item)
       else
         _ -> {:error, :not_found}
@@ -54,7 +59,13 @@ defmodule Backfill.FinancialProposals.Workspace do
   end
 
   defp render(actor, batch) do
-    with {:ok, items} <- Store.items(actor, batch.item_ids), do: {:ok, view(actor, batch, items)}
+    with {:ok, items} <- Store.items(actor, batch.item_ids),
+         true <- Enum.all?(items, &ReviewAccess.allowed?(actor, &1.kind)) do
+      {:ok, view(actor, batch, items)}
+    else
+      false -> {:error, :forbidden}
+      error -> error
+    end
   end
 
   defp view(actor, batch, items) do
@@ -62,7 +73,12 @@ defmodule Backfill.FinancialProposals.Workspace do
       id: batch.id,
       title: batch.title,
       revision: batch.revision,
-      items: Enum.map(items, &Change.view(&1, batch.outcomes))
+      items:
+        Posting.annotate(
+          actor.tenant.id,
+          Enum.map(items, &Change.view(&1, batch.outcomes)),
+          batch.outcomes
+        )
     }
 
     if batch.execution_id do
@@ -76,7 +92,7 @@ defmodule Backfill.FinancialProposals.Workspace do
   def create(actor, %{"title" => title} = params, key)
       when is_binary(title) and map_size(params) == 1 and byte_size(title) in 1..240 do
     if String.trim(title) != "" and not Regex.match?(~r/[[:cntrl:]]/, title) do
-      write(actor, "create", nil, params, key, fn actor, _ ->
+      write(actor, "create", nil, params, key, fn actor ->
         {:ok, Store.new(actor, String.trim(title)), nil}
       end)
     else
@@ -88,16 +104,26 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   def changes(actor, id, %{"revision" => revision, "changes" => changes} = params, key)
       when map_size(params) == 2 and is_list(changes) and length(changes) in 1..100 do
-    write(actor, "changes", id, params, key, fn actor, _ ->
-      with {:ok, batch} <- editable(actor, id, revision),
-           {:ok, ids} <- stage(actor, batch.item_ids, changes) do
-        updated = Store.save(batch, item_ids: ids, revision: revision + 1, preview: nil)
-        {:ok, updated, nil}
-      end
-    end)
+    result =
+      Evidence.with_rollback_cleanup(fn ->
+        write(actor, "changes", id, params, key, &edit(&1, id, revision, changes))
+      end)
+
+    if match?({:ok, _}, result) and Enum.any?(changes, &(&1["action"] == "dismiss")),
+      do: FinancialProposals.notify_inbox(actor)
+
+    result
   end
 
   def changes(_, _, _, _), do: @invalid
+
+  defp edit(actor, id, revision, changes) do
+    with {:ok, batch} <- editable(actor, id, revision),
+         {:ok, ids} <- stage(actor, batch.item_ids, changes) do
+      updated = Store.save(batch, item_ids: ids, revision: revision + 1, preview: nil)
+      {:ok, updated, nil}
+    end
+  end
 
   defp stage(actor, ids, changes) do
     Enum.reduce_while(changes, {:ok, ids}, fn change, {:ok, acc} ->
@@ -110,7 +136,9 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   defp write(actor, op, id, params, key, action) do
     run(actor, fn actor ->
-      with {:ok, request} <- Store.once(actor, op, id, params, key, &action.(actor, &1)),
+      persist = fn _ -> action.(actor) end
+
+      with {:ok, request} <- Store.once(actor, op, id, params, key, persist),
            {:ok, batch} <- Store.batch(actor, request.batch_id) do
         render(actor, batch)
       end
@@ -161,6 +189,7 @@ defmodule Backfill.FinancialProposals.Workspace do
       "forecast" => forecast.fingerprint,
       "expires" => System.system_time(:second) + @preview_ttl,
       "expected" => Map.new(forecast.items, &{&1.id, &1.fingerprint}),
+      "line_signatures" => Map.new(forecast.items, &{&1.id, Posting.expected(&1)}),
       "order" => ordered_ids(items)
     }
   end
@@ -246,6 +275,10 @@ defmodule Backfill.FinancialProposals.Workspace do
     # If the accounting workflow failed its whole transaction was rolled back.
     # Record the failure under a fresh lock, never overwriting a racing success.
     case result do
+      {:ok, "applied"} ->
+        FinancialProposals.notify_inbox(actor)
+        result
+
       {:ok, _} ->
         result
 
@@ -293,6 +326,7 @@ defmodule Backfill.FinancialProposals.Workspace do
     entry = %{
       "status" => status,
       "document_id" => document,
+      "line_signature" => get_in(req.approval, ["line_signatures", id]),
       "at" => DateTime.utc_now() |> DateTime.to_iso8601()
     }
 
@@ -310,7 +344,7 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   defp run(actor, action) do
     with {:ok, current} <- FinancialProposals.refresh_actor(actor),
-         :ok <- FinancialProposals.can_write(current, :operator) do
+         :ok <- ReviewAccess.session(current) do
       Repo.transact(fn -> scoped(current, action) end)
     end
   end

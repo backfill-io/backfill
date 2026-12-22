@@ -394,7 +394,17 @@ defmodule Backfill.Resources.Inbox.Task do
           )
       end
     end)
-    |> Ash.Changeset.after_transaction(fn _changeset, result ->
+    |> notify_transition(actor, id)
+  end
+
+  defp sync_proposal(changeset, _actor, _status), do: changeset
+
+  # The enclosing operator edit owns the commit and notification.
+  defp notify_transition(changeset, %{bookkeeping_operation: :workspace_dismiss}, _),
+    do: changeset
+
+  defp notify_transition(changeset, actor, id) do
+    Ash.Changeset.after_transaction(changeset, fn _changeset, result ->
       with {:ok, _} <- result,
            {:ok, proposal} <- Finance.get_proposal(id, tenant: actor.tenant.id, actor: actor) do
         FinancialProposals.notify(actor, proposal)
@@ -403,6 +413,4 @@ defmodule Backfill.Resources.Inbox.Task do
       result
     end)
   end
-
-  defp sync_proposal(changeset, _actor, _status), do: changeset
 end

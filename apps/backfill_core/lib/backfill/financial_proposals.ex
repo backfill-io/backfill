@@ -22,9 +22,11 @@ defmodule Backfill.FinancialProposals do
     External,
     InvoiceImport,
     Journal,
-    Payment
+    Payment,
+    ReviewAccess
   }
 
+  alias Backfill.FinancialProposals.Workspace.Store
   alias Backfill.Resources.Finance.Proposal
 
   defdelegate submit_external(actor, params, key), to: External, as: :submit
@@ -133,13 +135,35 @@ defmodule Backfill.FinancialProposals do
     }
   end
 
-  @doc "Read a shared review under the caller’s tenant and finance permissions."
-  def get(%Actor{user: %{id: _}} = actor, id), do: Finance.get_proposal(id, opts(actor))
+  @doc "Read a shared review or a private operator item owned by the current reviewer."
+  def get(%Actor{user: %{id: user_id}} = actor, id) when is_binary(user_id) do
+    case Finance.get_proposal(id, opts(actor)) do
+      {:ok, %Proposal{origin: :operator} = proposal} = result ->
+        with true <- proposal.proposed_by_id == user_id,
+             {:ok, current} <- refresh_actor(actor),
+             true <- ReviewAccess.allowed?(current, proposal.kind) do
+          result
+        else
+          _ -> {:error, :not_found}
+        end
+
+      other ->
+        other
+    end
+  end
+
   def get(_, _), do: {:error, :forbidden}
 
   @doc "Approve the exact saved draft, or return its existing result on a retry."
   def approve(actor, id, expected_digest) do
     with_review(actor, id, expected_digest, &finish_approval/3)
+  end
+
+  @doc "Apply the next API item inside the owning batch's locked execution transaction."
+  def approve_workspace_item(actor, id, expected_digest) do
+    if Repo.in_transaction?(),
+      do: review_locked(actor, id, expected_digest, &finish_approval/3, :workspace),
+      else: {:error, :stale_proposal}
   end
 
   def revise_journal(actor, id, expected_digest, payload) do
@@ -154,15 +178,17 @@ defmodule Backfill.FinancialProposals do
 
   defp with_review(actor, id, expected_digest, action) do
     with {:ok, actor} <- refresh_actor(actor) do
-      transaction(actor, fn -> review_locked(actor, id, expected_digest, action) end)
+      transaction(actor, fn -> review_locked(actor, id, expected_digest, action, :inbox) end)
     end
   end
 
-  defp review_locked(actor, id, expected_digest, action) do
+  defp review_locked(actor, id, expected_digest, action, source) do
     with {:ok, proposal} <- lock_proposal(actor, id),
          :ok <- can_write(actor, proposal.origin),
+         :ok <- review_access(actor, proposal),
          true <- proposal.digest == expected_digest and proposal.status in [:draft, :complete],
          true <- digest(proposal.payload) == proposal.digest,
+         :ok <- review_path(actor, proposal, source),
          {:ok, task} <- review_task(actor, proposal),
          true <- proposal.status == :complete or task.status in [:open, :in_progress] do
       action.(proposal, actor, task)
@@ -171,6 +197,27 @@ defmodule Backfill.FinancialProposals do
       error -> error
     end
   end
+
+  defp review_access(actor, proposal) do
+    if ReviewAccess.allowed?(actor, proposal.kind), do: :ok, else: {:error, :forbidden}
+  end
+
+  # Existing Inbox retries may read the completed result. A draft claimed by
+  # any reviewer can change only through the owning batch, even for its owner.
+  defp review_path(_, %{status: :complete}, :inbox), do: :ok
+
+  defp review_path(actor, proposal, :workspace) do
+    if proposal.origin == :api and Store.executing_item?(actor, proposal.id),
+      do: :ok,
+      else: {:error, :stale_proposal}
+  end
+
+  defp review_path(actor, %{origin: :api, id: id}, :inbox) do
+    if Store.claimed?(actor, id), do: {:error, :workspace_required}, else: :ok
+  end
+
+  defp review_path(_, %{origin: :operator}, :inbox), do: {:error, :workspace_required}
+  defp review_path(_, _, :inbox), do: :ok
 
   # Other assistant receipts can refer to an existing document review.
   defp review_task(actor, %{kind: kind, result: %{"task_id" => id}} = proposal)
@@ -250,8 +297,20 @@ defmodule Backfill.FinancialProposals do
   @doc "Dismiss through the same Inbox action used for single and bulk review."
   def dismiss(actor, id) do
     with {:ok, actor} <- refresh_actor(actor),
-         :ok <- can_write(actor, :manual),
-         {:ok, proposal} <- Finance.get_proposal(id, opts(actor)),
+         :ok <- can_write(actor, :manual) do
+      dismiss_task(actor, id)
+    end
+  end
+
+  @doc "Dismiss a claimed API item through the Inbox while the owner edits its batch."
+  def dismiss_workspace_item(actor, id) do
+    if Repo.in_transaction?(),
+      do: dismiss_task(%{actor | bookkeeping_operation: :workspace_dismiss}, id),
+      else: {:error, :stale_proposal}
+  end
+
+  defp dismiss_task(actor, id) do
+    with {:ok, proposal} <- Finance.get_proposal(id, opts(actor)),
          {:ok, task} <- review_task(actor, proposal),
          {:ok, _} <- Inbox.dismiss_task(task, %{resolved_by_id: actor.user.id}, opts(actor)) do
       Finance.get_proposal(id, opts(actor))
@@ -260,13 +319,15 @@ defmodule Backfill.FinancialProposals do
 
   @doc "Mirror dismissal or reopening inside the corresponding Inbox action transaction."
   # Locking the proposal first orders dismissal and reopening against approval.
-  def transition_task(actor, task, status) when status in [:dismissed, :draft] do
-    with {:ok, actor} <- refresh_actor(actor),
+  def transition_task(previous, task, status) when status in [:dismissed, :draft] do
+    with {:ok, actor} <- refresh_actor(previous),
          :ok <- can_write(actor, :manual),
          true <- actor.tenant.id == task.tenant_id,
          {:ok, proposal} <- lock_proposal(actor, task.metadata["proposal_id"]),
+         :ok <- review_access(actor, proposal),
          true <- paired?(proposal, task),
          true <- proposal.status in [:draft, :dismissed],
+         :ok <- transition_path(actor, proposal, status, previous.bookkeeping_operation),
          :ok <- External.check_reopen(proposal, status) do
       Finance.update_proposal(proposal, %{status: status}, opts(actor))
     else
@@ -274,6 +335,12 @@ defmodule Backfill.FinancialProposals do
       error -> error
     end
   end
+
+  defp transition_path(actor, %{origin: :api, status: :draft} = p, :dismissed, :workspace_dismiss) do
+    if Store.editable_item?(actor, p.id), do: :ok, else: {:error, :stale_proposal}
+  end
+
+  defp transition_path(actor, proposal, _, _), do: review_path(actor, proposal, :inbox)
 
   @doc "Reads only the exact source file explicitly shared as evidence on an authorized proposal."
   def evidence_upload(actor, proposal_id, upload_id) do
@@ -404,11 +471,14 @@ defmodule Backfill.FinancialProposals do
     end
   end
 
-  defp notify_inbox(actor) do
+  def notify_inbox(actor) do
     Phoenix.PubSub.broadcast(Backfill.PubSub, "inbox:#{actor.tenant.id}", {:inbox_updated, nil})
   end
 
   def error_message(:forbidden), do: "Your current access does not allow this action."
+
+  def error_message(:workspace_required),
+    do: "This item belongs to an operator review. Continue in the owning batch."
 
   def error_message(:stale_proposal),
     do: "This draft changed. Reload it and review the latest version."

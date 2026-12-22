@@ -6,7 +6,7 @@ defmodule BackfillWeb.Api.Operator.BatchControllerTest do
   alias Backfill.Accounts.{OperatorSession, User}
   alias Backfill.{AccountsFixtures, ApiClientsFixtures, FinancialProposals, Repo, TenantsFixtures}
   alias Backfill.Domains.Ledger
-  alias Backfill.FinancialProposals.Workspace
+  alias Backfill.FinancialProposals.{ReviewAccess, Workspace}
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
 
   @path "/v1/proposal_batches"
@@ -44,6 +44,13 @@ defmodule BackfillWeb.Api.Operator.BatchControllerTest do
     }
 
     %{token: login.token, actor: actor, opts: opts, change: change}
+  end
+
+  test "batch creation requires a single visible ASCII key", ctx do
+    for key <- [nil, "two words", "noël", String.duplicate("x", 256)] do
+      response = post_json(ctx.token, "", %{"title" => "Review"}, key)
+      assert json_response(response, 400)["code"] == "invalid_idempotency_key"
+    end
   end
 
   test "only the authenticated owner can read a batch, approve or replay it", ctx do
@@ -168,6 +175,31 @@ defmodule BackfillWeb.Api.Operator.BatchControllerTest do
       assert req.owner_id == ctx.actor.user.id
       assert req.approval["selection"] == cmd
     end)
+  end
+
+  test "accountants can execute their own journals without acquiring receivables or banking writes",
+       ctx do
+    {_, _, _, actor} =
+      AccountsFixtures.user_with_role_fixture(:accountant, %{tenant: ctx.actor.tenant})
+
+    refute Backfill.Permissions.has_permission?(actor, "finance:write")
+    assert {:ok, batch} = Workspace.create(actor, %{"title" => "Accrual"}, "new")
+
+    for kind <- [:bank_category, :bank_deposit, :invoice_import, :payment] do
+      refute ReviewAccess.allowed?(actor, kind)
+    end
+
+    changes = %{"revision" => batch.revision, "changes" => [ctx.change]}
+    assert {:ok, staged} = Workspace.changes(actor, batch.id, changes, "journal")
+    select = %{"revision" => staged.revision, "ids" => [hd(staged.items).id]}
+    assert {:ok, forecast} = Workspace.preview(actor, batch.id, select)
+    assert forecast.ready
+    request = Map.put(select, "fingerprint", forecast.fingerprint)
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(actor, batch.id, request, "execute")
+
+    assert [%{status: :posted}] = Ledger.list_journal_entries!(ctx.opts)
   end
 
   defp create(ctx, changes) do

@@ -137,6 +137,7 @@ defmodule Backfill.PermissionsTest do
       actor = %{role: :accountant}
 
       assert Permissions.get_effective_permissions(actor) == [
+               "proposals:review",
                "finance:read",
                "ledger:read",
                "ledger:write",

@@ -10,6 +10,7 @@ defmodule Backfill.BookkeepingAccess do
 
   alias Backfill.Actor
   alias Backfill.Finance.BankTransactionMutationService
+  alias Backfill.FinancialProposals.ReviewAccess
 
   alias Backfill.Resources.Finance.{
     BankTransaction,
@@ -43,6 +44,8 @@ defmodule Backfill.BookkeepingAccess do
   def required_scopes(:invoice_deposit),
     do: ~w(finance:read banking:read banking:apply_payment)
 
+  def required_scopes(:invoice_approve), do: ~w(finance:read receivables:approve)
+
   def required_scopes(operation) do
     {scope, _} = Map.fetch!(@operations, operation)
     ["finance:read", scope]
@@ -50,7 +53,8 @@ defmodule Backfill.BookkeepingAccess do
 
   def granted?(%Actor{api_client_id: id, role: :member, scopes: scopes}, operation)
       when is_binary(id) and is_list(scopes) and
-             (operation == :invoice_deposit or is_map_key(@operations, operation)) do
+             (operation in [:invoice_deposit, :invoice_approve] or
+                is_map_key(@operations, operation)) do
     Enum.all?(required_scopes(operation), &(&1 in scopes))
   end
 
@@ -71,6 +75,32 @@ defmodule Backfill.BookkeepingAccess do
     %{actor | bookkeeping_operation: {:invoice_deposit, ids}}
   end
 
+  # The summary service binds a single resource after checking the client profile.
+  # The original actor still cannot read raw records. TenantMatch and RLS apply.
+  def permits?(
+        %Actor{
+          api_client_id: id,
+          role: :member,
+          scopes: scopes,
+          bookkeeping_operation: {:summary_activity, selected}
+        },
+        %{resource: resource, action: %{name: :read}},
+        "finance:read"
+      )
+      when is_binary(id) and is_list(scopes) and
+             selected in [Invoice, Payment, BankTransaction, JournalEntry] do
+    "finance:activity" in scopes and
+      (resource == selected or (selected == JournalEntry and resource == JournalEntryLine))
+  end
+
+  def permits?(
+        %Actor{bookkeeping_operation: {:invoice_approve, id}} = actor,
+        %{resource: resource, action: %{name: name}, changeset: %Ash.Changeset{} = changeset},
+        "finance:write"
+      ) do
+    granted?(actor, :invoice_approve) and approval_action?(resource, name, changeset, id)
+  end
+
   def permits?(
         %Actor{bookkeeping_operation: {:invoice_deposit, ids}} = actor,
         %{resource: resource, action: %{name: name}, changeset: %Ash.Changeset{} = changeset},
@@ -78,6 +108,21 @@ defmodule Backfill.BookkeepingAccess do
       ) do
     granted?(actor, :invoice_deposit) and
       deposit_action?(resource, name, changeset, ids)
+  end
+
+  # Posting a reviewed journal also creates its immutable version. This
+  # specific provenance write does not confer other finance permissions.
+  def permits?(
+        %Actor{bookkeeping_operation: :reviewed_journal} = actor,
+        %{
+          resource: CanonicalVersion,
+          action: %{name: :create_occurrence},
+          changeset: %Ash.Changeset{} = changeset
+        },
+        "finance:write"
+      ) do
+    ReviewAccess.allowed?(actor, :journal_entry) and
+      Ash.Changeset.get_argument(changeset, :document_type) == "finance.manual_journal_entry"
   end
 
   # Every accepted command records immutable provenance. Only allow the
@@ -116,6 +161,16 @@ defmodule Backfill.BookkeepingAccess do
   end
 
   def permits?(_, _, _), do: false
+
+  defp approval_action?(Invoice, :approve, changeset, id),
+    do: changeset.data.id == id and changeset.data.approval_status == :pending_approval
+
+  defp approval_action?(CanonicalVersion, :create_occurrence, changeset, id),
+    do:
+      Ash.Changeset.get_argument(changeset, :document_type) == "finance.invoice" and
+        Ash.Changeset.get_argument(changeset, :document_id) == id
+
+  defp approval_action?(_, _, _, _), do: false
 
   defp deposit_action?(Payment, :ingest, changeset, ids) do
     Ash.Changeset.get_attribute(changeset, :source_system) == "bank_transaction" and

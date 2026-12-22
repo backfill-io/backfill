@@ -69,6 +69,8 @@ defmodule Backfill.Actor do
           api_client_name: String.t() | nil,
           bookkeeping_operation:
             atom()
+            | {:summary_activity, module()}
+            | {:invoice_approve, String.t()}
             | {:invoice_deposit,
                %{txn_id: String.t(), invoice_id: String.t(), source_id: String.t()}}
             | nil,

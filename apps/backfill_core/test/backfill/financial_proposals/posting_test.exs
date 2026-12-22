@@ -6,6 +6,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Repo, TenantsFixtures}
   alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.FinancialProposals.{Posting, Workspace}
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, DocumentEdge}
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.{InvoiceEmailWorker, RunPoliciesWorker}
@@ -73,6 +74,49 @@ defmodule Backfill.FinancialProposals.PostingTest do
       income: income.id,
       customer: customer.id
     }
+  end
+
+  test "reloading after policy jobs compares posted lines with the approved forecast", ctx do
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
+    issue = Map.delete(invoice_request(ctx), "batch_id")
+
+    {:ok, batch} =
+      Workspace.changes(
+        ctx.actor,
+        batch.id,
+        %{"revision" => batch.revision, "changes" => [issue]},
+        "invoice"
+      )
+
+    payment = payment_request(ctx, hd(batch.items).id) |> Map.delete("batch_id")
+
+    {:ok, batch} =
+      Workspace.changes(
+        ctx.actor,
+        batch.id,
+        %{"revision" => batch.revision, "changes" => [payment]},
+        "payment"
+      )
+
+    selection = %{"revision" => batch.revision, "ids" => Enum.map(batch.items, & &1.id)}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    request = Map.put(selection, "fingerprint", preview.fingerprint)
+    assert {:ok, result} = Workspace.execute(ctx.actor, batch.id, request, "go")
+    assert Enum.all?(result.items, &(&1.message =~ "No current posted entry"))
+    for job <- jobs(ctx), do: assert(:ok = RunPoliciesWorker.perform(job))
+    assert {:ok, posted} = Workspace.show(ctx.actor, batch.id)
+    assert Enum.all?(posted.items, &(&1.message =~ "match the preview")), inspect(posted.items)
+    assert hd(posted.items).message =~ "Approved and paid"
+
+    invoice = hd(posted.items)
+    outcomes = %{invoice.id => %{"line_signature" => "different"}}
+
+    assert [mismatch] =
+             Repo.with_tenant(ctx.tenant_id, fn ->
+               Posting.annotate(ctx.tenant_id, [invoice], outcomes)
+             end)
+
+    assert mismatch.message =~ "differ from the preview"
   end
 
   for order <- [:asc, :desc] do

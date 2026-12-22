@@ -94,7 +94,23 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
     assert json_response(request(client, :post, path, key, body), 401)["code"] == "unauthorized"
   end
 
-  defp assert_route_authorization(route, record_type \\ "invoice") do
+  defp assert_route_authorization(route, record_type \\ "invoice")
+
+  # Human review never consults the API-client replay cache. Even a wildcard
+  # key with an exact cached result cannot substitute for the operator.
+  defp assert_route_authorization(%{plug: controller} = route, _)
+       when controller in [Api.Operator.SessionController, Api.Operator.BatchController] do
+    client = ApiClientsFixtures.api_client_fixture(%{scopes: ["*"]})
+    key = "operator-#{Ecto.UUID.generate()}"
+    path = Regex.replace(~r/:[a-z_]+/, route.path, Ecto.UUID.generate())
+    body = "{}"
+    seed_response(client, route.verb, path, key, body, Jason.encode!(%{"cached" => true}))
+    denied = request(client, route.verb, path, key, body)
+    assert json_response(denied, 401)["code"] == "unauthorized"
+    assert get_resp_header(denied, "idempotency-replayed") == []
+  end
+
+  defp assert_route_authorization(route, record_type) do
     grants = required_grants(route.plug, record_type)
     client = ApiClientsFixtures.api_client_fixture(%{scopes: ["banking:read"]})
     key = "route-#{Ecto.UUID.generate()}"

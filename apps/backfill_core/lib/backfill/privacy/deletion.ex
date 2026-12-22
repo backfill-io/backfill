@@ -17,6 +17,7 @@ defmodule Backfill.Privacy.Deletion do
   alias Ecto.Changeset
 
   @orphan_tables ~w(
+    proposal_batch_requests proposal_batches
     assistant_messages assistant_proposals assistant_conversations audit_logs
     batch_import_dedup digest_sends finance_bank_reconciliations
     finance_bank_transaction_rules finance_classes finance_locations finance_payment_methods

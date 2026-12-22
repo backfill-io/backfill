@@ -49,7 +49,9 @@ defmodule Backfill.Permissions do
     "files:read"
   ]
   @api_permissions @member_permissions ++ ["proposals:write"]
+  @member_permissions @member_permissions ++ ["proposals:review"]
   @accountant_permissions [
+    "proposals:review",
     "finance:read",
     "ledger:read",
     "ledger:write",
@@ -221,6 +223,10 @@ defmodule Backfill.Permissions do
     [
       %{key: "finance:read", description: "View financial data (invoices, transactions, etc.)"},
       %{key: "finance:write", description: "Create and modify financial data"},
+      %{
+        key: "proposals:review",
+        description: "Review changes within this person’s bookkeeping permissions"
+      },
       %{key: "proposals:write", description: "Submit and track this API client's own proposals"},
       %{key: "ledger:read", description: "View journal entries and ledger activity"},
       %{key: "ledger:write", description: "Create, update, and post journal entries"},

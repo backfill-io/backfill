@@ -5,8 +5,17 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
 
   import Ecto.Query
   alias Backfill.Domains.Finance
-  alias Backfill.{FinancialProposals, Permissions, Repo}
-  alias Backfill.FinancialProposals.{Deposit, Evidence, External, InvoiceImport, Journal}
+  alias Backfill.{FinancialProposals, Repo}
+
+  alias Backfill.FinancialProposals.{
+    Deposit,
+    Evidence,
+    External,
+    InvoiceImport,
+    Journal,
+    ReviewAccess
+  }
+
   alias Backfill.FinancialProposals.Workspace.Store
   alias Backfill.Matching.InvoiceMatcher
 
@@ -78,6 +87,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
       when map_size(change) == 2 do
     with true <- id in ids,
          {:ok, [%{status: :draft} = p]} <- Store.items(actor, [id], true),
+         true <- allowed?(actor, p.kind),
          {:ok, _} <- dismiss(actor, p) do
       {:ok, ids}
     else
@@ -88,7 +98,9 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
   def stage(actor, ids, %{"action" => "include", "id" => id} = change)
       when map_size(change) == 2 do
     with true <- Store.uuid?(id) and id not in ids,
-         {:ok, [%{origin: :api, status: :draft}]} <- Store.items(actor, [id], true) do
+         {:ok, [%{origin: :api, status: :draft} = p]} <- Store.items(actor, [id], true),
+         true <- allowed?(actor, p.kind),
+         false <- Store.claimed?(actor, id) do
       {:ok, ids ++ [id]}
     else
       _ -> @invalid
@@ -100,6 +112,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     key = "operator:" <> Ecto.UUID.generate()
 
     with true <- is_nil(payload["invoice_proposal_id"]) or payload["invoice_proposal_id"] in ids,
+         true <- allowed?(actor, @kinds[action]),
          true <- Map.drop(change, ~w(action payload evidence)) == %{},
          {:ok, item} <- create(actor, @kinds[action], change, key) do
       {:ok, ids ++ [item.id]}
@@ -112,7 +125,8 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
 
   def stage(_, _, _), do: @invalid
 
-  defp dismiss(actor, %{origin: :api} = p), do: FinancialProposals.dismiss(actor, p.id)
+  defp dismiss(actor, %{origin: :api} = p),
+    do: FinancialProposals.dismiss_workspace_item(actor, p.id)
 
   defp dismiss(actor, p),
     do: Finance.update_proposal(p, %{status: :dismissed}, FinancialProposals.opts(actor))
@@ -121,7 +135,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     do: External.stage_operator(actor, change, key)
 
   defp create(actor, kind, %{"payload" => input} = change, key) do
-    if map_size(change) == 2 and valid?(kind, input) and allowed?(actor, kind) do
+    if map_size(change) == 2 and valid?(kind, input) do
       Finance.create_proposal(
         %{
           tenant_id: actor.tenant.id,
@@ -140,10 +154,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     end
   end
 
-  def allowed?(actor, kind) when kind in [:bank_category, :bank_deposit],
-    do: Enum.all?(~w(banking:read banking:write), &Permissions.has_permission?(actor, &1))
-
-  def allowed?(_, _), do: true
+  defdelegate allowed?(actor, kind), to: ReviewAccess
 
   defp valid?(:journal_entry, %{"entry_date" => date, "currency" => "USD", "lines" => lines} = p) do
     Map.drop(p, ~w(entry_date memo currency lines)) == %{} and text?(p) and
@@ -268,7 +279,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
   end
 
   def apply_item(actor, %{origin: :api} = p),
-    do: FinancialProposals.approve(actor, p.id, p.digest)
+    do: FinancialProposals.approve_workspace_item(actor, p.id, p.digest)
 
   def apply_item(actor, %{origin: :operator} = p) do
     with {:ok, verified} <- Evidence.verify(p, actor),
@@ -292,6 +303,8 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
   defp commit(actor, %{kind: :payment} = p), do: Deposit.commit(p, actor)
 
   defp commit(actor, %{kind: :journal_entry} = p) do
+    actor = %{actor | bookkeeping_operation: :reviewed_journal}
+
     with {:ok, payload, result} <- Journal.prepare(actor, p.payload, p.command_key) do
       Journal.commit(%{p | payload: payload, result: result}, actor)
     end

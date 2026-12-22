@@ -15,8 +15,9 @@ defmodule Backfill.FinancialProposals.Preview do
   labels and identifiers belong to the human reviewer, never the submitter receipt.
   """
 
-  alias Backfill.{Actor, FinancialProposals, Permissions, Repo, Tenants}
+  alias Backfill.{Actor, FinancialProposals, Repo, Tenants}
   alias Backfill.FinancialProposals.Preview.{Ledger, References}
+  alias Backfill.FinancialProposals.ReviewAccess
   alias Backfill.LedgerCI.SnapshotTransaction
   alias Backfill.LedgerCI.TransitionPlanner.ReadSet
   alias Backfill.Money.Currency
@@ -25,9 +26,13 @@ defmodule Backfill.FinancialProposals.Preview do
 
   def build(%Actor{tenant: %{id: tenant_id}, user: %{id: _}} = actor, proposals)
       when is_list(proposals) and length(proposals) in 1..100 do
-    with true <- Permissions.has_permission?(actor, "finance:read"),
-         :ok <- FinancialProposals.can_write(actor, :api),
+    with :ok <- ReviewAccess.session(actor),
          true <- Enum.all?(proposals, &reviewable?(&1, tenant_id)),
+         true <-
+           Enum.all?(
+             proposals,
+             &(&1.kind not in @supported or ReviewAccess.allowed?(actor, &1.kind))
+           ),
          selected = MapSet.new(proposals, & &1.id),
          true <- MapSet.size(selected) == length(proposals) do
       read_snapshot(tenant_id, fn -> forecast(actor, proposals, selected) end)

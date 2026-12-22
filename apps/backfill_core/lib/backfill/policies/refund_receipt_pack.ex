@@ -16,6 +16,7 @@ defmodule Backfill.Policies.RefundReceiptPack do
 
   alias Backfill.Policies.CreditApplicationGuard
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.JournalParty
 
   import Backfill.Policies.PackHelpers
 
@@ -29,7 +30,7 @@ defmodule Backfill.Policies.RefundReceiptPack do
              "original_payment_currency"
            ),
          {:ok, account_map} <- resolve_account_codes(config, canonical_version),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version, account_map),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines} <- build_journal_lines(canonical_version, account_map),
          :ok <- validate_balance(lines) do
       {:ok,
@@ -55,13 +56,10 @@ defmodule Backfill.Policies.RefundReceiptPack do
     validate_required_slots(map, required_slots)
   end
 
-  defp build_journal_entry(canonical_version, _account_map) do
+  defp build_journal_entry(canonical_version, config) do
     entry_date = entry_date(canonical_version)
 
-    customer_name =
-      get_in(canonical_version.payload, ["customer", "name"]) ||
-        get_in(canonical_version.payload, ["customer_name"]) ||
-        "Unknown Customer"
+    customer_name = JournalParty.customer_name(canonical_version.payload, config)
 
     reason =
       get_in(canonical_version.payload, ["reason"]) ||

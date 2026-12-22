@@ -28,6 +28,7 @@ defmodule Backfill.Policies.IncomePack do
   @behaviour Backfill.Policies.Registry
 
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.JournalParty
 
   import Backfill.Policies.PackHelpers, except: [get_total_amount: 1]
 
@@ -36,7 +37,7 @@ defmodule Backfill.Policies.IncomePack do
     with :ok <- validate_canonical(canonical_version),
          {:ok, account_codes} <- resolve_account_codes(config),
          {:ok, resolved_codes} <- resolve_accounts(canonical_version, account_codes),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines} <- build_journal_lines(canonical_version, resolved_codes),
          :ok <- validate_balance(lines) do
       {:ok, %{entry: entry_attrs, lines: declare_valuation_basis(lines)}}
@@ -74,12 +75,10 @@ defmodule Backfill.Policies.IncomePack do
      }}
   end
 
-  defp build_journal_entry(canonical_version) do
+  defp build_journal_entry(canonical_version, config) do
     entry_date = entry_date(canonical_version)
 
-    customer_name =
-      get_in(canonical_version.payload, ["customer_name"]) ||
-        "Unknown Customer"
+    customer_name = JournalParty.customer_name(canonical_version.payload, config)
 
     category = get_in(canonical_version.payload, ["category"]) || "Income"
     description = get_in(canonical_version.payload, ["description"])

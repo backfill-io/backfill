@@ -96,6 +96,7 @@ defmodule Backfill.Policies.ExecutionInputs do
       posting_mode: enum(:posting_mode, field(policy, :posting_mode)),
       posting_rules: field_or(config, :posting_rules, []),
       item_cache: item_cache(assignments),
+      journal_party_name: field(config, :journal_party_name),
       dimension_definitions:
         config |> field_or(:dimension_definitions, []) |> normalize_dimensions(),
       exchange_rates: config |> field_or(:exchange_rates, []) |> normalize_rates(),

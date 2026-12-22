@@ -27,6 +27,7 @@ defmodule Backfill.Policies.CreditMemoPack do
   alias Backfill.Policies.CreditApplicationGuard
   alias Backfill.Policies.DimensionExtractor
   alias Backfill.Policies.Error.ConfigError
+  alias Backfill.Policies.JournalParty
   alias Decimal, as: D
 
   @impl true
@@ -39,7 +40,7 @@ defmodule Backfill.Policies.CreditMemoPack do
              "applied_document_currency"
            ),
          {:ok, account_map} <- resolve_account_codes(config),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version, account_map),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines} <- build_journal_lines(canonical_version, account_map, config),
          :ok <- validate_balance(lines) do
       {:ok,
@@ -55,11 +56,8 @@ defmodule Backfill.Policies.CreditMemoPack do
     validate_required_slots(map, ["ar"])
   end
 
-  defp build_journal_entry(canonical_version, _account_map) do
-    customer_name =
-      get_in(canonical_version.payload, ["customer", "name"]) ||
-        get_in(canonical_version.payload, ["customer_name"]) ||
-        "Unknown Customer"
+  defp build_journal_entry(canonical_version, config) do
+    customer_name = JournalParty.customer_name(canonical_version.payload, config)
 
     {:ok,
      %{

@@ -52,6 +52,21 @@ client.customers.list({ limit: 1 }, { query: { limit: 2 } });
 // @ts-expect-error options cannot replace a positional body
 client.customers.create({ name: "One" }, { body: { name: "Two" } });
 
+const book = await client.book.get(options);
+book.data.scopes satisfies string[];
+book.data.capabilities satisfies string[];
+book.data.invoice_approval_required satisfies boolean;
+const settlement = await client.invoices.getSettlement(id);
+settlement.data.balance_due satisfies string;
+const posted = await client.invoices.postDraft(
+  id,
+  { expected_updated_at: settlement.data.updated_at },
+  { idempotencyKey },
+);
+posted satisfies OperationResponse<"getInvoice">;
+// @ts-expect-error posting requires the reviewed invoice timestamp
+client.invoices.postDraft(id, {});
+
 const invoice = await client.invoices.approve(id, { idempotencyKey });
 invoice satisfies OperationResponse<"approveInvoice">;
 client.invoices.markPaid(invoice.id, options);
@@ -70,6 +85,8 @@ const report = await client.reports.getBalanceSheet(
   options,
 );
 report.balanced satisfies boolean;
+report.functional_currency satisfies string;
+report.comparison?.functional_currency satisfies string | undefined;
 // @ts-expect-error the as-of date is required
 client.reports.getBalanceSheet({});
 
@@ -103,6 +120,29 @@ pending.total_pending satisfies number;
 client.bankTransactions.listPending({ bank_account_id: id }, options);
 const matches = await client.bankTransactions.listMatches(id, options);
 for (const match of matches.data) match.confidence satisfies number;
+const deposit = {
+  invoice_id: id,
+  customer_id: "customer",
+  bank_account_id: "bank",
+  deposit_to_account_id: "cash",
+  currency: "USD",
+  amount: "125.00",
+  posted_at: "2026-07-24T12:00:00Z",
+  expected_invoice_updated_at: settlement.data.updated_at,
+} satisfies OperationBody<"applyInvoiceDeposit">;
+const receipt = await client.bankTransactions.applyPayment(id, deposit, {
+  idempotencyKey: "deposit-1",
+});
+receipt.object satisfies "bank_invoice_payment";
+receipt.data.bank_transaction_id satisfies string;
+// @ts-expect-error applying a deposit requires a key
+client.bankTransactions.applyPayment(id, deposit);
+client.bankTransactions.applyPayment(
+  id,
+  // @ts-expect-error only USD deposits are supported
+  { ...deposit, currency: "EUR" },
+  { idempotencyKey: "deposit-2" },
+);
 const batch = await client.bankTransactions.batchCategorize(
   { transactions: [{ id, action: "exclude" }] },
   { idempotencyKey },

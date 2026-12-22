@@ -616,7 +616,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
               "409" => "Draft changed, requires separate approval, or posting conflicted"
             },
             success_description: "Approved invoice",
-            success_schema: record_envelope("invoice", invoice_record_schema())
+            success_schema:
+              record_envelope("invoice", %{"$ref" => "#/components/schemas/InvoiceRecord"})
           )
       },
       "/v1/reports/trial_balance" => %{

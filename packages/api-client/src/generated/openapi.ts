@@ -2641,6 +2641,38 @@ export interface Components {
 export type ComponentSchemas = Components["schemas"];
 
 export interface OperationMap {
+  applyInvoiceDeposit: {
+    method: "POST";
+    path: "/v1/bank/transactions/{id}/apply_payment";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: {
+      amount: string;
+      bank_account_id: string;
+      currency: "USD";
+      customer_id: string;
+      deposit_to_account_id: string;
+      expected_invoice_updated_at: string;
+      invoice_id: string;
+      posted_at: string;
+    };
+    response: {
+      data: {
+        amount: string;
+        bank_transaction_id: string;
+        currency: string;
+        invoice_id: string;
+      };
+      id: string;
+      object: "bank_invoice_payment";
+    };
+  };
+
   approveCreditMemo: {
     method: "POST";
     path: "/v1/credit_memos/{id}/approve";
@@ -3854,6 +3886,7 @@ export interface OperationMap {
           rows: Array<ComponentSchemas["ReportRow"]>;
           total: string;
         }>;
+        functional_currency: string;
         liability_sections: Record<string, {
           rows: Array<ComponentSchemas["ReportRow"]>;
           total: string;
@@ -3870,6 +3903,7 @@ export interface OperationMap {
         rows: Array<ComponentSchemas["ReportRow"]>;
         total: string;
       }>;
+      functional_currency: string;
       liability_sections: Record<string, {
         rows: Array<ComponentSchemas["ReportRow"]>;
         total: string;
@@ -3961,6 +3995,25 @@ export interface OperationMap {
     };
   };
 
+  getBook: {
+    method: "GET";
+    path: "/v1/book";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: {
+        capabilities: Array<string>;
+        functional_currency: string;
+        invoice_approval_required: boolean;
+        name: string;
+        scopes: Array<string>;
+      };
+      id: string;
+      object: "book";
+    };
+  };
+
   getCashFlow: {
     method: "GET";
     path: "/v1/reports/cash_flow";
@@ -4000,6 +4053,7 @@ export interface OperationMap {
           }>;
           total: string;
         };
+        functional_currency: string;
         investing: {
           rows: Array<{
             account_code: string | null;
@@ -4069,6 +4123,7 @@ export interface OperationMap {
         }>;
         total: string;
       };
+      functional_currency: string;
       investing: {
         rows: Array<{
           account_code: string | null;
@@ -4244,6 +4299,7 @@ export interface OperationMap {
           rows: Array<ComponentSchemas["ReportRow"]>;
           total: string;
         };
+        functional_currency: string;
         gross_profit: string;
         income: {
           rows: Array<ComponentSchemas["ReportRow"]>;
@@ -4271,6 +4327,7 @@ export interface OperationMap {
         rows: Array<ComponentSchemas["ReportRow"]>;
         total: string;
       };
+      functional_currency: string;
       gross_profit: string;
       income: {
         rows: Array<ComponentSchemas["ReportRow"]>;
@@ -4306,6 +4363,31 @@ export interface OperationMap {
       data: ComponentSchemas["InvoiceRecord"];
       id: string;
       object: "invoice";
+    };
+  };
+
+  getInvoiceSettlement: {
+    method: "GET";
+    path: "/v1/invoices/{id}/settlement";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: {
+        amount_paid: string;
+        approval_status: string;
+        balance_due: string;
+        currency: string;
+        customer_id: string | null;
+        document_number: string | null;
+        payment_status: string | null;
+        total_amount: string;
+        updated_at: string;
+      };
+      id: string;
+      object: "invoice_settlement";
     };
   };
 
@@ -4447,6 +4529,7 @@ export interface OperationMap {
         as_of_date: string;
         balanced: boolean;
         dimensions?: Record<string, string>;
+        functional_currency: string;
         object: "report";
         report_type: "trial_balance";
         rows: Array<{
@@ -4466,6 +4549,7 @@ export interface OperationMap {
         };
       };
       dimensions?: Record<string, string>;
+      functional_currency: string;
       object: "report";
       report_type: "trial_balance";
       rows: Array<{
@@ -5277,6 +5361,26 @@ export interface OperationMap {
     };
   };
 
+  postInvoiceDraft: {
+    method: "POST";
+    path: "/v1/invoices/{id}/post";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key"?: string;
+    };
+    body: {
+      expected_updated_at: string;
+    };
+    response: {
+      data: ComponentSchemas["InvoiceRecord"];
+      id: string;
+      object: "invoice";
+    };
+  };
+
   queryDatasetData: {
     method: "GET";
     path: "/v1/datasets/{id}/data";
@@ -5998,6 +6102,7 @@ export const resourceOperations = {
     sync: "syncBankAccount",
   },
   bankTransactions: {
+    applyPayment: "applyInvoiceDeposit",
     batchCategorize: "batchCategorizeBankTransactions",
     categorize: "categorizeBankTransaction",
     get: "getBankTransaction",
@@ -6020,6 +6125,9 @@ export const resourceOperations = {
     get: "getBillPayment",
     list: "listBillPayments",
     update: "updateBillPayment",
+  },
+  book: {
+    get: "getBook",
   },
   creditMemos: {
     approve: "approveCreditMemo",
@@ -6070,8 +6178,10 @@ export const resourceOperations = {
     create: "createInvoice",
     delete: "deleteInvoice",
     get: "getInvoice",
+    getSettlement: "getInvoiceSettlement",
     list: "listInvoices",
     markPaid: "markPaidInvoice",
+    postDraft: "postInvoiceDraft",
     reject: "rejectInvoice",
     submit: "submitInvoice",
     update: "updateInvoice",
@@ -6199,6 +6309,7 @@ export abstract class GeneratedResources<Groups extends Record<ResourceName, unk
   get bankTransactions() { return this.bindResource("bankTransactions"); }
   get bankTransfers() { return this.bindResource("bankTransfers"); }
   get billPayments() { return this.bindResource("billPayments"); }
+  get book() { return this.bindResource("book"); }
   get creditMemos() { return this.bindResource("creditMemos"); }
   get customers() { return this.bindResource("customers"); }
   get datasets() { return this.bindResource("datasets"); }
@@ -6248,6 +6359,7 @@ export const operationAliases = {
 } as const satisfies Record<string, OperationId>;
 
 export const operations = {
+  applyInvoiceDeposit: { method: "POST", path: "/v1/bank/transactions/{id}/apply_payment", idempotency: "required", body: "required" },
   approveCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/approve", idempotency: "optional" },
   approveExpense: { method: "POST", path: "/v1/expenses/{id}/approve", idempotency: "optional" },
   approveInvoice: { method: "POST", path: "/v1/invoices/{id}/approve", idempotency: "optional" },
@@ -6317,6 +6429,7 @@ export const operations = {
   getBankTransaction: { method: "GET", path: "/v1/bank/transactions/{id}" },
   getBankTransfer: { method: "GET", path: "/v1/bank_transfers/{id}" },
   getBillPayment: { method: "GET", path: "/v1/bill_payments/{id}" },
+  getBook: { method: "GET", path: "/v1/book" },
   getCashFlow: { method: "GET", path: "/v1/reports/cash_flow", query: "required" },
   getCreditMemo: { method: "GET", path: "/v1/credit_memos/{id}" },
   getCustomer: { method: "GET", path: "/v1/customers/{id}" },
@@ -6325,6 +6438,7 @@ export const operations = {
   getExpense: { method: "GET", path: "/v1/expenses/{id}" },
   getIncomeStatement: { method: "GET", path: "/v1/reports/income_statement", query: "required" },
   getInvoice: { method: "GET", path: "/v1/invoices/{id}" },
+  getInvoiceSettlement: { method: "GET", path: "/v1/invoices/{id}/settlement" },
   getItem: { method: "GET", path: "/v1/items/{id}" },
   getJournalEntry: { method: "GET", path: "/v1/journal_entries/{id}" },
   getPayment: { method: "GET", path: "/v1/payments/{id}" },
@@ -6365,6 +6479,7 @@ export const operations = {
   listVendors: { method: "GET", path: "/v1/vendors", query: "optional" },
   listWebhookEndpoints: { method: "GET", path: "/v1/webhook_endpoints", query: "optional" },
   markPaidInvoice: { method: "POST", path: "/v1/invoices/{id}/mark_paid", idempotency: "optional" },
+  postInvoiceDraft: { method: "POST", path: "/v1/invoices/{id}/post", idempotency: "optional", body: "required" },
   queryDatasetData: { method: "GET", path: "/v1/datasets/{id}/data", query: "optional" },
   reconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/reconcile", idempotency: "optional" },
   rejectCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/reject", idempotency: "optional" },

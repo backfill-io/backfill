@@ -9,8 +9,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const methodOverrides = {
+  applyInvoiceDeposit: "applyPayment",
+  getInvoiceSettlement: "getSettlement",
   listPendingBankTransactions: "listPending",
   listBankTransactionMatches: "listMatches",
+  postInvoiceDraft: "postDraft",
   updateJournalEntryMemo: "updateMemo",
   queryDatasetData: "query",
 };

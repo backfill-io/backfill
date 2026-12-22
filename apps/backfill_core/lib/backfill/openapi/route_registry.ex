@@ -46,6 +46,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   alias Backfill.OpenAPI.JournalEntry
   alias Backfill.OpenAPI.Proposal
   alias Backfill.OpenAPI.Records
+  alias Backfill.OpenAPI.Summary
 
   @type operation :: :index | :show | :create | :update | :delete
 
@@ -219,7 +220,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "Invoices",
         projection_entry_opts(CanonicalInvoiceContract, InvoiceProjections,
           custom_actions:
-            document_lifecycle_actions() ++
+            document_lifecycle_actions(invoice_approval_body()) ++
               [
                 custom_action("mark_paid", "Mark a draft invoice paid"),
                 custom_action(
@@ -532,10 +533,27 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     }
   end
 
-  defp document_lifecycle_actions do
+  def approval_revision,
+    do: %{
+      "type" => "string",
+      "pattern" => "^[0-9a-f]{64}$",
+      "example" => String.duplicate("a", 64)
+    }
+
+  defp invoice_approval_body do
+    %{"type" => "object", "properties" => %{"expected_revision" => approval_revision()}}
+    |> json_request_body()
+    |> Map.put("required", false)
+    |> Map.put(
+      "description",
+      "Operator keys with receivables:approve require the reviewed invoice's approval_revision as expected_revision and an Idempotency-Key. Broad writers may omit both. A changed review returns 409."
+    )
+  end
+
+  defp document_lifecycle_actions(approval_body \\ nil) do
     [
       custom_action("submit", "Submit a document for approval"),
-      custom_action("approve", "Approve a pending document"),
+      custom_action("approve", "Approve a pending document", :post, request_body: approval_body),
       custom_action("reject", "Reject a pending document"),
       custom_action("void", "Void a document")
     ]
@@ -552,6 +570,14 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   @spec manual_paths() :: map()
   def manual_paths do
     %{
+      "/v1/access" => %{
+        "get" =>
+          secured_operation("Access", "Check this key's profile and capabilities", "getAccess",
+            authorization_note: "Any valid API key. No financial read grant is required.",
+            success_description: "Fixed access flags and optional reader settings",
+            success_schema: Summary.access()
+          )
+      },
       "/v1/book" => %{
         "get" =>
           secured_operation(
@@ -1013,6 +1039,24 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           )
       }
     }
+    |> Map.merge(summary_paths())
+  end
+
+  defp summary_paths do
+    for {path, operation_id, title, scope, params, schema} <- Summary.routes(), into: %{} do
+      operation =
+        secured_operation("Summary", title, operation_id,
+          required_scopes: [scope],
+          scope_mode: "exact",
+          authorization_note: "Requires the private_agent profile and the exact grant.",
+          parameters: params,
+          success_description: "Reduced financial data with fixed fields",
+          success_schema: schema,
+          additional_errors: %{"500" => "Unable to prepare summary"}
+        )
+
+      {path, %{"get" => operation}}
+    end
   end
 
   @doc "Common pagination and sort parameters for collection endpoints."
@@ -1142,7 +1186,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
 
   defp manual_authorization_note("Proposals") do
     "Requires an explicit proposals:write grant. Only the submitting API client can check status. " <>
-      "A human reviewer must apply or dismiss the proposal in the Inbox."
+      "A human reviewer must apply or dismiss it in the Inbox or a review batch."
   end
 
   defp manual_authorization_note(_tag), do: nil

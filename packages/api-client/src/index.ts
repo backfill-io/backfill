@@ -113,7 +113,11 @@ export type ResourceOptions<
 };
 
 type ResourceArguments<K extends OperationId, H extends HeaderValues> = [
-  ...([OperationPathParams<K>] extends [EmptyRecord] ? [] : [id: string]),
+  ...([OperationPathParams<K>] extends [EmptyRecord]
+    ? []
+    : OperationPathParams<K> extends { item_id: string }
+      ? [id: string, itemId: string]
+      : [id: string]),
   ...(Descriptor<K> extends { query: "required" }
     ? [query: OperationQuery<K>]
     : Descriptor<K> extends { query: "optional" }
@@ -205,20 +209,37 @@ export class BackfillApiError extends Error {
 }
 
 export class BackfillApiClient extends GeneratedResources<ApiResources> {
-  private readonly baseUrl: string;
-  private readonly defaultHeaders: Record<string, string>;
-  private readonly fetchImpl: typeof fetch | undefined;
-  private readonly token: string;
+  readonly #transport: BackfillApiClientOptions;
 
   constructor(options: BackfillApiClientOptions) {
     super();
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    const baseUrl = normalizeBaseUrl(options.baseUrl);
     if (typeof options.token !== "string" || !options.token.trim()) {
       throw new TypeError("token must not be blank");
     }
-    this.defaultHeaders = { ...options.headers };
-    this.fetchImpl = options.fetch;
-    this.token = options.token.trim();
+    this.#transport = {
+      baseUrl,
+      headers: { ...options.headers },
+      fetch: options.fetch,
+      token: options.token.trim(),
+    };
+  }
+
+  /** Native login is available without configuring a separate API key. */
+  static createOperatorSession(
+    options: Pick<BackfillApiClientOptions, "baseUrl" | "fetch">,
+    body: OperationBody<"createOperatorSession">,
+    signal?: AbortSignal,
+  ): Promise<OperationResponse<"createOperatorSession">> {
+    const { method, path } = operations.createOperatorSession;
+    return BackfillApiClient.send(
+      { baseUrl: normalizeBaseUrl(options.baseUrl), fetch: options.fetch },
+      method,
+      path,
+      { body, signal },
+      "unsupported",
+      "native",
+    );
   }
 
   // Replace the inherited getter on first use. Detached methods keep their client.
@@ -270,9 +291,11 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
   ): Promise<unknown> {
     const operation = operations[id];
     let index = 0;
-    const path = operation.path.includes("{id}")
-      ? { id: args[index++] }
-      : undefined;
+    const path = operation.path.includes("{item_id}")
+      ? { id: args[index++], item_id: args[index++] }
+      : operation.path.includes("{id}")
+        ? { id: args[index++] }
+        : undefined;
     const query =
       "query" in operation
         ? (args[index++] as RawRequestOptions["query"])
@@ -310,11 +333,13 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
   ): Promise<unknown> {
     const operation = operations[id];
     const path = interpolatePath(operation.path, options.path);
-    return this.send(
+    return BackfillApiClient.send(
+      this.#transport,
       operation.method,
       path,
       { ...options, binary: "binary" in operation && operation.binary },
       "idempotency" in operation ? operation.idempotency : "unsupported",
+      "authentication" in operation ? operation.authentication : "api",
     );
   }
 
@@ -323,20 +348,39 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
     path: string,
     options: RawRequestOptions = {},
   ): Promise<T> {
-    return this.send(method, path, options, "optional");
+    return BackfillApiClient.send(
+      this.#transport,
+      method,
+      path,
+      options,
+      "optional",
+      "api",
+    );
   }
 
-  private async send<T>(
+  private static async send<T>(
+    transport: Omit<BackfillApiClientOptions, "token"> & { token?: string },
     method: string,
     path: string,
     options: RawRequestOptions,
     idempotency: "required" | "optional" | "unsupported",
+    authentication: "api" | "operator" | "native",
   ): Promise<T> {
     // Concatenating an unprefixed path can change the host receiving the token.
     if (!path.startsWith("/")) {
       throw new TypeError("Request paths must begin with /");
     }
-    const url = new URL(`${this.baseUrl}${path}`);
+    const url = new URL(`${transport.baseUrl}${path}`);
+    if (
+      authentication !== "api" &&
+      url.protocol !== "https:" &&
+      !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+      !url.hostname.endsWith(".localhost")
+    ) {
+      throw new TypeError(
+        "Operator login and review require HTTPS or localhost",
+      );
+    }
 
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value === undefined || value === null) continue;
@@ -359,9 +403,18 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
           ? "text/csv, application/json"
           : "application/json",
     });
-    applyHeaders(headers, this.defaultHeaders);
+    if (transport.headers) applyHeaders(headers, transport.headers);
     if (options.headers) applyHeaders(headers, options.headers);
-    headers.set("Authorization", `Bearer ${this.token}`);
+    if (authentication === "native") {
+      headers.delete("Authorization");
+    } else {
+      const operator = transport.token?.startsWith("bfo_");
+      if (operator !== (authentication === "operator"))
+        throw new TypeError(
+          "Use an operator session only with proposal batch and logout methods",
+        );
+      headers.set("Authorization", `Bearer ${transport.token}`);
+    }
 
     if (options.idempotencyKey !== undefined) {
       applyHeaders(headers, { "Idempotency-Key": options.idempotencyKey });
@@ -376,6 +429,12 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
     }
 
     const init: RequestInit = { headers, method };
+    if (authentication !== "api") {
+      headers.delete("Cookie");
+      init.credentials = "omit";
+      init.cache = "no-store";
+      init.redirect = "error";
+    }
     if (options.signal !== undefined) init.signal = options.signal;
 
     if (options.body !== undefined) {
@@ -388,7 +447,7 @@ export class BackfillApiClient extends GeneratedResources<ApiResources> {
     }
 
     // Read the global lazily and never pass the client as the fetch receiver.
-    const { fetchImpl } = this;
+    const { fetch: fetchImpl } = transport;
     const response = await (fetchImpl
       ? fetchImpl(url, init)
       : globalThis.fetch(url, init));

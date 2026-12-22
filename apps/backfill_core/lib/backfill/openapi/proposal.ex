@@ -19,10 +19,7 @@ defmodule Backfill.OpenAPI.Proposal do
 
   def input_schema do
     %{
-      "oneOf" => [
-        submission("import_invoice", invoice(), ["application/pdf"]),
-        submission("record_payment", payment(), ["image/png", "image/jpeg"])
-      ],
+      "oneOf" => submissions(),
       "example" => %{
         "action" => "import_invoice",
         "batch_id" => "june",
@@ -50,6 +47,29 @@ defmodule Backfill.OpenAPI.Proposal do
         ]
       }
     }
+  end
+
+  defp submissions do
+    [
+      submission("import_invoice", invoice(), ["application/pdf"]),
+      submission("record_payment", payment(), ["image/png", "image/jpeg"])
+    ]
+  end
+
+  def batch_submissions do
+    Enum.map(submissions(), fn schema ->
+      schema = update_in(schema["properties"], &Map.delete(&1, "batch_id"))
+
+      if schema["properties"]["action"]["enum"] == ["record_payment"] do
+        put_in(
+          schema,
+          ["properties", "payload", "description"],
+          "Reference one existing invoice or the ID of an invoice item in this batch."
+        )
+      else
+        schema
+      end
+    end)
   end
 
   defp submission(action, payload, content_types) do
@@ -161,7 +181,7 @@ defmodule Backfill.OpenAPI.Proposal do
       "action" => %{"type" => "string", "enum" => ~w(import_invoice record_payment)},
       "batch_id" => %{"type" => ["string", "null"]},
       "status" => %{"type" => "string", "enum" => ~w(pending_review applied dismissed)},
-      "inbox_task_id" => @uuid,
+      "inbox_task_id" => %{"type" => ["string", "null"], "format" => "uuid"},
       "document_id" => %{"type" => ["string", "null"], "format" => "uuid"}
     })
   end

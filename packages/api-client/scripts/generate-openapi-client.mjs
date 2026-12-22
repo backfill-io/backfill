@@ -10,10 +10,19 @@ import { fileURLToPath } from "node:url";
 
 const methodOverrides = {
   applyInvoiceDeposit: "applyPayment",
+  changeProposalBatch: "change",
+  createOperatorSession: "createSession",
+  createProposalBatch: "create",
+  deleteOperatorSession: "deleteSession",
+  executeProposalBatch: "execute",
   getInvoiceSettlement: "getSettlement",
+  getProposalBatch: "get",
+  getProposalBatchEvidence: "getEvidence",
+  listProposalBatchInbox: "inbox",
   listPendingBankTransactions: "listPending",
   listBankTransactionMatches: "listMatches",
   postInvoiceDraft: "postDraft",
+  previewProposalBatch: "preview",
   updateJournalEntryMemo: "updateMemo",
   queryDatasetData: "query",
 };
@@ -188,6 +197,7 @@ ${operations.map(renderOperationDescriptor).join("\n")}
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
     binary?: true;
+    authentication?: "native" | "operator";
     idempotency?: "optional" | "required";
     query?: "optional" | "required";
     body?: "optional" | "required";
@@ -220,6 +230,12 @@ function collectOperations(spec) {
       operations.push({
         method,
         operationId: operation.operationId,
+        authentication:
+          operation.security?.length === 0
+            ? "native"
+            : operation.security?.some((scheme) => scheme.OperatorSession)
+              ? "operator"
+              : undefined,
         previousId: operation["x-backfill-previous-operation-id"],
         deprecated: operation.deprecated,
         path: apiPath,
@@ -276,13 +292,18 @@ function collectResources(operations) {
     if (ids.has(operationId))
       throw new Error(`Duplicate operation ID: ${operationId}`);
     ids.add(operationId);
-    // Positional methods take at most one ID. Never drop a new path parameter.
+    // Keep resource argument order in sync with the client.
     const params = operation.path.match(/\{[^}]+\}/g) ?? [];
     if (
       params.length !== operation.pathParams.length ||
-      params.length > 1 ||
-      (params.length &&
-        (params[0] !== "{id}" || operation.pathParams[0].name !== "id"))
+      params.some((param, index) => {
+        const expected = ["id", "item_id"][index];
+        return (
+          !expected ||
+          param !== `{${expected}}` ||
+          operation.pathParams[index].name !== expected
+        );
+      })
     )
       throw new Error(
         `Unsupported resource path parameters: ${operation.path}`,
@@ -336,6 +357,8 @@ function renderOperationDescriptor(operation) {
     `path: ${JSON.stringify(operation.path)}`,
   ];
   if (operation.binary) fields.push("binary: true");
+  if (operation.authentication)
+    fields.push(`authentication: "${operation.authentication}"`);
   const key = operation.headerParams.find(
     (param) => param.name?.toLowerCase() === "idempotency-key",
   );

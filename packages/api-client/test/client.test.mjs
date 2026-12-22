@@ -18,6 +18,66 @@ function clientWith(fetch, headers) {
   });
 }
 
+test("operator login strips inherited credentials and review uses only the short session", async () => {
+  const login = {
+    tenant_id: "company",
+    email: "review@example.test",
+    password: "fixture",
+  };
+  const token = "bfo_fixture";
+  const config = {
+    baseUrl: "https://example.test/team",
+    fetch(url, init) {
+      assert.equal(init.redirect, "error");
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.headers.has("Cookie"), false);
+      if (init.method === "POST") {
+        assert.equal(url.pathname, "/team/v1/operator/session");
+        assert.equal(init.headers.has("Authorization"), false);
+        assert.deepEqual(JSON.parse(init.body), login);
+        return Response.json({ data: { token } }, { status: 201 });
+      }
+      assert.equal(init.headers.get("Authorization"), `Bearer ${token}`);
+      return Response.json(url.pathname);
+    },
+  };
+  const session = await BackfillApiClient.createOperatorSession(config, login);
+  const client = new BackfillApiClient({
+    ...config,
+    token: "api-key",
+    headers: { Authorization: "other", Cookie: "cookie" },
+  });
+  assert.deepEqual(await client.operator.createSession(login), session);
+  await assert.rejects(client.proposalBatches.list(), /operator session/);
+  const reviewer = new BackfillApiClient({
+    ...config,
+    token: session.data.token,
+  });
+  assert.equal(
+    await reviewer.proposalBatches.getEvidence("one/a", "two/b"),
+    "/team/v1/proposal_batches/one%2Fa/evidence/two%2Fb",
+  );
+  await assert.rejects(reviewer.proposalBatches.getEvidence("one"), /item_id/);
+  await assert.rejects(reviewer.accounts.list(), /operator session/);
+  await assert.rejects(reviewer.request("GET", "/other"), /operator session/);
+  await assert.rejects(
+    reviewer.proposalBatches.execute("one", {}),
+    /Idempotency-Key/,
+  );
+  assert.equal(
+    await reviewer.operator.deleteSession(),
+    "/team/v1/operator/session",
+  );
+  await assert.rejects(
+    BackfillApiClient.createOperatorSession(
+      { ...config, baseUrl: "http://example.test" },
+      login,
+    ),
+    /HTTPS/,
+  );
+});
+
 test("constructor rejects malformed or ambiguous base URLs before fetch", () => {
   for (const baseUrl of [
     undefined,

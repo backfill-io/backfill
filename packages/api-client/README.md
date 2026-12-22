@@ -77,10 +77,21 @@ The earlier singular IDs and
 `operationAliases` maps those names to the current OpenAPI IDs. Use current
 IDs when indexing `operations` or the generated types.
 
+## Access and proposal review
+
+Check key permissions with `client.access.get()`. Use `client.summary` for
+restricted reports and activity. The `proposals:write` grant lets a client
+submit invoices and payments for review and check their status.
+
+For human review, use `BackfillApiClient.createOperatorSession` and
+`client.proposalBatches`. Show the preview before executing the same selection
+with its fingerprint. Keep credentials and evidence out of logs.
+
 ## Requests and errors
 
 Per-request headers override constructor defaults case-insensitively.
-The configured token always supplies the Authorization header. For writes
+Operator sign-in omits the Authorization header. Other requests use the
+configured token. For writes
 that support idempotency, send a single key through `idempotencyKey` or an
 `Idempotency-Key` header. The client rejects conflicting keys, blanks and
 keys outside the server limit of 1–255 visible ASCII characters. Keys on

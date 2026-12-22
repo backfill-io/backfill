@@ -289,7 +289,13 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       assert payment["x-backfill-restricted-scopes"] ==
                ~w(finance:read banking:read banking:apply_payment)
 
-      refute paths["/v1/invoices/{id}/approve"]["post"]["x-backfill-restricted-scopes"]
+      approve = paths["/v1/invoices/{id}/approve"]["post"]
+      assert approve["x-backfill-restricted-scopes"] == ~w(finance:read receivables:approve)
+      assert approve["requestBody"]["required"] == false
+
+      assert approve["requestBody"]["content"]["application/json"]["schema"]["properties"][
+               "expected_revision"
+             ]["pattern"] == "^[0-9a-f]{64}$"
 
       for method <- ~w(put delete) do
         operation = paths["/v1/items/{id}"][method]
@@ -334,6 +340,79 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
              ]
 
       refute Enum.any?(Map.keys(paths), &String.starts_with?(&1, "/v1/extensions"))
+    end
+
+    test "only human sessions can review batches and login cannot be replayed", %{conn: conn} do
+      spec = conn |> get("/openapi.json") |> json_response(200)
+      assert spec["components"]["securitySchemes"]["OperatorSession"]["scheme"] == "bearer"
+      paths = spec["paths"]
+      session = paths["/v1/operator/session"]
+      assert session["post"]["security"] == []
+      assert session["post"]["parameters"] == []
+      assert session["delete"]["security"] == [%{"OperatorSession" => []}]
+
+      for {"/v1/proposal_batches" <> suffix, methods} <- paths, {verb, op} <- methods do
+        assert op["security"] == [%{"OperatorSession" => []}]
+        refute Map.has_key?(op, "x-backfill-required-scopes")
+        key = Enum.find(op["parameters"], &(&1["name"] == "Idempotency-Key"))
+
+        if verb == "post" and suffix != "/{id}/preview" do
+          assert key["required"]
+        else
+          refute key
+        end
+      end
+    end
+
+    test "summary contracts constrain exact grants, dates and disclosed fields", %{conn: conn} do
+      root = conn |> get("/openapi.json") |> json_response(200) |> ExJsonSchema.Schema.resolve()
+      paths = root.schema["paths"]
+      assert paths["/v1/access"]["get"]["security"] == [%{"BearerAuth" => []}]
+
+      for {"/v1/summary/" <> name, %{"get" => op}} <- paths do
+        scope =
+          if String.starts_with?(name, "reports/"),
+            do: "reports:summary",
+            else: "finance:activity"
+
+        assert op["x-backfill-required-scopes"] == [scope]
+        assert op["x-backfill-scope-mode"] == "exact"
+
+        assert op["responses"]["200"]["content"]["application/json"]["schema"][
+                 "additionalProperties"
+               ] == false
+
+        names = for param <- op["parameters"], param["required"], do: param["name"]
+
+        if name in ~w(reports/balance_sheet reports/trial_balance) do
+          assert names == ["as_of_date"]
+        else
+          assert names == ["start_date", "end_date"]
+        end
+      end
+
+      schema =
+        paths["/v1/summary/activity/journals"]["get"]["responses"]["200"]["content"][
+          "application/json"
+        ]["schema"]
+
+      item = schema["properties"]["data"]["items"]
+      journal = %{"row" => 1, "available" => false, "date" => "2026-06-30", "status" => "draft"}
+      assert ExJsonSchema.Validator.valid_fragment?(root, item, journal)
+
+      refute ExJsonSchema.Validator.valid_fragment?(
+               root,
+               item,
+               Map.put(journal, "id", @example_uuid)
+             )
+
+      refute ExJsonSchema.Validator.valid_fragment?(
+               root,
+               item,
+               Map.put(journal, "memo", "sensitive")
+             )
+
+      refute ExJsonSchema.Validator.valid_fragment?(root, item, %{journal | "available" => true})
     end
 
     test "proposals expose only submission and status for the explicitly scoped client", %{

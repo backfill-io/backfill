@@ -1695,6 +1695,182 @@ export interface Components {
       settled_at?: string;
       status?: "pending" | "completed" | "failed" | "refunded" | "void";
     };
+    ProposalBatch: {
+      id: string;
+      items: Array<ComponentSchemas["ProposalBatchItem"]>;
+      resume?: {
+        fingerprint: string;
+        ids: NonEmptyArray<string>;
+        revision: number;
+      } | null;
+      revision: number;
+      title: string;
+    };
+    ProposalBatchChange: {
+      action: "import_invoice";
+      evidence: [{
+        base64_content: string;
+        content_type: "application/pdf";
+        filename: string;
+      }];
+      id?: never;
+      payload: {
+        currency: string;
+        customer_id: string;
+        document_date: string;
+        document_number: string;
+        due_date: string;
+        lines: NonEmptyArray<{
+          account_id: string;
+          amount: string;
+          description: string;
+          quantity?: never;
+          unit_price?: never;
+        } | {
+          account_id: string;
+          amount: string;
+          description: string;
+          quantity: string;
+          unit_price: string;
+        }>;
+        total_amount: string;
+      };
+    } | {
+      action: "record_payment";
+      evidence: [{
+        base64_content: string;
+        content_type: "image/png" | "image/jpeg";
+        filename: string;
+      }];
+      id?: never;
+      payload: {
+        amount: string;
+        currency: string;
+        deposit_account_id: string;
+        invoice_id?: string;
+        invoice_proposal_id?: string;
+        payment_date: string;
+        reference?: string;
+      } & ({
+        invoice_id: string;
+        invoice_proposal_id?: never;
+      } | {
+        invoice_id?: never;
+        invoice_proposal_id: string;
+      });
+    } | {
+      action: "include";
+      evidence?: never;
+      id: string;
+      payload?: never;
+    } | {
+      action: "dismiss";
+      evidence?: never;
+      id: string;
+      payload?: never;
+    } | {
+      action: "create_journal";
+      evidence?: never;
+      id?: never;
+      payload: {
+        currency: "USD";
+        entry_date: string;
+        lines: AtLeastTwo<{
+          account_id: string;
+          credit_amount?: string;
+          debit_amount?: string;
+          memo?: string;
+        } & ({
+          credit_amount?: never;
+          debit_amount: string;
+        } | {
+          credit_amount: string;
+          debit_amount?: never;
+        })>;
+        memo?: string;
+      };
+    } | {
+      action: "apply_deposit";
+      evidence?: never;
+      id?: never;
+      payload: {
+        amount: string;
+        bank_account_id: string;
+        bank_transaction_id: string;
+        currency: "USD";
+        customer_id: string;
+        deposit_to_account_id: string;
+        invoice_id?: string;
+        invoice_proposal_id?: string;
+        posted_at: string;
+      } & ({
+        invoice_id: string;
+        invoice_proposal_id?: never;
+      } | {
+        invoice_id?: never;
+        invoice_proposal_id: string;
+      });
+    } | {
+      action: "categorize";
+      evidence?: never;
+      id?: never;
+      payload: {
+        amount: string;
+        bank_account_id: string;
+        bank_transaction_id: string;
+        currency: "USD";
+        expense_account_id: string;
+        posted_at: string;
+      };
+    };
+    ProposalBatchItem: {
+      action: "import_invoice" | "record_payment" | "create_journal" | "apply_deposit" | "categorize";
+      document_id?: string | null;
+      evidence?: {
+        content_type: string;
+        filename: string;
+        sha256: string;
+      } | null;
+      id: string;
+      message?: string | null;
+      payload: Record<string, unknown>;
+      revision: string;
+      status: "pending_review" | "applied" | "dismissed" | "failed" | "held";
+    };
+    ProposalBatchPreview: {
+      fingerprint: string;
+      items: Array<{
+        blockers: Array<string>;
+        checks: Record<string, "passed" | "failed">;
+        credits: string;
+        currency: string;
+        debits: string;
+        digest: string;
+        fingerprint: string;
+        id: string;
+        kind: string;
+        lines: Array<{
+          account_id: string;
+          account_name: string;
+          account_type: string;
+          credit: string;
+          debit: string;
+        }>;
+        read_set_fingerprint: string | null;
+        semantic_hash: string | null;
+        warnings: Array<string>;
+      }>;
+      ready: boolean;
+      totals: Array<{
+        assets: string;
+        credits: string;
+        currency: string;
+        debits: string;
+        equity: string;
+        liabilities: string;
+        net_income: string;
+      }>;
+    };
     ProposalInput: {
       action: "import_invoice";
       batch_id?: string;
@@ -1752,7 +1928,7 @@ export interface Components {
       action: "import_invoice" | "record_payment";
       batch_id: string | null;
       document_id: string | null;
-      inbox_task_id: string;
+      inbox_task_id: string | null;
       status: "pending_review" | "applied" | "dismissed";
     };
     PurchaseOrderInput: {
@@ -2779,7 +2955,9 @@ export interface OperationMap {
     headers: {
       "Idempotency-Key"?: string;
     };
-    body: never;
+    body: {
+      expected_revision?: string;
+    } | undefined;
     response: {
       data: ComponentSchemas["InvoiceRecord"];
       id: string;
@@ -2915,6 +3093,23 @@ export interface OperationMap {
       id: string;
       object: "bank_transaction";
     };
+  };
+
+  changeProposalBatch: {
+    method: "POST";
+    path: "/v1/proposal_batches/{id}/changes";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: {
+      changes: NonEmptyArray<ComponentSchemas["ProposalBatchChange"]>;
+      revision: number;
+    };
+    response: ComponentSchemas["ProposalBatch"];
   };
 
   /** @deprecated */
@@ -3169,6 +3364,28 @@ export interface OperationMap {
     };
   };
 
+  createOperatorSession: {
+    method: "POST";
+    path: "/v1/operator/session";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: {
+      code?: string;
+      email: string;
+      password: string;
+      tenant_id: string;
+    };
+    response: {
+      data: {
+        expires_at: string;
+        tenant_id: string;
+        token: string;
+        user_id: string;
+      };
+      object: "operator_session";
+    };
+  };
+
   createPayment: {
     method: "POST";
     path: "/v1/payments";
@@ -3199,6 +3416,20 @@ export interface OperationMap {
       id: string;
       object: "proposal";
     };
+  };
+
+  createProposalBatch: {
+    method: "POST";
+    path: "/v1/proposal_batches";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: {
+      title: string;
+    };
+    response: ComponentSchemas["ProposalBatch"];
   };
 
   createPurchaseOrder: {
@@ -3557,6 +3788,20 @@ export interface OperationMap {
     response: ComponentSchemas["DeletedEnvelope"];
   };
 
+  deleteOperatorSession: {
+    method: "DELETE";
+    path: "/v1/operator/session";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: {
+        revoked: true;
+      };
+      object: "operator_session";
+    };
+  };
+
   deletePurchaseOrder: {
     method: "DELETE";
     path: "/v1/purchase_orders/{id}";
@@ -3684,6 +3929,24 @@ export interface OperationMap {
     };
     body: never;
     response: ArrayBuffer;
+  };
+
+  executeProposalBatch: {
+    method: "POST";
+    path: "/v1/proposal_batches/{id}/execute";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: {
+      fingerprint: string;
+      ids: NonEmptyArray<string>;
+      revision: number;
+    };
+    response: ComponentSchemas["ProposalBatch"];
   };
 
   exportBalanceSheet: {
@@ -3878,6 +4141,28 @@ export interface OperationMap {
     };
   };
 
+  getAccess: {
+    method: "GET";
+    path: "/v1/access";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    response: {
+      capabilities: {
+        activity: boolean;
+        finance_read: boolean;
+        report_read: boolean;
+        submit_proposals: boolean;
+        summary_reports: boolean;
+      };
+      functional_currency?: string;
+      invoice_approval_required?: boolean;
+      object: "access";
+      profile: "legacy" | "private_agent" | "detailed_agent" | "submission" | "operator";
+      schema_version: 1;
+    };
+  };
+
   getAccount: {
     method: "GET";
     path: "/v1/accounts/{id}";
@@ -3990,6 +4275,30 @@ export interface OperationMap {
       total_assets: string;
       total_equity: string;
       total_liabilities: string;
+    };
+  };
+
+  getBalanceSheetSummary: {
+    method: "GET";
+    path: "/v1/summary/reports/balance_sheet";
+    pathParams: Record<string, never>;
+    query: {
+      as_of_date: string;
+      method?: "accrual";
+    };
+    body: never;
+    response: {
+      accounting_method: "accrual";
+      as_of_date: string;
+      functional_currency: string;
+      metrics: {
+        balanced: boolean;
+        total_assets: string;
+        total_equity: string;
+        total_liabilities: string;
+      };
+      object: "report_summary";
+      report_type: "balance_sheet";
     };
   };
 
@@ -4253,6 +4562,38 @@ export interface OperationMap {
     };
   };
 
+  getCashFlowSummary: {
+    method: "GET";
+    path: "/v1/summary/reports/cash_flow";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      method?: "accrual";
+    };
+    body: never;
+    response: {
+      accounting_method: "accrual";
+      end_date: string;
+      functional_currency: string;
+      metrics: {
+        actual_change_in_cash: string;
+        beginning_cash: string;
+        ending_cash: string;
+        financing: string;
+        investing: string;
+        net_change_in_cash: string;
+        net_income: string;
+        operating: string;
+        reconciled: boolean;
+        reconciliation_difference: string;
+      };
+      object: "report_summary";
+      report_type: "cash_flow";
+      start_date: string;
+    };
+  };
+
   getCreditMemo: {
     method: "GET";
     path: "/v1/credit_memos/{id}";
@@ -4427,6 +4768,37 @@ export interface OperationMap {
     };
   };
 
+  getIncomeStatementSummary: {
+    method: "GET";
+    path: "/v1/summary/reports/income_statement";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      method?: "accrual";
+    };
+    body: never;
+    response: {
+      accounting_method: "accrual";
+      end_date: string;
+      functional_currency: string;
+      metrics: {
+        cogs: string;
+        expenses: string;
+        gross_profit: string;
+        income: string;
+        net_income: string;
+        net_operating_income: string;
+        net_other_income: string;
+        other_expenses: string;
+        other_income: string;
+      };
+      object: "report_summary";
+      report_type: "income_statement";
+      start_date: string;
+    };
+  };
+
   getInvoice: {
     method: "GET";
     path: "/v1/invoices/{id}";
@@ -4436,7 +4808,9 @@ export interface OperationMap {
     query: Record<string, never>;
     body: never;
     response: {
-      data: ComponentSchemas["InvoiceRecord"];
+      data: ComponentSchemas["InvoiceRecord"] & ({
+        approval_revision: string;
+      });
       id: string;
       object: "invoice";
     };
@@ -4524,6 +4898,34 @@ export interface OperationMap {
       data: ComponentSchemas["ProposalRecord"];
       id: string;
       object: "proposal";
+    };
+  };
+
+  getProposalBatch: {
+    method: "GET";
+    path: "/v1/proposal_batches/{id}";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    body: never;
+    response: ComponentSchemas["ProposalBatch"];
+  };
+
+  getProposalBatchEvidence: {
+    method: "GET";
+    path: "/v1/proposal_batches/{id}/evidence/{item_id}";
+    pathParams: {
+      id: string;
+      item_id: string;
+    };
+    query: Record<string, never>;
+    body: never;
+    response: {
+      base64_content: string;
+      content_type: string;
+      filename: string;
+      sha256: string;
     };
   };
 
@@ -4658,6 +5060,28 @@ export interface OperationMap {
         credits: string;
         debits: string;
       };
+    };
+  };
+
+  getTrialBalanceSummary: {
+    method: "GET";
+    path: "/v1/summary/reports/trial_balance";
+    pathParams: Record<string, never>;
+    query: {
+      as_of_date: string;
+      method?: "accrual";
+    };
+    body: never;
+    response: {
+      as_of_date: string;
+      functional_currency: string;
+      metrics: {
+        balanced: boolean;
+        credits: string;
+        debits: string;
+      };
+      object: "report_summary";
+      report_type: "trial_balance";
     };
   };
 
@@ -4804,6 +5228,39 @@ export interface OperationMap {
       }>;
       object: "list";
       pagination: ComponentSchemas["Pagination"];
+    };
+  };
+
+  listBankSummary: {
+    method: "GET";
+    path: "/v1/summary/activity/bank";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      page?: number;
+      limit?: number;
+    };
+    body: never;
+    response: {
+      data: Array<{
+        amount: string;
+        currency: string;
+        date: string;
+        row: number;
+        status: "pending";
+      }>;
+      end_date: string;
+      object: "list";
+      pagination: {
+        has_more: boolean;
+        limit: number;
+        page: number;
+        total_count: number;
+      };
+      resource: "bank";
+      start_date: string;
+      status: "pending";
     };
   };
 
@@ -5057,6 +5514,39 @@ export interface OperationMap {
     };
   };
 
+  listInvoicesSummary: {
+    method: "GET";
+    path: "/v1/summary/activity/invoices";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      page?: number;
+      limit?: number;
+    };
+    body: never;
+    response: {
+      data: Array<{
+        amount: string;
+        approval_status: "draft" | "pending_approval" | "approved" | "rejected" | "void";
+        currency: string;
+        date: string;
+        payment_status: null | "unpaid" | "partially_paid" | "paid" | "uncollectible";
+        row: number;
+      }>;
+      end_date: string;
+      object: "list";
+      pagination: {
+        has_more: boolean;
+        limit: number;
+        page: number;
+        total_count: number;
+      };
+      resource: "invoices";
+      start_date: string;
+    };
+  };
+
   listItems: {
     method: "GET";
     path: "/v1/items";
@@ -5104,6 +5594,48 @@ export interface OperationMap {
     };
   };
 
+  listJournalsSummary: {
+    method: "GET";
+    path: "/v1/summary/activity/journals";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      page?: number;
+      limit?: number;
+    };
+    body: never;
+    response: {
+      data: Array<{
+        available: false;
+        credits?: never;
+        date: string;
+        debits?: never;
+        functional_currency?: never;
+        row: number;
+        status: "draft" | "posted" | "pending_reversal" | "reversed" | "superseded" | "deleted";
+      } | {
+        available: true;
+        credits: string;
+        date: string;
+        debits: string;
+        functional_currency: string;
+        row: number;
+        status: "draft" | "posted" | "pending_reversal" | "reversed" | "superseded" | "deleted";
+      }>;
+      end_date: string;
+      object: "list";
+      pagination: {
+        has_more: boolean;
+        limit: number;
+        page: number;
+        total_count: number;
+      };
+      resource: "journals";
+      start_date: string;
+    };
+  };
+
   listPayments: {
     method: "GET";
     path: "/v1/payments";
@@ -5126,6 +5658,39 @@ export interface OperationMap {
       }>;
       object: "list";
       pagination: ComponentSchemas["Pagination"];
+    };
+  };
+
+  listPaymentsSummary: {
+    method: "GET";
+    path: "/v1/summary/activity/payments";
+    pathParams: Record<string, never>;
+    query: {
+      start_date: string;
+      end_date: string;
+      page?: number;
+      limit?: number;
+    };
+    body: never;
+    response: {
+      data: Array<{
+        amount: string;
+        currency: string;
+        date: string;
+        row: number;
+        status: "pending" | "completed" | "failed" | "refunded" | "void";
+      }>;
+      end_date: string;
+      object: "list";
+      pagination: {
+        has_more: boolean;
+        limit: number;
+        page: number;
+        total_count: number;
+      };
+      resource: "payments";
+      start_date: string;
+      through_inclusive: string;
     };
   };
 
@@ -5154,6 +5719,28 @@ export interface OperationMap {
         total_count: number;
       };
       total_pending: number;
+    };
+  };
+
+  listProposalBatchInbox: {
+    method: "GET";
+    path: "/v1/proposal_batches/inbox";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: Array<ComponentSchemas["ProposalBatchItem"]>;
+    };
+  };
+
+  listProposalBatches: {
+    method: "GET";
+    path: "/v1/proposal_batches";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: Array<ComponentSchemas["ProposalBatch"]>;
     };
   };
 
@@ -5470,6 +6057,20 @@ export interface OperationMap {
       id: string;
       object: "invoice";
     };
+  };
+
+  previewProposalBatch: {
+    method: "POST";
+    path: "/v1/proposal_batches/{id}/preview";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    body: {
+      ids: NonEmptyArray<string>;
+      revision: number;
+    };
+    response: ComponentSchemas["ProposalBatchPreview"];
   };
 
   queryDatasetData: {
@@ -6173,6 +6774,9 @@ export type OperationResponse<K extends OperationId> = OperationMap[K]["response
 
 // Each canonical operation has exactly one resource method.
 export const resourceOperations = {
+  access: {
+    get: "getAccess",
+  },
   accounts: {
     bulkCreate: "bulkCreateAccounts",
     create: "createAccount",
@@ -6294,11 +6898,25 @@ export const resourceOperations = {
     update: "updateJournalEntry",
     updateMemo: "updateJournalEntryMemo",
   },
+  operator: {
+    createSession: "createOperatorSession",
+    deleteSession: "deleteOperatorSession",
+  },
   payments: {
     confirm: "confirmPayment",
     create: "createPayment",
     get: "getPayment",
     list: "listPayments",
+  },
+  proposalBatches: {
+    change: "changeProposalBatch",
+    create: "createProposalBatch",
+    execute: "executeProposalBatch",
+    get: "getProposalBatch",
+    getEvidence: "getProposalBatchEvidence",
+    inbox: "listProposalBatchInbox",
+    list: "listProposalBatches",
+    preview: "previewProposalBatch",
   },
   proposals: {
     create: "createProposal",
@@ -6360,6 +6978,16 @@ export const resourceOperations = {
     update: "updateSalesReceipt",
     void: "voidSalesReceipt",
   },
+  summary: {
+    getBalanceSheet: "getBalanceSheetSummary",
+    getCashFlow: "getCashFlowSummary",
+    getIncomeStatement: "getIncomeStatementSummary",
+    getTrialBalance: "getTrialBalanceSummary",
+    listBank: "listBankSummary",
+    listInvoices: "listInvoicesSummary",
+    listJournals: "listJournalsSummary",
+    listPayments: "listPaymentsSummary",
+  },
   vendorBills: {
     approve: "approveVendorBill",
     create: "createVendorBill",
@@ -6398,6 +7026,7 @@ type ResourceName = keyof typeof resourceOperations;
 export abstract class GeneratedResources<Groups extends Record<ResourceName, unknown>> {
   protected abstract bindResource<R extends ResourceName>(name: R): Groups[R];
 
+  get access() { return this.bindResource("access"); }
   get accounts() { return this.bindResource("accounts"); }
   get attachments() { return this.bindResource("attachments"); }
   get bankAccounts() { return this.bindResource("bankAccounts"); }
@@ -6413,7 +7042,9 @@ export abstract class GeneratedResources<Groups extends Record<ResourceName, unk
   get invoices() { return this.bindResource("invoices"); }
   get items() { return this.bindResource("items"); }
   get journalEntries() { return this.bindResource("journalEntries"); }
+  get operator() { return this.bindResource("operator"); }
   get payments() { return this.bindResource("payments"); }
+  get proposalBatches() { return this.bindResource("proposalBatches"); }
   get proposals() { return this.bindResource("proposals"); }
   get purchaseOrders() { return this.bindResource("purchaseOrders"); }
   get quotes() { return this.bindResource("quotes"); }
@@ -6422,6 +7053,7 @@ export abstract class GeneratedResources<Groups extends Record<ResourceName, unk
   get reports() { return this.bindResource("reports"); }
   get salesOrders() { return this.bindResource("salesOrders"); }
   get salesReceipts() { return this.bindResource("salesReceipts"); }
+  get summary() { return this.bindResource("summary"); }
   get vendorBills() { return this.bindResource("vendorBills"); }
   get vendorCredits() { return this.bindResource("vendorCredits"); }
   get vendors() { return this.bindResource("vendors"); }
@@ -6458,12 +7090,13 @@ export const operations = {
   applyInvoiceDeposit: { method: "POST", path: "/v1/bank/transactions/{id}/apply_payment", idempotency: "required", body: "required" },
   approveCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/approve", idempotency: "optional" },
   approveExpense: { method: "POST", path: "/v1/expenses/{id}/approve", idempotency: "optional" },
-  approveInvoice: { method: "POST", path: "/v1/invoices/{id}/approve", idempotency: "optional" },
+  approveInvoice: { method: "POST", path: "/v1/invoices/{id}/approve", idempotency: "optional", body: "optional" },
   approveSalesReceipt: { method: "POST", path: "/v1/sales_receipts/{id}/approve", idempotency: "optional" },
   approveVendorBill: { method: "POST", path: "/v1/vendor_bills/{id}/approve", idempotency: "optional" },
   batchCategorizeBankTransactions: { method: "POST", path: "/v1/bank/transactions/batch", idempotency: "optional", body: "required" },
   bulkCreateAccounts: { method: "POST", path: "/v1/accounts/bulk", idempotency: "optional", body: "required" },
   categorizeBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/categorize", idempotency: "optional", body: "required" },
+  changeProposalBatch: { method: "POST", path: "/v1/proposal_batches/{id}/changes", authentication: "operator", idempotency: "required", body: "required" },
   /** @deprecated */
   confirmInvoice: { method: "POST", path: "/v1/invoices/{id}/confirm", idempotency: "optional" },
   confirmJournalEntry: { method: "POST", path: "/v1/journal_entries/{id}/confirm", idempotency: "required", body: "optional" },
@@ -6479,8 +7112,10 @@ export const operations = {
   createInvoice: { method: "POST", path: "/v1/invoices", idempotency: "optional", body: "required" },
   createItem: { method: "POST", path: "/v1/items", idempotency: "optional", body: "required" },
   createJournalEntry: { method: "POST", path: "/v1/journal_entries", idempotency: "required", body: "required" },
+  createOperatorSession: { method: "POST", path: "/v1/operator/session", authentication: "native", body: "required" },
   createPayment: { method: "POST", path: "/v1/payments", idempotency: "optional", body: "required" },
   createProposal: { method: "POST", path: "/v1/proposals", idempotency: "required", body: "required" },
+  createProposalBatch: { method: "POST", path: "/v1/proposal_batches", authentication: "operator", idempotency: "required", body: "required" },
   createPurchaseOrder: { method: "POST", path: "/v1/purchase_orders", idempotency: "optional", body: "required" },
   createQuote: { method: "POST", path: "/v1/quotes", idempotency: "optional", body: "required" },
   createRecurringTemplate: { method: "POST", path: "/v1/recurring_templates", idempotency: "optional", body: "required" },
@@ -6501,6 +7136,7 @@ export const operations = {
   deleteInvoice: { method: "DELETE", path: "/v1/invoices/{id}", idempotency: "optional" },
   deleteItem: { method: "DELETE", path: "/v1/items/{id}" },
   deleteJournalEntry: { method: "DELETE", path: "/v1/journal_entries/{id}", idempotency: "required" },
+  deleteOperatorSession: { method: "DELETE", path: "/v1/operator/session", authentication: "operator" },
   deletePurchaseOrder: { method: "DELETE", path: "/v1/purchase_orders/{id}" },
   deleteQuote: { method: "DELETE", path: "/v1/quotes/{id}" },
   deleteRefundReceipt: { method: "DELETE", path: "/v1/refund_receipts/{id}", idempotency: "optional" },
@@ -6511,6 +7147,7 @@ export const operations = {
   deleteVendorCredit: { method: "DELETE", path: "/v1/vendor_credits/{id}", idempotency: "optional" },
   deleteWebhookEndpoint: { method: "DELETE", path: "/v1/webhook_endpoints/{id}" },
   downloadAttachment: { method: "GET", path: "/v1/attachments/{id}/download", binary: true, query: "required" },
+  executeProposalBatch: { method: "POST", path: "/v1/proposal_batches/{id}/execute", authentication: "operator", idempotency: "required", body: "required" },
   exportBalanceSheet: { method: "POST", path: "/v1/reports/balance_sheet/export", idempotency: "optional", query: "required" },
   exportBalanceSheetPdf: { method: "POST", path: "/v1/reports/balance_sheet/export_pdf", idempotency: "optional", query: "required" },
   exportCashFlow: { method: "POST", path: "/v1/reports/cash_flow/export", idempotency: "optional", query: "required" },
@@ -6519,39 +7156,47 @@ export const operations = {
   exportIncomeStatement: { method: "POST", path: "/v1/reports/income_statement/export", idempotency: "optional", query: "required" },
   exportIncomeStatementPdf: { method: "POST", path: "/v1/reports/income_statement/export_pdf", idempotency: "optional", query: "required" },
   exportTrialBalance: { method: "POST", path: "/v1/reports/trial_balance/export", idempotency: "optional", query: "required" },
+  getAccess: { method: "GET", path: "/v1/access" },
   getAccount: { method: "GET", path: "/v1/accounts/{id}" },
   getAttachment: { method: "GET", path: "/v1/attachments/{id}", query: "required" },
   getBalanceSheet: { method: "GET", path: "/v1/reports/balance_sheet", query: "required" },
+  getBalanceSheetSummary: { method: "GET", path: "/v1/summary/reports/balance_sheet", query: "required" },
   getBankAccount: { method: "GET", path: "/v1/bank/accounts/{id}" },
   getBankTransaction: { method: "GET", path: "/v1/bank/transactions/{id}" },
   getBankTransfer: { method: "GET", path: "/v1/bank_transfers/{id}" },
   getBillPayment: { method: "GET", path: "/v1/bill_payments/{id}" },
   getBook: { method: "GET", path: "/v1/book" },
   getCashFlow: { method: "GET", path: "/v1/reports/cash_flow", query: "required" },
+  getCashFlowSummary: { method: "GET", path: "/v1/summary/reports/cash_flow", query: "required" },
   getCreditMemo: { method: "GET", path: "/v1/credit_memos/{id}" },
   getCustomer: { method: "GET", path: "/v1/customers/{id}" },
   getDataset: { method: "GET", path: "/v1/datasets/{id}" },
   getDeposit: { method: "GET", path: "/v1/deposits/{id}" },
   getExpense: { method: "GET", path: "/v1/expenses/{id}" },
   getIncomeStatement: { method: "GET", path: "/v1/reports/income_statement", query: "required" },
+  getIncomeStatementSummary: { method: "GET", path: "/v1/summary/reports/income_statement", query: "required" },
   getInvoice: { method: "GET", path: "/v1/invoices/{id}" },
   getInvoiceSettlement: { method: "GET", path: "/v1/invoices/{id}/settlement" },
   getItem: { method: "GET", path: "/v1/items/{id}" },
   getJournalEntry: { method: "GET", path: "/v1/journal_entries/{id}" },
   getPayment: { method: "GET", path: "/v1/payments/{id}" },
   getProposal: { method: "GET", path: "/v1/proposals/{id}" },
+  getProposalBatch: { method: "GET", path: "/v1/proposal_batches/{id}", authentication: "operator" },
+  getProposalBatchEvidence: { method: "GET", path: "/v1/proposal_batches/{id}/evidence/{item_id}", authentication: "operator" },
   getPurchaseOrder: { method: "GET", path: "/v1/purchase_orders/{id}" },
   getQuote: { method: "GET", path: "/v1/quotes/{id}" },
   getRefundReceipt: { method: "GET", path: "/v1/refund_receipts/{id}" },
   getSalesOrder: { method: "GET", path: "/v1/sales_orders/{id}" },
   getSalesReceipt: { method: "GET", path: "/v1/sales_receipts/{id}" },
   getTrialBalance: { method: "GET", path: "/v1/reports/trial_balance", query: "required" },
+  getTrialBalanceSummary: { method: "GET", path: "/v1/summary/reports/trial_balance", query: "required" },
   getVendor: { method: "GET", path: "/v1/vendors/{id}" },
   getVendorBill: { method: "GET", path: "/v1/vendor_bills/{id}" },
   getVendorCredit: { method: "GET", path: "/v1/vendor_credits/{id}" },
   listAccounts: { method: "GET", path: "/v1/accounts", query: "optional" },
   listAttachments: { method: "GET", path: "/v1/attachments", query: "required" },
   listBankAccounts: { method: "GET", path: "/v1/bank/accounts", query: "optional" },
+  listBankSummary: { method: "GET", path: "/v1/summary/activity/bank", query: "required" },
   listBankTransactionMatches: { method: "GET", path: "/v1/bank/transactions/{id}/matches" },
   listBankTransactions: { method: "GET", path: "/v1/bank/transactions", query: "optional" },
   listBankTransfers: { method: "GET", path: "/v1/bank_transfers", query: "optional" },
@@ -6562,10 +7207,15 @@ export const operations = {
   listDeposits: { method: "GET", path: "/v1/deposits", query: "optional" },
   listExpenses: { method: "GET", path: "/v1/expenses", query: "optional" },
   listInvoices: { method: "GET", path: "/v1/invoices", query: "optional" },
+  listInvoicesSummary: { method: "GET", path: "/v1/summary/activity/invoices", query: "required" },
   listItems: { method: "GET", path: "/v1/items", query: "optional" },
   listJournalEntries: { method: "GET", path: "/v1/journal_entries", query: "optional" },
+  listJournalsSummary: { method: "GET", path: "/v1/summary/activity/journals", query: "required" },
   listPayments: { method: "GET", path: "/v1/payments", query: "optional" },
+  listPaymentsSummary: { method: "GET", path: "/v1/summary/activity/payments", query: "required" },
   listPendingBankTransactions: { method: "GET", path: "/v1/bank/transactions/pending", query: "optional" },
+  listProposalBatchInbox: { method: "GET", path: "/v1/proposal_batches/inbox", authentication: "operator" },
+  listProposalBatches: { method: "GET", path: "/v1/proposal_batches", authentication: "operator" },
   listPurchaseOrders: { method: "GET", path: "/v1/purchase_orders", query: "optional" },
   listQuotes: { method: "GET", path: "/v1/quotes", query: "optional" },
   listRecurringTemplates: { method: "GET", path: "/v1/recurring_templates", query: "optional" },
@@ -6578,6 +7228,7 @@ export const operations = {
   listWebhookEndpoints: { method: "GET", path: "/v1/webhook_endpoints", query: "optional" },
   markPaidInvoice: { method: "POST", path: "/v1/invoices/{id}/mark_paid", idempotency: "optional" },
   postInvoiceDraft: { method: "POST", path: "/v1/invoices/{id}/post", idempotency: "optional", body: "required" },
+  previewProposalBatch: { method: "POST", path: "/v1/proposal_batches/{id}/preview", authentication: "operator", body: "required" },
   queryDatasetData: { method: "GET", path: "/v1/datasets/{id}/data", query: "optional" },
   reconcileBankTransaction: { method: "POST", path: "/v1/bank/transactions/{id}/reconcile", idempotency: "optional" },
   rejectCreditMemo: { method: "POST", path: "/v1/credit_memos/{id}/reject", idempotency: "optional" },
@@ -6621,6 +7272,7 @@ export const operations = {
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
     binary?: true;
+    authentication?: "native" | "operator";
     idempotency?: "optional" | "required";
     query?: "optional" | "required";
     body?: "optional" | "required";

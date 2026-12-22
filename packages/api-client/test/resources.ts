@@ -63,7 +63,15 @@ const posted = await client.invoices.postDraft(
   { expected_updated_at: settlement.data.updated_at },
   { idempotencyKey },
 );
-posted satisfies OperationResponse<"getInvoice">;
+posted satisfies OperationResponse<"postInvoiceDraft">;
+const reviewed = await client.invoices.get(id);
+reviewed.data.approval_revision satisfies string;
+client.invoices.approve(id, {
+  idempotencyKey,
+  body: { expected_revision: reviewed.data.approval_revision },
+});
+// @ts-expect-error invoice revisions are opaque strings
+client.invoices.approve(id, { body: { expected_revision: 42 } });
 // @ts-expect-error posting requires the reviewed invoice timestamp
 client.invoices.postDraft(id, {});
 

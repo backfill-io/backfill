@@ -1071,7 +1071,10 @@ defmodule Backfill.Provenance.GlMutationRegistry do
         "authenticated API actor plus strict Idempotency-Key or Plug.RequestId command identity for covered Invoice, Expense, Payment, BankTransfer, CreditMemo, Deposit, Manual JournalEntry, RefundReceipt, SalesReceipt, VendorBill, VendorCredit, and BillPayment commands",
       reason:
         "ordinary Invoice, Expense, Payment, BankTransfer, CreditMemo, Deposit, Manual JournalEntry, RefundReceipt, SalesReceipt, VendorBill, VendorCredit, and BillPayment REST mutations are covered; every other generated action row is explicitly disabled",
-      path_prefixes: ["apps/backfill_app/lib/backfill_web/controllers/api/"]
+      path_prefixes: [
+        "apps/backfill_app/lib/backfill_web/controllers/api/",
+        "apps/backfill_core/lib/backfill/inbound/finance/invoice_approval.ex"
+      ]
     },
     %{
       id: :connector_sync_expense,

@@ -30,7 +30,12 @@ defmodule BackfillWeb.Api.BookControllerTest do
                "functional_currency" => "CAD",
                "invoice_approval_required" => true,
                "scopes" => ["finance:read"],
-               "capabilities" => ["invoice_post", "invoice_settlement", "apply_invoice_deposit"]
+               "capabilities" => [
+                 "invoice_post",
+                 "invoice_settlement",
+                 "apply_invoice_deposit",
+                 "invoice_approve"
+               ]
              }
            }
   end

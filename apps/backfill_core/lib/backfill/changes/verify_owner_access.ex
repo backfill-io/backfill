@@ -35,15 +35,20 @@ defmodule Backfill.Changes.VerifyOwnerAccess do
 
     Ash.Changeset.before_action(changeset, fn changeset ->
       actor = context.actor
+      record_type = Ash.Changeset.get_attribute(changeset, :record_type)
+      record_id = Ash.Changeset.get_attribute(changeset, :record_id)
+      tenant = changeset.tenant
+
+      # Invoice approval and attachment writes share the canonical head lock.
+      # Locking only existing attachment rows would miss a concurrent upload.
+      if record_type == "invoice" and is_binary(record_id) and is_binary(tenant) do
+        Backfill.Repo.document_version_xact_lock(tenant, record_id)
+      end
 
       # System admins bypass owner checks (they already bypass policies)
       if is_map(actor) and Map.get(actor, :is_system_admin) == true do
         changeset
       else
-        record_type = Ash.Changeset.get_attribute(changeset, :record_type)
-        record_id = Ash.Changeset.get_attribute(changeset, :record_id)
-        tenant = changeset.tenant
-
         verify_access(changeset, record_type, record_id, actor, tenant, mode)
       end
     end)

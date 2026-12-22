@@ -27,13 +27,17 @@ defmodule BackfillWeb.Plugs.BookkeepingScope do
       RequireScope.allowed?(conn, broad) ->
         conn
 
-      BookkeepingAccess.granted?(actor, operation) and permitted?(operation, conn.params, actor) ->
+      profile_allowed?(conn, operation) and BookkeepingAccess.granted?(actor, operation) and
+          permitted?(operation, conn.params, actor) ->
         assign(conn, :actor, %{actor | bookkeeping_operation: operation})
 
       true ->
         RequireScope.call(conn, broad)
     end
   end
+
+  defp profile_allowed?(conn, :invoice_approve), do: conn.assigns.api_client.profile == "operator"
+  defp profile_allowed?(_, _), do: true
 
   defp permitted?(:invoice_create, %{"status" => "draft", "lines" => lines} = params, actor) do
     fields =
@@ -47,6 +51,8 @@ defmodule BackfillWeb.Plugs.BookkeepingScope do
   end
 
   defp permitted?(:invoice_submit, params, _actor), do: only?(params, ["id"])
+
+  defp permitted?(:invoice_approve, params, _actor), do: only?(params, ~w(id expected_revision))
 
   defp permitted?(:invoice_post, params, _actor), do: only?(params, ~w(id expected_updated_at))
 

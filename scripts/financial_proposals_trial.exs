@@ -11,10 +11,23 @@ alias BackfillWeb.Endpoint
 "backfill_app" = Application.fetch_env!(:backfill_core, Backfill.Repo)[:username]
 endpoint = Application.fetch_env!(:backfill_app, Endpoint)
 {127, 0, 0, 1} = endpoint[:http][:ip]
+endpoint = if mode == "api", do: put_in(endpoint, [:http, :port], 0), else: endpoint
 Application.put_env(:backfill_app, Endpoint, Keyword.put(endpoint, :server, true))
+# This disposable server runs background workers for the whole interactive
+# trial. The two-minute checkout timeout is intended for individual test cases.
+repo = Application.fetch_env!(:backfill_core, Backfill.Repo)
+
+Application.put_env(
+  :backfill_core,
+  Backfill.Repo,
+  Keyword.put(repo, :ownership_timeout, :infinity)
+)
+
 oban = Application.fetch_env!(:backfill_core, Oban)
 Application.put_env(:backfill_core, Oban, Keyword.put(oban, :queues, policy_dispatch: 1))
 Mix.Task.run("app.start")
+{:ok, {{127, 0, 0, 1}, port}} = Endpoint.server_info(:http)
+origin = "http://localhost:#{port}"
 
 tenant =
   TenantsFixtures.tenant_fixture(%{
@@ -57,7 +70,7 @@ if mode == "api" do
   File.write!(Path.join(dir, "reviewer"), "#{user.email}\n#{password}\n")
 
   File.write!(Path.join(dir, "operator.env"), """
-  export BACKFILL_URL='#{Endpoint.url()}'
+  export BACKFILL_URL='#{origin}'
   export BACKFILL_TOKEN='#{reader.token}'
   """)
 end
@@ -87,7 +100,7 @@ client =
     scopes: ["proposals:write", "finance:read"]
   })
 
-env = [{"BACKFILL_PUBLIC_URL", Endpoint.url()}, {"BACKFILL_API_TOKEN", client.token}]
+env = [{"BACKFILL_PUBLIC_URL", origin}, {"BACKFILL_API_TOKEN", client.token}]
 
 for file <- ["issued.pdf", "deposit.png"] do
   File.cp!(

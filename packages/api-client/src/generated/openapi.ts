@@ -667,8 +667,8 @@ export interface Components {
       tax_exempt: string | null;
       tax_exempt_reason: string | null;
       tax_exempt_status: "none" | "exempt" | "pending" | "reverse_charge";
-      tax_exemption_certificate: string | null;
-      tax_ids: string | null;
+      tax_exemption_certificate: null;
+      tax_ids: null;
       updated_at: string;
     };
     CustomerUpdateInput: {

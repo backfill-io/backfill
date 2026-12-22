@@ -5,7 +5,150 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
 
   import Backfill.ApiClientsFixtures
 
+  alias Backfill.ApiClients
+  alias Backfill.ApiClients.IdempotencyRecord
   alias Backfill.Domains.Finance
+  alias Backfill.Repo
+  alias Backfill.TenantContext
+
+  describe "customer response privacy" do
+    test "reads and writes keep tax data private without changing the saved customer", %{
+      conn: conn
+    } do
+      owner = api_client_fixture()
+      reader = api_client_fixture(%{tenant: owner.tenant, scopes: ["finance:read"]})
+      tax_ids = [%{"value" => "000000001"}]
+      certificate = %{"number" => "000000002"}
+
+      metadata = %{
+        "region" => "west",
+        "nested" => [%{"taxIdNumber" => "000000003", "label" => "ok"}]
+      }
+
+      params = %{
+        "name" => "Test customer",
+        "tax_ids" => tax_ids,
+        "tax_exemption_certificate" => certificate,
+        "metadata" => metadata
+      }
+
+      keyed =
+        conn |> bearer_auth(owner) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      first = post(keyed, "/v1/customers", params)
+      created = json_response(first, 201)
+      path = "/v1/customers/#{created["id"]}"
+      shown = conn |> bearer_auth(reader) |> get(path) |> json_response(200)
+
+      [listed] =
+        (conn |> bearer_auth(reader) |> get("/v1/customers") |> json_response(200))["data"]
+
+      updated =
+        conn |> bearer_auth(owner) |> put(path, %{"name" => "Updated"}) |> json_response(200)
+
+      retry = post(keyed, "/v1/customers", params)
+
+      assert get_resp_header(retry, "idempotency-replayed") == ["true"]
+      assert response(retry, 201) == first.resp_body
+      assert cached_response(owner).response_body == first.resp_body
+
+      for response <- [created, shown, listed, updated] do
+        assert %{
+                 "data" => %{
+                   "tax_ids" => nil,
+                   "tax_exemption_certificate" => nil,
+                   "metadata" => safe
+                 }
+               } = response
+
+        assert Jason.decode!(safe) == %{"region" => "west", "nested" => [%{"label" => "ok"}]}
+        refute String.contains?(Jason.encode!(response), ~w(000000001 000000002 000000003))
+      end
+
+      stored = Finance.get_canonical_customer!(created["id"], tenant: owner.tenant.id)
+      assert stored.tax_ids == tax_ids
+      assert stored.tax_exemption_certificate == certificate
+      assert stored.metadata == metadata
+    end
+
+    test "retries clean legacy cache entries and check current read permission", %{conn: conn} do
+      client = api_client_fixture()
+
+      keyed =
+        conn |> bearer_auth(client) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      params = %{"name" => "Legacy"}
+      created = keyed |> post("/v1/customers", params) |> json_response(201)
+
+      legacy =
+        created
+        |> put_in(["data", "tax_ids"], Jason.encode!([%{"value" => "000000004"}]))
+        |> put_in(
+          ["data", "tax_exemption_certificate"],
+          Jason.encode!(%{"number" => "000000005"})
+        )
+        |> put_in(
+          ["data", "metadata"],
+          Jason.encode!(%{"tin" => "000000006", "region" => "west"})
+        )
+
+      cache_legacy_response(client, legacy)
+      replay = post(keyed, "/v1/customers", params)
+      assert get_resp_header(replay, "idempotency-replayed") == ["true"]
+
+      assert %{
+               "data" => %{
+                 "tax_ids" => nil,
+                 "tax_exemption_certificate" => nil,
+                 "metadata" => safe
+               }
+             } = json_response(replay, 201)
+
+      assert Jason.decode!(safe) == %{"region" => "west"}
+      refute String.contains?(replay.resp_body, ~w(000000004 000000005 000000006))
+      assert cached_response(client).response_body == replay.resp_body
+
+      assert {:ok, _} = ApiClients.update_api_client(client, %{scopes: ["finance:write"]})
+      retry = post(keyed, "/v1/customers", params)
+      assert %{"data" => %{"metadata" => nil}} = json_response(retry, 201)
+    end
+
+    test "validation errors and cached errors omit rejected values", %{conn: conn} do
+      client = api_client_fixture()
+
+      keyed =
+        conn |> bearer_auth(client) |> put_req_header("idempotency-key", Ecto.UUID.generate())
+
+      params = %{
+        "name" => "Invalid",
+        "tax_ids" => "000000007",
+        "metadata" => "000000008",
+        "tax_exemption_certificate" => "000000009"
+      }
+
+      first = post(keyed, "/v1/customers", params)
+      rejected = json_response(first, 422)
+
+      assert %{"tax_ids" => _, "metadata" => _, "tax_exemption_certificate" => _} =
+               rejected["details"]
+
+      refute String.contains?(first.resp_body, ~w(000000007 000000008 000000009))
+      assert cached_response(client).response_body == first.resp_body
+
+      legacy =
+        rejected
+        |> put_in(["details", "tax_ids"], ["invalid JSON: 000000007"])
+        |> Map.put("errors", [%{"field" => "tax_ids", "message" => ["invalid JSON: 000000007"]}])
+
+      cache_legacy_response(client, legacy)
+
+      retry = post(keyed, "/v1/customers", params)
+      assert get_resp_header(retry, "idempotency-replayed") == ["true"]
+      assert json_response(retry, 422)["details"] == rejected["details"]
+      refute retry.resp_body =~ "000000007"
+      assert cached_response(client).response_body == retry.resp_body
+    end
+  end
 
   describe "GET /v1/customers" do
     test "returns empty list when no customers", %{conn: conn} do
@@ -387,6 +530,23 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
       )
 
     customer
+  end
+
+  defp cached_response(client) do
+    TenantContext.with(client.tenant.id, fn ->
+      Repo.get_by!(IdempotencyRecord, tenant_id: client.tenant.id, api_client_id: client.id)
+    end)
+  end
+
+  defp cache_legacy_response(client, body) do
+    cached = cached_response(client)
+
+    assert {:ok, _} =
+             ApiClients.complete_idempotency_record(cached, %{
+               status: cached.response_status,
+               headers: cached.response_headers,
+               body: Jason.encode!(body)
+             })
   end
 
   defp bearer_auth(conn, client) do

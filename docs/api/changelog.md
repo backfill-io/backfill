@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Vendor responses now return `null` for `data.tax_ids`, including on retries.
+Customer and vendor responses now return `null` for `data.tax_ids`, including
+on retries. Customer responses also return `null` for
+`data.tax_exemption_certificate`.
 Clients with `finance:read` receive metadata with tax identifier fields
 removed. Write-only clients receive `null` for `data.metadata`. Omit
 these fields when syncing other changes to avoid replacing stored values.

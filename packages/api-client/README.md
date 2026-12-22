@@ -129,7 +129,9 @@ await client.customers.create(
 
 Set `tax_ids` when creating a customer or vendor. The API also accepts
 `tax_exempt_status`, `tax_exempt_reason` and `tax_exemption_certificate` when
-creating a customer. These fields are create-only. On update, an explicit
+creating a customer. These fields are create-only. Customer and vendor
+responses always return `null` for `tax_ids`. Customer responses also return
+`null` for `tax_exemption_certificate`. On update, an explicit
 `tax_exempt` boolean sets the customer's exemption status to `exempt` or
 `none`. Omit it to preserve the current status. Send `category_ids: []` to
 clear a customer's or vendor's categories.

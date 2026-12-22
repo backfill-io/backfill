@@ -858,6 +858,16 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       end
 
       assert schemas["CustomerUpdateInput"]["properties"]["tax_exempt"]["type"] == "boolean"
+      assert schemas["CustomerInput"]["properties"]["tax_ids"]["type"] == "array"
+
+      assert schemas["CustomerInput"]["properties"]["tax_exemption_certificate"]["type"] ==
+               "object"
+
+      for field <- ~w(tax_ids tax_exemption_certificate) do
+        assert schemas["CustomerRecord"]["properties"][field]["type"] == "null"
+        assert field in schemas["CustomerRecord"]["required"]
+      end
+
       assert schemas["VendorInput"]["properties"]["tax_ids"]["type"] == "array"
       assert schemas["VendorRecord"]["properties"]["tax_ids"]["type"] == "null"
       assert "tax_ids" in schemas["VendorRecord"]["required"]

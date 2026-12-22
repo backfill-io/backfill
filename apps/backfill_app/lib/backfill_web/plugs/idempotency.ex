@@ -140,8 +140,17 @@ defmodule BackfillWeb.Plugs.Idempotency do
   # Records contain a prior response from this API and only replay allowlisted response headers.
   # sobelow_skip ["XSS.SendResp"]
   defp replay_response(conn, %IdempotencyRecord{} = record, filter) do
-    body = record.response_body || ""
-    body = if filter, do: filter.(body, conn.assigns.actor), else: body
+    stored = record.response_body || ""
+    body = if filter, do: filter.(stored, conn.assigns.actor), else: stored
+
+    # Replace stale sensitive bodies without expiring the key or repeating the write.
+    if body != stored do
+      ApiClients.complete_idempotency_record(record, %{
+        status: record.response_status,
+        headers: record.response_headers,
+        body: body
+      })
+    end
 
     conn =
       record.response_headers

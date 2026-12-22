@@ -126,8 +126,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             SurfaceContracts.Customer,
             ~w(tax_exempt_status tax_exempt_reason tax_exemption_certificate tax_ids)
           ),
-        record_schema:
-          Records.serialized(SurfaceContracts.Customer, ~w(customer_id name tax_exempt_status)),
+        record_schema: Records.customer(),
         query_params: [query_param("name", "string", "Filter by name (contains)")]
       ),
       full_crud_entry(

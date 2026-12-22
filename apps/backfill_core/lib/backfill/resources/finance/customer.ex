@@ -69,7 +69,7 @@ defmodule Backfill.Resources.Finance.Customer do
     end
 
     attribute(:tax_exempt_reason, :string)
-    attribute(:tax_exemption_certificate, :map, default: %{})
+    attribute(:tax_exemption_certificate, :map, default: %{}, sensitive?: true)
     attribute(:source_metadata, :map, default: %{})
     attribute(:company_name, :string)
     attribute(:description, :string)

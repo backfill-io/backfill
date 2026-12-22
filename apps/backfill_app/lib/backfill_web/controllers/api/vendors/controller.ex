@@ -6,14 +6,14 @@ defmodule BackfillWeb.Api.Vendors.Controller do
   """
   use BackfillWeb, :controller
 
-  alias BackfillWeb.Api.Vendors.Response
+  alias BackfillWeb.Api.PartyResponse
 
   plug(
     BackfillWeb.Plugs.RequireScope,
     [scope: "finance:write"] when action in [:create, :update, :delete]
   )
 
-  plug(BackfillWeb.Plugs.Idempotency, replay_filter: &Response.replay/2)
+  plug(BackfillWeb.Plugs.Idempotency, replay_filter: &PartyResponse.replay/2)
 
   import Ash.Query
   import Backfill.MapUtils, only: [maybe_put: 3]
@@ -48,7 +48,7 @@ defmodule BackfillWeb.Api.Vendors.Controller do
       {records, pagination} =
         H.read_page!(query, pagination_params, actor: actor, tenant: tenant_id)
 
-      public = Enum.map(records, &Response.public_vendor(&1, actor))
+      public = Enum.map(records, &PartyResponse.public_vendor(&1, actor))
 
       conn
       |> put_status(:ok)
@@ -152,11 +152,12 @@ defmodule BackfillWeb.Api.Vendors.Controller do
   end
 
   defp render_vendor(conn, status, vendor) do
-    public = Response.public_vendor(vendor, conn.assigns.actor)
+    public = PartyResponse.public_vendor(vendor, conn.assigns.actor)
     conn |> put_status(status) |> json(H.serialize_record(public, Contract))
   end
 
-  defp invalid_vendor(errors), do: {:error, {:invalid_payload, Response.field_errors(errors)}}
+  defp invalid_vendor(errors),
+    do: {:error, {:invalid_payload, PartyResponse.field_errors(errors)}}
 
   defp maybe_filter_name(query, nil), do: query
   defp maybe_filter_name(query, name), do: filter(query, contains(name, ^name))

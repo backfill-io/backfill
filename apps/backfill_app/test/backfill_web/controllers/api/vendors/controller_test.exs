@@ -24,7 +24,9 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
       metadata = %{
         "is_1099" => true,
         "tax_ids" => [%{"value" => "000000003"}],
-        "other" => [%{"tax_id_number" => "000000004", "label" => "retained"}]
+        "other" => [%{"tax_id_number" => "000000004", "label" => "retained"}],
+        "taxIds" => [%{"value" => "000000011"}],
+        "imported" => Jason.encode!(%{"TaX-Id-Number" => "000000012", "region" => "west"})
       }
 
       created =
@@ -43,11 +45,12 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
 
         refute String.contains?(
                  Jason.encode!(response),
-                 ~w(000000001 000000002 000000003 000000004)
+                 ~w(000000001 000000002 000000003 000000004 000000011 000000012)
                )
 
         assert Jason.decode!(public_metadata) == %{
                  "is_1099" => true,
+                 "imported" => Jason.encode!(%{"region" => "west"}),
                  "other" => [%{"label" => "retained"}]
                }
       end
@@ -105,7 +108,7 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
         |> put_in(["data", "tax_ids"], Jason.encode!([%{"value" => "000000007"}]))
         |> put_in(
           ["data", "metadata"],
-          Jason.encode!(%{"tax_id_number" => "000000008", "is_1099" => true})
+          Jason.encode!(%{"taxIdNumber" => "000000008", "is_1099" => true})
         )
 
       cache_legacy_response(client, legacy)
@@ -115,6 +118,7 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
       assert %{"data" => %{"tax_ids" => nil, "metadata" => metadata}} = json_response(replay, 201)
       assert Jason.decode!(metadata) == %{"is_1099" => true}
       refute String.contains?(replay.resp_body, ~w(000000007 000000008))
+      assert cached_response(client).response_body == replay.resp_body
 
       assert {:ok, _} = ApiClients.update_api_client(client, %{scopes: ["finance:write"]})
       restricted = post(conn, "/v1/vendors", params)

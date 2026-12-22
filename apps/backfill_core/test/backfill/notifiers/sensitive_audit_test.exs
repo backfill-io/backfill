@@ -7,7 +7,7 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
   alias Backfill.AccountsFixtures
   alias Backfill.Actor
   alias Backfill.Audit
-  alias Backfill.Domains.{Ledger, Platform}
+  alias Backfill.Domains.{Finance, Ledger, Platform}
   alias Backfill.Resources.AuditLog
   alias Backfill.Resources.Finance.{Customer, Vendor}
   alias Backfill.Workers.AuditLogWorker
@@ -24,7 +24,9 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
       summary: "Updated customer",
       metadata: %{
         changes: %{tax_ids: %{from: [%{value: "000000001"}], to: []}},
-        details: [%{"tax_ids" => [%{"value" => "000000002"}], "country" => "US"}]
+        details: [
+          %{"tax_ids" => [%{"value" => "000000002"}], "country" => "US", "TiN" => "000000003"}
+        ]
       }
     }
 
@@ -42,7 +44,11 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
     assert job.args["metadata"]["changes"]["tax_ids"] == %{"redacted" => true}
 
     assert job.args["metadata"]["details"] == [
-             %{"tax_ids" => %{"redacted" => true}, "country" => "US"}
+             %{
+               "tax_ids" => %{"redacted" => true},
+               "country" => "US",
+               "TiN" => %{"redacted" => true}
+             }
            ]
 
     log = Platform.create_audit_log!(attrs, tenant: tenant.id, authorize?: false)
@@ -142,6 +148,71 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
     assert Info.attribute(Customer, :tax_ids).sensitive?
   end
 
+  test "customer and vendor metadata changes omit identifier aliases before enqueue and after saving" do
+    {user, tenant, membership} = AccountsFixtures.user_with_tenant_fixture()
+    actor = Actor.new(user, tenant, membership)
+    opts = [tenant: tenant.id, actor: actor]
+    old = %{"tin" => "000000001", "region" => "west"}
+
+    customer =
+      Finance.create_canonical_customer!(
+        %{
+          tenant_id: tenant.id,
+          canonical: %{
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Customer",
+            "metadata" => old
+          }
+        },
+        opts
+      )
+
+    vendor =
+      Ledger.create_canonical_vendor!(
+        %{
+          tenant_id: tenant.id,
+          source_id: Ecto.UUID.generate(),
+          source_system: "api",
+          name: "Vendor",
+          metadata: old
+        },
+        opts
+      )
+
+    for record <- [customer, vendor] do
+      metadata = %{
+        "nested" => [%{"taxIds" => [%{"value" => "000000002"}]}],
+        "import" => Jason.encode!(%{"EIN" => "000000003"}),
+        "region" => "east"
+      }
+
+      Ash.update!(record, %{metadata: metadata}, [action: :update] ++ opts)
+
+      job =
+        Repo.one!(
+          from(j in Oban.Job,
+            where:
+              j.worker == "Backfill.Workers.AuditLogWorker" and
+                fragment("?->>'resource_id'", j.args) == ^record.id and
+                fragment("?->>'action'", j.args) in ["vendor.update", "customer.update"]
+          )
+        )
+
+      refute Jason.encode!(job.args) =~ "00000000"
+      changes = job.args["metadata"]["changes"]["metadata"]
+      assert changes["from"] =~ "west"
+      assert changes["to"] =~ "east"
+      assert :ok = AuditLogWorker.perform(job)
+
+      log =
+        Repo.with_tenant(tenant.id, fn ->
+          Repo.get_by!(AuditLog, resource_id: record.id, action: job.args["action"])
+        end)
+
+      assert log.metadata == job.args["metadata"]
+    end
+  end
+
   test "historical changes are masked on all audit reads without rewriting immutable rows" do
     {_user, tenant, _membership} = AccountsFixtures.user_with_tenant_fixture()
     opts = [tenant: tenant.id, authorize?: false]
@@ -150,7 +221,14 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
     changes = %{
       "tax_ids" => %{"from" => "[]", "to" => "[%{value: \"000000001\"}]"},
       "tax_id_number" => %{"from" => "000000002", "to" => nil},
-      "metadata" => %{"from" => ~s(%{"tax_id_last4" => "0099"}), "to" => "%{}"},
+      "metadata" => %{
+        "from" => ~s(%{"tin" => "000000003"}),
+        "to" => ~s(%{"taxIds" => [%{"value" => "000000004"}]})
+      },
+      "source_metadata" => %{
+        "from" => ~s(%{"tax_id_last4" => "0099"}),
+        "to" => ~s(%{EIN: "000000005"})
+      },
       "name" => %{"from" => "A", "to" => "B"}
     }
 
@@ -176,7 +254,11 @@ defmodule Backfill.Notifiers.SensitiveAuditTest do
       assert event.metadata["changes"]["tax_ids"] == %{"redacted" => true}
       assert event.metadata["changes"]["tax_id_number"] == %{"redacted" => true}
       assert event.metadata["changes"]["name"] == changes["name"]
-      refute String.contains?(Jason.encode!(event.metadata), ~w(000000001 000000002 0099))
+
+      refute String.contains?(
+               Jason.encode!(event.metadata),
+               ~w(000000001 000000002 000000003 000000004 000000005 0099)
+             )
     end
 
     assert Repo.with_tenant(tenant.id, fn -> Repo.get!(AuditLog, log.id).metadata["changes"] end) ==

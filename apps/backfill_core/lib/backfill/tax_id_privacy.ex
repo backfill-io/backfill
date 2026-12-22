@@ -3,9 +3,10 @@
 defmodule Backfill.TaxIdPrivacy do
   @moduledoc "Filters tax identifier fields in structured data, including imported metadata."
 
-  @identifiers ~w(taxid taxids taxidnumber taxidlast4 taxidentificationnumber
+  @identifiers ~w(taxid taxids taxidentifier taxidentifiers taxidnumber taxidlast4 taxidentificationnumber
                   taxpayeridentificationnumber federaltaxid taxexemptioncertificate
-                  tin ssn ein itin socialsecuritynumber employeridentificationnumber)
+                  tin ssn ein itin tinnumber ssnnumber einnumber itinnumber
+                  socialsecuritynumber employeridentificationnumber)
 
   def identifier_key?(key) when is_atom(key), do: identifier_key?(Atom.to_string(key))
 
@@ -15,6 +16,8 @@ defmodule Backfill.TaxIdPrivacy do
   end
 
   def identifier_key?(_), do: false
+
+  def without_identifiers(value) when is_struct(value), do: value
 
   def without_identifiers(map) when is_map(map) do
     for {key, value} <- map, not identifier_key?(key), into: %{} do

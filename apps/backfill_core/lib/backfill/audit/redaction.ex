@@ -3,8 +3,7 @@
 defmodule Backfill.Audit.Redaction do
   @moduledoc "Keep tax identifiers out of audit jobs, stored events and historical reads."
 
-  @tax_keys ~w(tax_id tax_id_number tax_ids tax_id_last4)a
-  @tax_fields @tax_keys ++ Enum.map(@tax_keys, &Atom.to_string/1)
+  alias Backfill.TaxIdPrivacy
 
   def event(event) do
     event
@@ -15,15 +14,22 @@ defmodule Backfill.Audit.Redaction do
   def metadata(value) when is_struct(value), do: value
   def metadata(value) when is_map(value), do: Map.new(value, &redact_entry/1)
   def metadata(value) when is_list(value), do: Enum.map(value, &metadata/1)
+  def metadata(value) when is_binary(value), do: TaxIdPrivacy.without_identifiers(value)
   def metadata(value), do: value
 
-  defp redact_entry({key, _}) when key in @tax_fields, do: {key, %{"redacted" => true}}
-
   # Complex before/after values have historically been serialized with inspect/1.
-  # Omit the whole string when it contains tax fields. Never parse inspected data.
+  # Check possible keys without evaluating the historical representation.
   defp redact_entry({key, value}) when key in [:from, :to, "from", "to"] and is_binary(value) do
-    if String.contains?(value, "tax_id"), do: {key, "[REDACTED]"}, else: {key, value}
+    keys = String.split(value, ~r/[^a-zA-Z0-9_. -]+/, trim: true)
+
+    if String.contains?(value, "tax_id") or Enum.any?(keys, &TaxIdPrivacy.identifier_key?/1),
+      do: {key, "[REDACTED]"},
+      else: {key, metadata(value)}
   end
 
-  defp redact_entry({key, value}), do: {key, metadata(value)}
+  defp redact_entry({key, value}) do
+    if TaxIdPrivacy.identifier_key?(key),
+      do: {key, %{"redacted" => true}},
+      else: {key, metadata(value)}
+  end
 end

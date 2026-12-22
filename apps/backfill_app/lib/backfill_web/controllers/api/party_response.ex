@@ -6,6 +6,16 @@ defmodule BackfillWeb.Api.PartyResponse do
   alias Backfill.{Permissions, TaxIdPrivacy}
   alias BackfillWeb.Api.ResponseHelpers
 
+  # Null preserves the response shape without suggesting an empty list to a sync client.
+  def public_vendor(vendor, actor) do
+    %{
+      vendor
+      | tax_ids: nil,
+        tax_id_number: nil,
+        metadata: public_metadata(vendor.metadata, actor)
+    }
+  end
+
   def public_customer(customer, actor) do
     %{
       customer
@@ -22,26 +32,19 @@ defmodule BackfillWeb.Api.PartyResponse do
 
   # Both contract parsing and persistence errors can repeat the rejected input.
   def field_errors(errors) do
-    Map.new(errors, fn {field, messages} ->
-      case to_string(field) do
-        "tax_ids" ->
-          {field, ["Expected an array of tax ID objects"]}
+    Map.new(errors, fn {field, messages} -> {field, public_errors(to_string(field), messages)} end)
+  end
 
-        "tax_exemption_certificate" ->
-          {field, ["Expected a tax exemption certificate object"]}
+  defp public_errors("tax_ids", _), do: ["Expected an array of tax ID objects"]
 
-        "metadata" ->
-          {field, ["Expected a metadata object"]}
+  defp public_errors("tax_exemption_certificate", _),
+    do: ["Expected a tax exemption certificate object"]
 
-        key when key in ["base", "canonical"] ->
-          {field, ["Invalid record data"]}
+  defp public_errors("metadata", _), do: ["Expected a metadata object"]
+  defp public_errors(key, _) when key in ["base", "canonical"], do: ["Invalid record data"]
 
-        key ->
-          if TaxIdPrivacy.identifier_key?(key),
-            do: {field, ["Invalid tax identifier"]},
-            else: {field, messages}
-      end
-    end)
+  defp public_errors(key, messages) do
+    if TaxIdPrivacy.identifier_key?(key), do: ["Invalid tax identifier"], else: messages
   end
 
   # A cached POST bypasses the controller. Earlier versions stored the raw
@@ -52,8 +55,7 @@ defmodule BackfillWeb.Api.PartyResponse do
         safe =
           data
           |> Map.reject(fn {key, _} -> TaxIdPrivacy.identifier_key?(key) end)
-          |> Map.put("tax_ids", nil)
-          |> Map.put("tax_exemption_certificate", nil)
+          |> Map.merge(write_only_fields(response["object"]))
           |> Map.replace_lazy("metadata", &replay_metadata(&1, actor))
 
         if safe == data, do: body, else: Jason.encode!(%{response | "data" => safe})
@@ -77,6 +79,9 @@ defmodule BackfillWeb.Api.PartyResponse do
         "{}"
     end
   end
+
+  defp write_only_fields("customer"), do: %{"tax_ids" => nil, "tax_exemption_certificate" => nil}
+  defp write_only_fields(_), do: %{"tax_ids" => nil}
 
   defp replay_metadata(encoded, actor) when is_binary(encoded) do
     with {:ok, metadata} when is_map(metadata) <- Jason.decode(encoded),

@@ -134,13 +134,13 @@ defmodule Backfill.Provenance.BankTransactionMutationInventoryTest do
     refute card =~ "Banking.update_bank_transaction"
     refute card =~ "Ecto.UUID.generate"
 
-    # Financial Connections content matching remains a read-only suggestion. It
-    # has no posting/linkage or source-adoption authority, and a suggestion must
-    # fail the sync item instead of silently skipping and advancing its cursor.
-    assert fc_sync =~ "find_content_duplicate_suggestion"
-    assert fc_sync =~ ":heuristic_source_adoption_retired"
+    # Financial Connections relies on the account-scoped source identity for
+    # retries. Similar content cannot block ingestion or authorize a relink.
+    assert fc_sync =~ "Banking.ingest_bank_transaction("
+    refute fc_sync =~ "find_content_duplicate_suggestion"
+    refute fc_sync =~ ":heuristic_source_adoption_retired"
     refute fc_sync =~ "adopt_fc_source"
-    refute fc_sync =~ "Ash.Changeset.for_update(existing, :adopt_source"
+    refute fc_sync =~ ":adopt_source"
     refute fc_sync =~ "BankTransactionMutationService"
     refute fc_sync =~ "LinkedDocumentFactory"
     refute fc_sync =~ "transfer_pair_id"

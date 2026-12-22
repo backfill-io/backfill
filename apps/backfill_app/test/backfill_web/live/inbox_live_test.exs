@@ -45,6 +45,116 @@ defmodule BackfillWeb.InboxLiveTest do
       assert html =~ "Review invoice import error"
     end
 
+    test "a bank amount change links to the posted transaction for review", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      account_id = Ecto.UUID.generate()
+      transaction_id = Ecto.UUID.generate()
+
+      task =
+        create_task!(tenant, %{
+          task_type: :bank_amount_change,
+          source_type: "stripe_bank_transaction_amount",
+          source_id: transaction_id,
+          title: "Bank amount changed after posting",
+          description: "The posted amount was -12.50 USD. The bank now reports -15.00 USD.",
+          metadata: %{
+            "bank_account_id" => account_id,
+            "posted_amount" => "-12.50",
+            "posted_currency" => "USD",
+            "feed_amount" => "-15.00",
+            "feed_currency" => "USD"
+          }
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/inbox/#{task.id}?type=transactions")
+      assert has_element?(view, "#inbox-table-row-#{task.id} .sr-only", "Bank feed alert")
+      assert has_element?(view, "#inbox-bank-amount-change", task.description)
+
+      assert has_element?(
+               view,
+               "#inbox-bank-amount-change",
+               "leaves the posted transaction unchanged"
+             )
+
+      path = ~p"/banking/#{account_id}/transactions/#{transaction_id}?status=posted"
+
+      assert has_element?(
+               view,
+               "#inbox-bank-amount-change a[href='#{path}']",
+               "Review posted transaction"
+             )
+
+      assert has_element?(view, "#inbox-detail-pane button[phx-click=dismiss]")
+      refute has_element?(view, "#inbox-detail-pane button[phx-click=retry_import]")
+
+      Inbox.update_task!(
+        task,
+        %{description: "Stripe now reports -16.00 USD."},
+        tenant: tenant.id,
+        actor: conn.assigns.actor,
+        authorize?: true
+      )
+
+      Phoenix.PubSub.broadcast(
+        Backfill.PubSub,
+        "inbox:#{tenant.id}",
+        {:inbox_updated, :bank_amount_change}
+      )
+
+      assert has_element?(view, "#inbox-bank-amount-change", "-16.00 USD")
+
+      render_click(view, "toggle_select", %{"id" => task.id})
+      assert has_element?(view, "button[phx-click=bulk_resolve]")
+      refute has_element?(view, "button[phx-click=bulk_retry]")
+
+      view |> element("#inbox-detail-pane button[phx-click=resolve]") |> render_click()
+      assert Inbox.get_task!(task.id, tenant: tenant.id).status == :resolved
+    end
+
+    test "bank feed alerts open the pending or reconciled transaction in its register", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      account_id = Ecto.UUID.generate()
+
+      for {status, feed_status, title} <- [
+            {"pending", "posted", "Bank amount changed after unposting"},
+            {"reconciled", "void", "Bank transaction voided after reconciliation"}
+          ] do
+        task =
+          create_task!(tenant, %{
+            task_type: :bank_amount_change,
+            source_type: "stripe_bank_transaction_amount",
+            source_id: Ecto.UUID.generate(),
+            title: title,
+            metadata: %{
+              "bank_account_id" => account_id,
+              "transaction_status" => status,
+              "feed_status" => feed_status
+            }
+          })
+
+        {:ok, view, _html} = live(conn, ~p"/inbox/#{task.id}?type=transactions")
+        assert has_element?(view, "#inbox-table-row-#{task.id}", title)
+
+        assert has_element?(
+                 view,
+                 "#inbox-bank-amount-change",
+                 "leaves the #{status} transaction unchanged"
+               )
+
+        path = ~p"/banking/#{account_id}/transactions/#{task.source_id}?status=#{status}"
+
+        assert has_element?(
+                 view,
+                 "#inbox-bank-amount-change a[href='#{path}']",
+                 "Review #{status} transaction"
+               )
+      end
+    end
+
     test "displays multiple task types", %{conn: conn, tenant: tenant} do
       create_task!(tenant, %{
         task_type: :import_error,

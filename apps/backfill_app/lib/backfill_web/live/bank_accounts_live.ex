@@ -834,11 +834,30 @@ defmodule BackfillWeb.BankAccountsLive do
         socket
         |> assign(:selected_account, refreshed || selected)
         |> Data.load_filtered_transactions()
+        |> refresh_pending_detail()
 
       _ ->
         socket
     end
   end
+
+  # A void can remove the selected row from the register during sync. Retire
+  # its posting controls without resetting edits on other pending transactions.
+  defp refresh_pending_detail(
+         %{assigns: %{selected_transaction: %{id: id, status: :pending}}} = socket
+       ) do
+    case Data.get_account_transaction(socket, id) do
+      {:ok, %{status: :excluded} = excluded} ->
+        socket
+        |> assign(:selected_transaction, excluded)
+        |> update(:selected_ids, &MapSet.delete(&1, id))
+
+      _ ->
+        socket
+    end
+  end
+
+  defp refresh_pending_detail(socket), do: socket
 
   defp parse_date(nil), do: nil
   defp parse_date(""), do: nil

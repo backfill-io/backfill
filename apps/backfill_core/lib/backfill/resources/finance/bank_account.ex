@@ -7,10 +7,10 @@ defmodule Backfill.Resources.Finance.BankAccount do
   Represents a bank account or credit card connected for transaction import.
   Each bank account is linked to a GL account (asset for bank, liability for credit card).
 
-  Provider balance observations use `balance_as_of` as their clock. The narrow
-  `observe_balance` action leaves `updated_at` unchanged so existing posting and
-  reconciliation reads keep their accounting authority. Other account mutations
-  continue to advance `updated_at` and invalidate stale accounting reads.
+  Provider balance observations and successful imports use `balance_as_of`
+  and `last_import_at` as their clocks. Both leave `updated_at` unchanged so
+  existing posting and reconciliation reads keep their accounting authority.
+  Other account mutations advance `updated_at` and invalidate stale reads.
   """
   use Ash.Resource,
     domain: Backfill.Domains.Banking,
@@ -263,6 +263,9 @@ defmodule Backfill.Resources.Finance.BankAccount do
             )
           end
         end)
+        # Advancing the feed cursor must leave posted charges correctable.
+        # Preserve the database timestamp, including any concurrent account edit.
+        |> Changeset.atomic_update(:updated_at, expr(updated_at))
       end)
     end
 

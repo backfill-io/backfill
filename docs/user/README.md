@@ -14,10 +14,16 @@ corrections. Open an account register to inspect its individual transactions.
 
 A bank connection is optional. An administrator can configure
 [Stripe Financial Connections](../operations/financial_connections_webhooks.md)
-for automated feeds. Review imported activity
-against existing transactions before categorizing it. Entering the same sale
-or expense twice affects the books even when the bank feed itself deduplicates
-delivery.
+for automated feeds. Backfill uses the Stripe transaction ID within each
+bank account to recognize repeat deliveries. Refreshes preserve your
+categorization and leave posted and reconciled entries unchanged.
+
+Two identical purchases with different IDs appear separately. After you
+re-link a bank, a new entry that resembles one from the previous connection
+can show **Possible duplicate**. Open it and select **Review earlier
+transaction** to compare the entries. Check your statement before posting,
+especially when the feed overlaps a CSV import or manual entry. Use
+**Exclude** on a pending entry if you confirm it is a duplicate.
 
 ## Reconcile and report
 

@@ -334,6 +334,7 @@ defmodule BackfillWeb.BankAccountsLive.Views do
       <:table>
         <Components.transaction_data_table
           transactions={@transactions}
+          amount_change_tasks={@amount_change_tasks}
           selected_id={@selected_transaction_id}
           selected_ids={@selected_ids}
           show_detail={@selected_transaction != nil}
@@ -353,6 +354,7 @@ defmodule BackfillWeb.BankAccountsLive.Views do
         <%= if @selected_transaction do %>
           <Components.transaction_detail_pane
             transaction={@selected_transaction}
+            amount_change={@amount_change_tasks[@selected_transaction.id]}
             tenant={@tenant}
             actor={@actor}
             form={@categorize_form}

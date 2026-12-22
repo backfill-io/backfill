@@ -119,7 +119,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     selected_retry_blocked_ids =
       socket.assigns.tasks
-      |> Enum.filter(&Map.get(&1, :gl_replay_retired?, false))
+      |> Enum.filter(&retry_blocked?/1)
       |> Enum.map(& &1.id)
       |> MapSet.new()
       |> MapSet.intersection(selected_ids)
@@ -939,10 +939,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     do: "Could not authenticate every selected retry item"
 
   defp selected_retry_blocked_on_page?(tasks, id) do
-    Enum.any?(tasks, fn item ->
-      item.id == id and Map.get(item, :gl_replay_retired?, false)
-    end)
+    Enum.any?(tasks, fn item -> item.id == id and retry_blocked?(item) end)
   end
+
+  defp retry_blocked?(%{task_type: :bank_amount_change}), do: true
+  defp retry_blocked?(item), do: Map.get(item, :gl_replay_retired?, false)
 
   defp non_retryable_message(%{workflow: "import." <> _workflow}) do
     Quarantine.retry_error_message(:legacy_import_retry_retired)

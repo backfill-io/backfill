@@ -5,12 +5,16 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
 
   import Ecto.Query
 
+  alias Backfill.Actor
+  alias Backfill.ApiClients
   alias Backfill.ApiClientsFixtures
+  alias Backfill.BookkeepingAccess
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.InvoiceWorkflow
+  alias Backfill.Permissions
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Payment}
+  alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Invoice, Payment}
   alias Backfill.TenantsFixtures
 
   setup do
@@ -160,6 +164,11 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
        ctx do
     for scopes <- [
           ~w(finance:read banking:read),
+          ~w(finance:read banking:apply_payment),
+          ~w(banking:read banking:apply_payment),
+          ~w(finance:read banking:* banking:apply_payment),
+          ~w(finance:read banking:read banking:*),
+          ~w(finance:read banking:read banking:write banking:categorize receivables:write),
           ~w(finance:write banking:read),
           ~w(finance:read finance:write)
         ] do
@@ -173,7 +182,71 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
     assert count_payments(ctx) == 0
   end
 
-  defp client!(tenant, scopes \\ ~w(finance:read finance:write banking:read)) do
+  test "retains the original full writer contract", ctx do
+    writer = client!(ctx.tenant, ~w(finance:read banking:read finance:write))
+    submit(%{ctx | client: writer}, ctx.payload) |> json_response(200)
+    assert count_payments(ctx) == 1
+  end
+
+  test "revoking the payment grant blocks cached responses", ctx do
+    key = Ecto.UUID.generate()
+    submit(ctx, ctx.payload, key) |> json_response(200)
+    {:ok, _} = ApiClients.update_api_client(ctx.client, %{scopes: ~w(finance:read banking:read)})
+    submit(ctx, ctx.payload, key) |> json_response(403)
+    assert count_payments(ctx) == 1
+  end
+
+  test "Ash rejects unbound, unrelated or partial invoice updates", ctx do
+    actor =
+      Actor.for_api_client(ctx.tenant, scopes: ctx.client.scopes, api_client_id: ctx.client.id)
+
+    invoice = Ash.get!(Invoice, ctx.payload["invoice_id"], tenant: ctx.tenant.id, actor: actor)
+    reviewed = BookkeepingAccess.bind_invoice_deposit(actor, ctx.txn, invoice)
+    other = BookkeepingAccess.bind_invoice_deposit(actor, ctx.txn, %{id: Ecto.UUID.generate()})
+
+    for {candidate, amount} <- [
+          {actor, "100"},
+          {other, "100"},
+          {reviewed, "25"},
+          {reviewed, "125"}
+        ] do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               invoice
+               |> Ash.Changeset.for_update(:update_balance, %{amount_paid: amount},
+                 actor: candidate
+               )
+               |> Ash.update(tenant: ctx.tenant.id)
+    end
+  end
+
+  test "the restricted key cannot create manual payments, modify invoices or change bank data",
+       ctx do
+    actor =
+      Actor.for_api_client(ctx.tenant, scopes: ctx.client.scopes, api_client_id: ctx.client.id)
+
+    refute Permissions.has_permission?(actor, "finance:write")
+    refute Permissions.has_permission?(actor, "ledger:write")
+    refute Permissions.has_permission?(actor, "banking:write")
+
+    for path <- [
+          "/v1/payments",
+          "/v1/journal_entries",
+          "/v1/invoices/#{ctx.payload["invoice_id"]}/mark_paid",
+          "/v1/bank/transactions/batch",
+          "/v1/bank/transactions/#{ctx.txn.id}/reconcile",
+          "/v1/bank/accounts/#{ctx.bank.id}/sync"
+        ] do
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{ctx.client.token}")
+      |> put_req_header("idempotency-key", Ecto.UUID.generate())
+      |> post(path, %{})
+      |> json_response(403)
+    end
+
+    assert count_payments(ctx) == 0
+  end
+
+  defp client!(tenant, scopes \\ ~w(finance:read banking:read banking:apply_payment)) do
     ApiClientsFixtures.api_client_fixture(%{tenant: tenant, scopes: scopes})
   end
 

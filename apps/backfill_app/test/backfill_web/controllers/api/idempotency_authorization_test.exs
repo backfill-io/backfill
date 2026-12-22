@@ -136,7 +136,10 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
     do: [["ledger:write"], ["finance:write"]]
 
   defp required_grants(Api.InvoiceDepositsController, _),
-    do: [["finance:read", "banking:read", "finance:write"]]
+    do: [
+      ~w(finance:read banking:read finance:write),
+      ~w(finance:read banking:read banking:apply_payment)
+    ]
 
   defp required_grants(Api.BankAccounts.Controller, _), do: [["banking:write"]]
   defp required_grants(Api.Attachments.Controller, "bank_transfer"), do: [["banking:write"]]

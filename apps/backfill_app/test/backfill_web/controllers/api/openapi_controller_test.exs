@@ -282,6 +282,13 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
                "banking:categorize"
              ]
 
+      payment = paths["/v1/bank/transactions/{id}/apply_payment"]["post"]
+      assert payment["x-backfill-scope-mode"] == "all"
+      assert payment["x-backfill-required-scopes"] == ~w(finance:read banking:read finance:write)
+
+      assert payment["x-backfill-restricted-scopes"] ==
+               ~w(finance:read banking:read banking:apply_payment)
+
       refute paths["/v1/invoices/{id}/approve"]["post"]["x-backfill-restricted-scopes"]
 
       for method <- ~w(put delete) do

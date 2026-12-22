@@ -9,14 +9,17 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
 
   import Ash.Query, only: [filter: 2]
 
+  alias Backfill.BookkeepingAccess
   alias Backfill.Matching.InvoiceMatcher
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Invoice}
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.ResponseHelpers
+  alias BackfillWeb.Plugs.RequireScope
 
   plug(BackfillWeb.Plugs.RequireScope, scope: "finance:read")
   plug(BackfillWeb.Plugs.RequireScope, scope: "banking:read")
-  plug(BackfillWeb.Plugs.RequireScope, scope: "finance:write")
+  plug(:require_payment_scope)
   plug(:bind_body)
   plug(BackfillWeb.Plugs.Idempotency)
 
@@ -24,6 +27,26 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
 
   @ids ~w(invoice_id customer_id bank_account_id deposit_to_account_id)
   @fields @ids ++ ~w(amount currency posted_at expected_invoice_updated_at)
+
+  defp require_payment_scope(conn, _opts) do
+    if BookkeepingAccess.granted?(conn.assigns.actor, :invoice_deposit) or
+         RequireScope.allowed?(conn, "finance:write") do
+      conn
+    else
+      required = Enum.join(BookkeepingAccess.required_scopes(:invoice_deposit), ", ")
+
+      conn
+      |> put_status(:forbidden)
+      |> json(
+        ResponseHelpers.with_request_id(conn, %{
+          status: "error",
+          code: "forbidden",
+          message: "To apply a deposit, grant #{required}."
+        })
+      )
+      |> halt()
+    end
+  end
 
   # The API parser normally supplies raw_body. Also bind decoded JSON when the
   # request entered through an adapter that already consumed the request body.
@@ -110,7 +133,11 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
            :ok <- check_bank(bank, gl),
            {:ok, invoice} <- locked(Invoice, body["invoice_id"], read),
            :ok <- check_invoice(invoice, txn, body, amount) do
-        opts = Keyword.put(opts, :categorization, %{customer_id: invoice.customer_id})
+        actor = BookkeepingAccess.bind_invoice_deposit(actor, txn, invoice)
+
+        opts =
+          Keyword.merge(opts, actor: actor, categorization: %{customer_id: invoice.customer_id})
+
         InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts)
       end
     end)

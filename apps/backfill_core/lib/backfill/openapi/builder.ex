@@ -77,22 +77,21 @@ defmodule Backfill.OpenAPI.Builder do
     end)
   end
 
-  # A constrained request can use an explicit pair of narrower grants.
+  # A constrained request can use an explicit set of narrower grants.
   # Keep ordinary required scopes accurate for the full operation.
   @restricted %{
-    "/v1/invoices" => "receivables:write",
-    "/v1/invoices/{id}/post" => "receivables:write",
-    "/v1/invoices/{id}/submit" => "receivables:write",
-    "/v1/attachments" => "receivables:write",
-    "/v1/payments" => "receivables:write",
-    "/v1/journal_entries" => "journals:create",
-    "/v1/bank/transactions/batch" => "banking:categorize"
+    "/v1/invoices" => :invoice_create,
+    "/v1/invoices/{id}/post" => :invoice_post,
+    "/v1/invoices/{id}/submit" => :invoice_submit,
+    "/v1/attachments" => :invoice_pdf,
+    "/v1/payments" => :payment_create,
+    "/v1/journal_entries" => :journal_create,
+    "/v1/bank/transactions/batch" => :bank_expenses,
+    "/v1/bank/transactions/{id}/apply_payment" => :invoice_deposit
   }
   defp restricted_scopes(operation, path, "post") when is_map_key(@restricted, path) do
-    Map.put(operation, "x-backfill-restricted-scopes", [
-      "finance:read",
-      Map.fetch!(@restricted, path)
-    ])
+    scopes = Backfill.BookkeepingAccess.required_scopes(Map.fetch!(@restricted, path))
+    Map.put(operation, "x-backfill-restricted-scopes", scopes)
   end
 
   defp restricted_scopes(operation, _path, _method), do: operation

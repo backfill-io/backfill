@@ -67,7 +67,11 @@ defmodule Backfill.Actor do
           scopes: [String.t()] | nil,
           api_client_id: String.t() | nil,
           api_client_name: String.t() | nil,
-          bookkeeping_operation: atom() | nil,
+          bookkeeping_operation:
+            atom()
+            | {:invoice_deposit,
+               %{txn_id: String.t(), invoice_id: String.t(), source_id: String.t()}}
+            | nil,
           is_system_admin: boolean()
         }
 

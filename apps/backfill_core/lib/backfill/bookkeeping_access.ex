@@ -4,11 +4,12 @@ defmodule Backfill.BookkeepingAccess do
   @moduledoc """
   A restricted API key can perform one validated operation per request.
   No operator scope implies finance or ledger write permission. The API
-  activates the operation only on designated routes, before replay. Ash
+  checks the grant on each designated route before replay. Ash
   still checks tenant ownership and restricts the underlying resource actions.
   """
 
   alias Backfill.Actor
+  alias Backfill.Finance.BankTransactionMutationService
 
   alias Backfill.Resources.Finance.{
     BankTransaction,
@@ -39,16 +40,45 @@ defmodule Backfill.BookkeepingAccess do
     bank_expenses: {"banking:categorize", [{BankTransaction, :categorize}]}
   }
 
-  def granted?(%Actor{api_client_id: id, role: :member, scopes: scopes}, operation)
-      when is_binary(id) and is_list(scopes) and is_map_key(@operations, operation) do
+  def required_scopes(:invoice_deposit),
+    do: ~w(finance:read banking:read banking:apply_payment)
+
+  def required_scopes(operation) do
     {scope, _} = Map.fetch!(@operations, operation)
-    "finance:read" in scopes and scope in scopes
+    ["finance:read", scope]
+  end
+
+  def granted?(%Actor{api_client_id: id, role: :member, scopes: scopes}, operation)
+      when is_binary(id) and is_list(scopes) and
+             (operation == :invoice_deposit or is_map_key(@operations, operation)) do
+    Enum.all?(required_scopes(operation), &(&1 in scopes))
   end
 
   def granted?(_, _), do: false
 
   def active?(%Actor{bookkeeping_operation: op} = actor, op), do: granted?(actor, op)
   def active?(_, _), do: false
+
+  # Bind the operation only after locking and validating the reviewed records.
+  # A standalone grant cannot authorize an Ash write.
+  def bind_invoice_deposit(actor, txn, invoice) do
+    ids = %{
+      txn_id: txn.id,
+      invoice_id: invoice.id,
+      source_id: BankTransactionMutationService.invoice_payment_source_id(txn)
+    }
+
+    %{actor | bookkeeping_operation: {:invoice_deposit, ids}}
+  end
+
+  def permits?(
+        %Actor{bookkeeping_operation: {:invoice_deposit, ids}} = actor,
+        %{resource: resource, action: %{name: name}, changeset: %Ash.Changeset{} = changeset},
+        "finance:write"
+      ) do
+    granted?(actor, :invoice_deposit) and
+      deposit_action?(resource, name, changeset, ids)
+  end
 
   # Every accepted command records immutable provenance. Only allow the
   # canonical document kinds produced by this operation, including payment
@@ -72,11 +102,7 @@ defmodule Backfill.BookkeepingAccess do
         "finance:write"
       )
       when name in [:create, :update_metadata] do
-    granted?(actor, :payment_create) and
-      Ash.Changeset.get_attribute(changeset, :source_document_type) == "payment" and
-      Ash.Changeset.get_attribute(changeset, :target_document_type) == "invoice" and
-      Ash.Changeset.get_attribute(changeset, :edge_type) == :settles and
-      Ash.Changeset.get_attribute(changeset, :source_system) == "payment_application"
+    granted?(actor, :payment_create) and settlement_edge?(changeset)
   end
 
   def permits?(
@@ -90,6 +116,61 @@ defmodule Backfill.BookkeepingAccess do
   end
 
   def permits?(_, _, _), do: false
+
+  defp deposit_action?(Payment, :ingest, changeset, ids) do
+    Ash.Changeset.get_attribute(changeset, :source_system) == "bank_transaction" and
+      Ash.Changeset.get_attribute(changeset, :invoice_id) == ids.invoice_id and
+      Ash.Changeset.get_attribute(changeset, :payment_method) == "bank_deposit" and
+      Ash.Changeset.get_attribute(changeset, :currency) == "USD" and
+      Ash.Changeset.get_attribute(changeset, :source_id) == ids.source_id
+  end
+
+  defp deposit_action?(Invoice, :update_balance, changeset, ids) do
+    changeset.data.id == ids.invoice_id and
+      Ash.Changeset.get_attribute(changeset, :payment_status) == :paid and
+      Decimal.eq?(
+        Ash.Changeset.get_argument(changeset, :amount_paid),
+        changeset.data.total_amount
+      )
+  end
+
+  defp deposit_action?(CanonicalVersion, :create_occurrence, changeset, ids) do
+    case Ash.Changeset.get_argument(changeset, :document_type) do
+      "finance.invoice" ->
+        Ash.Changeset.get_argument(changeset, :document_id) == ids.invoice_id
+
+      "finance.payment" ->
+        payload = Ash.Changeset.get_argument(changeset, :payload_map)
+        payload["source_id"] == ids.source_id and payload["invoice_id"] == ids.invoice_id
+
+      _ ->
+        false
+    end
+  end
+
+  defp deposit_action?(DocumentEdge, name, changeset, ids)
+       when name in [:create, :update_metadata] do
+    (settlement_edge?(changeset) and
+       Ash.Changeset.get_attribute(changeset, :target_document_id) == ids.invoice_id) or
+      (name == :create and deposit_edge?(changeset, ids.txn_id))
+  end
+
+  defp deposit_action?(_, _, _, _), do: false
+
+  defp deposit_edge?(changeset, txn_id) do
+    Ash.Changeset.get_attribute(changeset, :source_document_type) == "bank_transaction" and
+      Ash.Changeset.get_attribute(changeset, :source_document_id) == txn_id and
+      Ash.Changeset.get_attribute(changeset, :target_document_type) == "payment" and
+      Ash.Changeset.get_attribute(changeset, :edge_type) == :matches and
+      Ash.Changeset.get_attribute(changeset, :source_system) == "bank_transaction_mutation"
+  end
+
+  defp settlement_edge?(changeset) do
+    Ash.Changeset.get_attribute(changeset, :source_document_type) == "payment" and
+      Ash.Changeset.get_attribute(changeset, :target_document_type) == "invoice" and
+      Ash.Changeset.get_attribute(changeset, :edge_type) == :settles and
+      Ash.Changeset.get_attribute(changeset, :source_system) == "payment_application"
+  end
 
   defp version?(op, "finance.invoice"),
     do: op in [:invoice_create, :invoice_submit, :invoice_post, :payment_create]

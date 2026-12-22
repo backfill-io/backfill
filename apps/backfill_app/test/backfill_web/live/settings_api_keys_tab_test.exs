@@ -43,6 +43,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert html =~ "Financial data (write)"
       assert html =~ "scopes[banking:read]"
       assert html =~ "scopes[banking:categorize]"
+      assert html =~ "scopes[banking:apply_payment]"
       assert html =~ "Reports"
       refute html =~ "Extensions"
     end

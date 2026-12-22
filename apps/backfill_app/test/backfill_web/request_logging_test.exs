@@ -3,9 +3,54 @@
 defmodule BackfillWeb.RequestLoggingTest do
   use BackfillWeb.ConnCase, async: false
 
+  import Backfill.ApiClientsFixtures
   import ExUnit.CaptureLog
 
   alias BackfillWeb.Endpoint
+
+  test "debug request and database logs omit customer and vendor tax IDs", %{conn: conn} do
+    client = api_client_fixture()
+
+    conn =
+      conn
+      |> put_req_header("authorization", "Bearer #{client.token}")
+      |> put_req_header("content-type", "application/json")
+
+    previous_level = Logger.level()
+    Logger.configure(level: :debug)
+    on_exit(fn -> Logger.configure(level: previous_level) end)
+
+    for path <- ["/v1/customers", "/v1/vendors"] do
+      payload = %{
+        "name" => "Test",
+        "tax_ids" => [%{"value" => "000000001"}],
+        "metadata" => %{"tin" => "000000002", "nested" => [%{"taxIds" => ["000000003"]}]}
+      }
+
+      log =
+        capture_log([level: :debug], fn ->
+          assert post(conn, path, payload).status == 201
+        end)
+
+      assert log =~ "POST #{path}"
+      assert log =~ "Parameters:"
+      assert log =~ "[FILTERED]"
+      refute log =~ "000000001"
+      refute log =~ "000000002"
+      refute log =~ "000000003"
+    end
+  end
+
+  test "Phoenix filters encoded metadata and Inbox editor payloads" do
+    json = Jason.encode!(%{"TaxIdNumber" => "000000004"})
+
+    params = %{"metadata" => json, "resubmit" => %{"payload" => json}}
+
+    assert Phoenix.Logger.filter_values(params) == %{
+             "metadata" => "[FILTERED]",
+             "resubmit" => %{"payload" => "[FILTERED]"}
+           }
+  end
 
   test "canonical and encoded recovery pages do not log their bearer capability", %{conn: conn} do
     token = "SYNTHETIC_RESET_CAPABILITY"

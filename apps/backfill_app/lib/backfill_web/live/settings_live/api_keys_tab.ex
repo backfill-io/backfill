@@ -13,6 +13,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   @scope_defs [
     {"finance:read", "Financial data (read)",
      "Read invoices, customers, accounts, and other entities"},
+    {"banking:read", "Linked bank accounts (read)",
+     "View linked bank accounts, balances and ledger mappings for deposit review."},
     {"receivables:write", "Customer invoices and payments",
      "Requires financial read access. Create and submit drafts, attach PDFs, post where allowed and record allocated payments."},
     {"journals:create", "Manual journals",

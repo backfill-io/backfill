@@ -8,6 +8,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
 
   alias Backfill.Documents.Versioning
   alias Backfill.Domains.{Document, Finance}
+  alias Backfill.Finance.PaymentApplications
   alias Backfill.Platform.ConnectionDefaults
   alias BackfillWeb.Canonical.PaymentLive.Allocations
 
@@ -367,6 +368,30 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
            )
   end
 
+  test "unsupported allocation formats leave the balance unknown and block a lossy edit", ctx do
+    legacy = %{"metadata" => %{"allocations" => [%{"invoice_id" => "old", "amount" => "10"}]}}
+    receipt = payment(ctx, legacy)
+
+    for payload <- [
+          legacy,
+          %{"allocations" => ["malformed"]},
+          %{"allocations" => %{"old" => "10"}}
+        ] do
+      rows = Allocations.load(receipt, payload, [], ctx.opts)
+      assert [%{invoice: nil, amount: nil}] = rows
+      assert is_nil(PaymentApplications.unapplied(receipt, rows))
+    end
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{receipt.id}/edit")
+    edit |> form("#payment-form") |> render_submit()
+
+    assert has_element?(
+             edit,
+             "[role=alert]",
+             "an existing invoice allocation could not be resolved"
+           )
+  end
+
   test "related payments use the reference entered on the payment form", ctx do
     invoice = invoice(ctx)
     source = "ui-" <> String.duplicate("b", 64)
@@ -391,6 +416,40 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     assert has_element?(detail, "#payment-show", "REF-123")
     assert has_element?(detail, "#payment-show", "Manual")
     refute has_element?(detail, "#payment-show", source)
+  end
+
+  test "unapplied cash is visible on payments and reduces only the customer net balance", ctx do
+    invoice(ctx, %{
+      total_amount: Decimal.new(100),
+      payment_status: :partially_paid,
+      balance_due: Decimal.new("62.50")
+    })
+
+    receipt = payment(ctx, %{"amount" => "12.25"})
+
+    {:ok, list, _} = live(ctx.conn, ~p"/payments")
+    assert has_element?(list, "#payment-unapplied-#{receipt.id}", "$12.25 unapplied")
+    {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{receipt.id}")
+    assert has_element?(detail, "#payment-unapplied", "$12.25")
+    {:ok, customer, _} = live(ctx.conn, ~p"/customers/#{ctx.customer.id}")
+    assert has_element?(customer, "#ar-balance-USD [data-balance=outstanding]", "$62.50")
+    assert has_element?(customer, "#ar-balance-USD [data-balance=credits]", "$0.00")
+    assert has_element?(customer, "#ar-balance-USD [data-balance=payments]", "$12.25")
+    assert has_element?(customer, "#ar-balance-USD [data-balance=net]", "$50.25")
+  end
+
+  test "current settlements override the old invoice link when showing unused cash", ctx do
+    previous = invoice(ctx)
+    current = invoice(ctx)
+    receipt = payment(ctx, %{"invoice_id" => previous.id})
+    edge(ctx, receipt, previous, "withdrawn", "25")
+    edge(ctx, receipt, current, "active", "10")
+
+    {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{receipt.id}")
+    assert has_element?(detail, "#payment-unapplied", "$15.00")
+    assert has_element?(detail, "#payment-unapplied-#{receipt.id}", "$15.00 unapplied")
+    {:ok, customer, _} = live(ctx.conn, ~p"/customers/#{ctx.customer.id}")
+    assert has_element?(customer, "#ar-balance-USD [data-balance=payments]", "$15.00")
   end
 
   test "active settlements supply amounts and allocation IDs in one invoice batch", ctx do

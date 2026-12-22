@@ -132,6 +132,31 @@ defmodule BackfillWeb.DashboardLiveTest do
         tenant: tenant.id
       )
 
+      bank = Enum.find(accounts, &(&1.slot == "bank"))
+
+      Ledger.create_journal_entry!(
+        %{
+          tenant_id: tenant.id,
+          entry_date: Date.utc_today(),
+          status: :posted,
+          lines: [
+            %{
+              tenant_id: tenant.id,
+              line_number: 1,
+              account_id: bank.id,
+              debit_amount: Decimal.new("52.25")
+            },
+            %{
+              tenant_id: tenant.id,
+              line_number: 2,
+              account_id: equity.id,
+              credit_amount: Decimal.new("52.25")
+            }
+          ]
+        },
+        tenant: tenant.id
+      )
+
       Banking.create_bank_account!(
         %{
           tenant_id: tenant.id,
@@ -151,6 +176,19 @@ defmodule BackfillWeb.DashboardLiveTest do
       html = render_async(view, 1_000)
 
       assert has_element?(view, "#dashboard-bank-accounts li", ~r/Feed Checking.*€35\.50/s)
+
+      assert has_element?(
+               view,
+               "#dashboard-bank-accounts li",
+               ~r/Feed Checking.*Currency unresolved/s
+             )
+
+      assert has_element?(
+               view,
+               "#dashboard-bank-accounts li",
+               ~r/#{Regex.escape(bank.name)}.*\$52\.25/s
+             )
+
       assert has_element?(view, "#currency-unavailable-banner")
       assert html =~ "1 journal entry needs currency classification"
       assert has_element?(view, "#currency-unavailable-banner a[href='/ledger']", "Review ledger")
@@ -161,6 +199,10 @@ defmodule BackfillWeb.DashboardLiveTest do
       assert html =~ "Recent Activity"
       refute html =~ "Couldn't load"
       refute has_element?(view, "#cash-trend-chart")
+
+      {:ok, banking, _html} = live(conn, ~p"/banking")
+      assert has_element?(banking, "tr", ~r/Feed Checking.*€35\.50.*Currency unresolved/s)
+      assert has_element?(banking, "tr", ~r/#{Regex.escape(bank.name)}.*\$52\.25/s)
     end
   end
 
@@ -298,13 +340,24 @@ defmodule BackfillWeb.DashboardLiveTest do
           expense_account_id: expense_gl_account.id
         )
 
-      _unsuggested = create_pending_transaction!(tenant, bank_account, "MYSTERY CHARGE")
+      unsuggested = create_pending_transaction!(tenant, bank_account, "MYSTERY CHARGE")
 
       {:ok, view, _html} = live(conn, ~p"/dashboard")
       html = render_async(view, 1_000)
 
       assert html =~ "COFFEE ROASTERS"
       assert html =~ "MYSTERY CHARGE"
+      assert_review_count(view, 1)
+      assert has_element?(view, "#dashboard-inbox a[href='/inbox']", "View all")
+
+      assert has_element?(
+               view,
+               "#dashboard-inbox a[href='/inbox/#{unsuggested.id}']",
+               "MYSTERY CHARGE"
+             )
+
+      refute has_element?(view, "#dashboard-inbox", "COFFEE ROASTERS")
+      refute has_element?(view, "#dashboard-inbox", "all caught up")
       assert html =~ expense_gl_account.name
       assert html =~ "Post"
       assert html =~ "Review"
@@ -421,7 +474,8 @@ defmodule BackfillWeb.DashboardLiveTest do
       {:ok, view, _html} = live(conn, ~p"/dashboard")
       render_async(view, 1_000)
 
-      assert_review_count(view, 2, 1)
+      assert_review_count(view, 1)
+      assert has_element?(view, "#dashboard-inbox li", "Review receipt")
       assert has_element?(view, "#dashboard-to-approve li", "Coffee roaster")
       assert has_element?(view, "#dashboard-to-approve li", "Test Checking")
       assert has_element?(view, "#dashboard-to-approve li", "Expense")
@@ -435,13 +489,35 @@ defmodule BackfillWeb.DashboardLiveTest do
 
       assert has_element?(view, "#dashboard-bank-accounts li", ~r/Ledger Card.*\$321\.45/s)
       refute has_element?(view, "#dashboard-bank-accounts li", "Ledger Checking")
-      refute has_element?(view, "#dashboard-bank-accounts", "€654.32")
+
+      assert has_element?(
+               view,
+               "#dashboard-bank-accounts li",
+               ~r/Bank balance as of Mar 31, 2026.*€654\.32/s
+             )
+
+      assert has_element?(
+               view,
+               "#dashboard-bank-accounts li",
+               "Book balance as of #{Calendar.strftime(Date.utc_today(), "%b %d, %Y")}"
+             )
+
+      {:ok, banking, _html} = live(conn, ~p"/banking")
+
+      assert has_element?(
+               banking,
+               "tr",
+               ~r/Test Checking.*Bank balance as of Mar 31, 2026.*€654\.32/s
+             )
+
+      assert has_element?(banking, "tr", ~r/Test Checking.*Book.*\$321\.45/s)
     end
 
     test "finance readers see transactions, suggestions and GL accounts", ctx do
       view = scoped_dashboard(ctx, ["finance:read"])
 
-      assert_review_count(view, 2, 1)
+      assert_review_count(view, 1)
+      assert has_element?(view, "#dashboard-inbox li", "Review receipt")
       assert has_element?(view, "#dashboard-to-approve li", "Coffee roaster")
       assert has_element?(view, "#dashboard-to-approve li", "-€42.00")
       assert has_element?(view, "#dashboard-to-approve li", "Expense")
@@ -459,7 +535,7 @@ defmodule BackfillWeb.DashboardLiveTest do
     test "banking readers see the feed balance in the provider currency", ctx do
       view = scoped_dashboard(ctx, ["banking:read"])
 
-      assert_review_count(view, 1, 0)
+      refute has_element?(view, "#dashboard-inbox")
       assert has_element?(view, "#dashboard-to-approve", "All transactions reviewed")
       refute has_element?(view, "#dashboard-to-approve li")
       assert has_element?(view, "#dashboard-bank-accounts li", ~r/Test Checking.*6789.*€654\.32/s)
@@ -495,11 +571,11 @@ defmodule BackfillWeb.DashboardLiveTest do
                SetupChecklist.compute(ctx.tenant, actor)
     end
 
-    test "a caller with neither permission sees only the inbox contribution", ctx do
+    test "a caller without finance access cannot read inbox tasks", ctx do
       for scopes <- [[], ["ledger:read"]] do
         view = scoped_dashboard(ctx, scopes)
 
-        assert_review_count(view, 1, 0)
+        refute has_element?(view, "#dashboard-inbox")
         assert has_element?(view, "#dashboard-to-approve", "All transactions reviewed")
         refute has_element?(view, "#dashboard-to-approve li")
         assert has_element?(view, "#dashboard-bank-accounts", "0 accounts")
@@ -546,11 +622,13 @@ defmodule BackfillWeb.DashboardLiveTest do
     view
   end
 
-  defp assert_review_count(view, total, transactions) do
+  defp assert_review_count(view, total) do
+    assert has_element?(view, "#dashboard-inbox", "#{total} open")
+
     assert has_element?(
              view,
              "a[href='/inbox']",
-             ~r/Needs review\s*#{total}\s*#{transactions} transactions · 1 inbox/
+             ~r/Needs review\s*#{total}\s*Open in Finance Inbox/
            )
   end
 
@@ -581,6 +659,7 @@ defmodule BackfillWeb.DashboardLiveTest do
           currency: currency,
           mask: "6789",
           current_balance: Decimal.new("654.32"),
+          balance_as_of: ~U[2026-03-31 18:00:00.000000Z],
           gl_account_id: bank_gl_account.id
         },
         tenant: tenant.id

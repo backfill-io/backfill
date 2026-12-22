@@ -98,12 +98,12 @@ defmodule BackfillWeb.OnboardingLiveTest do
     test "renders COA step with template options", %{conn: conn} do
       %{conn: conn} = log_in_onboarding_user(conn, %{onboarding_step: :coa})
 
-      {:ok, _view, html} = live(conn, ~p"/onboarding/coa")
+      {:ok, view, _html} = live(conn, ~p"/onboarding/coa")
 
-      assert html =~ "Set up your chart of accounts"
-      # Should show template options
-      assert html =~ "SaaS"
-      assert html =~ "Services"
+      assert has_element?(view, "h2", "Set up your chart of accounts")
+      assert has_element?(view, "button[phx-value-template='saas']", "SaaS")
+      assert has_element?(view, "button[phx-value-template='services']", "Services")
+      refute has_element?(view, "button[phx-value-template='manual']")
     end
 
     test "can select a template", %{conn: conn} do
@@ -120,16 +120,29 @@ defmodule BackfillWeb.OnboardingLiveTest do
       assert html =~ "phx-value-template=\"ecommerce\""
     end
 
-    test "selecting manual option works", %{conn: conn} do
-      %{conn: conn} = log_in_onboarding_user(conn, %{onboarding_step: :coa})
+    test "a saved upload choice requires a new template before continuing", %{conn: conn} do
+      %{conn: conn, tenant: tenant} =
+        log_in_onboarding_user(conn, %{onboarding_step: :coa, coa_template: :manual})
 
       {:ok, view, _html} = live(conn, ~p"/onboarding/coa")
+      assert has_element?(view, "button[phx-click='continue'][disabled]")
 
-      view |> element("button[phx-value-template='manual']") |> render_click()
+      render_click(view, "continue")
+      assert {:ok, %{onboarding_step: :coa}} = Tenants.get_tenant(tenant.id)
 
-      html = render(view)
-      # The manual option should be present in the page
-      assert html =~ "manual"
+      view |> element("button[phx-value-template='services']") |> render_click()
+      view |> element("button", "Continue") |> render_click()
+      assert_patch(view, ~p"/onboarding/bank")
+    end
+
+    test "ignores stale upload selections", %{conn: conn} do
+      %{conn: conn, tenant: tenant} = log_in_onboarding_user(conn, %{onboarding_step: :coa})
+      {:ok, view, _html} = live(conn, ~p"/onboarding/coa")
+
+      render_click(view, "select_template", %{"template" => "manual"})
+
+      assert has_element?(view, "button[phx-click='continue'][disabled]")
+      assert {:ok, %{coa_template: nil}} = Tenants.get_tenant(tenant.id)
     end
 
     test "clicking Continue saves template and advances to bank step", %{conn: conn} do
@@ -167,17 +180,12 @@ defmodule BackfillWeb.OnboardingLiveTest do
       assert_patch(view, ~p"/onboarding/bank")
 
       # Now go back to COA step (simulating refresh/navigation)
-      {:ok, view2, html} = live(conn, ~p"/onboarding/coa")
+      {:ok, view2, _html} = live(conn, ~p"/onboarding/coa")
 
-      # The saved template (ecommerce) should be selected
-      # We can verify by checking if the tenant's coa_template is used
       {:ok, updated_tenant} = Tenants.get_tenant(tenant.id)
       assert updated_tenant.coa_template == :ecommerce
-
-      # The UI should show ecommerce as selected
-      assert html =~ "E-commerce"
-      # Verify it's actually selected by checking the view state
-      assert render(view2) =~ "ecommerce"
+      assert has_element?(view2, "button[phx-value-template='ecommerce'] .hero-check")
+      assert has_element?(view2, "button[phx-click='continue']:not([disabled])")
     end
 
     test "back button navigates to welcome step", %{conn: conn} do

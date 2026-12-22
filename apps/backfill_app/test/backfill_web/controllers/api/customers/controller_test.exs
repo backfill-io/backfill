@@ -12,6 +12,27 @@ defmodule BackfillWeb.Api.Customers.ControllerTest do
   alias Backfill.TenantContext
 
   describe "customer response privacy" do
+    test "a metadata edit replaces public fields without erasing hidden identifiers", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+      metadata = %{"taxIdNumber" => "000000007", "old" => "remove"}
+      params = %{"name" => "Customer", "metadata" => metadata}
+      created = conn |> post("/v1/customers", params) |> json_response(201)
+      id = created["id"]
+
+      update =
+        conn
+        |> put("/v1/customers/#{id}", %{"metadata" => %{"region" => "west"}})
+        |> json_response(200)
+
+      assert Jason.decode!(update["data"]["metadata"]) == %{"region" => "west"}
+
+      assert Finance.get_canonical_customer!(id, tenant: client.tenant.id).metadata ==
+               %{"taxIdNumber" => "000000007", "region" => "west"}
+    end
+
     test "reads and writes keep tax data private without changing the saved customer", %{
       conn: conn
     } do

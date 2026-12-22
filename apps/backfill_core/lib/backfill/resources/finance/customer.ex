@@ -16,6 +16,7 @@ defmodule Backfill.Resources.Finance.Customer do
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
   alias Backfill.Canonical.Attributes
+  alias Backfill.TaxIdPrivacy
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
 
@@ -126,6 +127,8 @@ defmodule Backfill.Resources.Finance.Customer do
         :category_ids,
         :metadata
       ])
+
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         address_args = %{

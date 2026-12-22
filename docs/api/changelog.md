@@ -9,9 +9,15 @@ Clients with `finance:read` receive metadata with tax identifier fields
 removed. Write-only clients receive `null` for `data.metadata`. Omit
 these fields when syncing other changes to avoid replacing stored values.
 
-When syncing an existing vendor with `POST /v1/vendors`, omitting `tax_ids`
-or `metadata` preserves the stored field. A supplied list or object replaces
-the entire field. Send `[]` or `{}` to clear it.
+Customer and vendor updates replace public metadata while preserving omitted
+top-level tax identifier keys, including `tax_id_last4`. Sending `metadata: {}`
+clears public keys and keeps those hidden values. An explicitly supplied key
+replaces its saved value. Nested objects and arrays are replaced as a whole.
+
+The same metadata rules apply when syncing an existing vendor with
+`POST /v1/vendors`. Omitting `tax_ids` or `metadata` preserves the stored
+field. A supplied `tax_ids` list replaces the previous list. Send `[]` to
+clear it.
 
 Both bill payments and expenses accept `is_1099_eligible` and `form_1099_type`
 on POST and PUT. Omitting the flag on creation uses the vendor setting.

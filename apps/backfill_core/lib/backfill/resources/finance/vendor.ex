@@ -16,6 +16,7 @@ defmodule Backfill.Resources.Finance.Vendor do
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
   alias Backfill.Canonical.Attributes
+  alias Backfill.TaxIdPrivacy
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
 
@@ -108,6 +109,7 @@ defmodule Backfill.Resources.Finance.Vendor do
       ])
 
       change(fn changeset, _ctx -> normalize_tax_id_fields(changeset) end)
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         addr = Changeset.get_argument(changeset, :address)
@@ -167,6 +169,7 @@ defmodule Backfill.Resources.Finance.Vendor do
       end)
 
       change(fn changeset, _ctx -> normalize_tax_id_fields(changeset) end)
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         canonical = Changeset.get_argument(changeset, :canonical) || %{}

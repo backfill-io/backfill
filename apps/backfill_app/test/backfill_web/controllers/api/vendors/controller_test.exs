@@ -14,6 +14,58 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
   alias Backfill.TenantContext
 
   describe "vendor response privacy" do
+    test "editing returned metadata preserves the hidden TIN suffix on update and resync", %{
+      conn: conn
+    } do
+      client = api_client_fixture()
+      conn = bearer_auth(conn, client)
+      identity = %{"vendor_id" => Ecto.UUID.generate(), "name" => "Directory vendor"}
+      original = %{"tax_id_last4" => "0642", "is_1099" => true, "old" => "remove"}
+
+      created =
+        conn |> post("/v1/vendors", Map.put(identity, "metadata", original)) |> json_response(201)
+
+      id = created["id"]
+      path = "/v1/vendors/#{id}"
+      fetched = conn |> get(path) |> json_response(200)
+      public = Jason.decode!(fetched["data"]["metadata"])
+      assert public == Map.delete(original, "tax_id_last4")
+
+      edited = public |> Map.delete("old") |> Map.put("region", "west")
+      updated = conn |> put(path, %{"metadata" => edited}) |> json_response(200)
+      assert Jason.decode!(updated["data"]["metadata"]) == edited
+      stored = Ledger.get_canonical_vendor!(id, tenant: client.tenant.id)
+      assert stored.metadata == Map.put(edited, "tax_id_last4", "0642")
+
+      synced = Map.put(edited, "region", "east")
+
+      response =
+        conn |> post("/v1/vendors", Map.put(identity, "metadata", synced)) |> json_response(201)
+
+      assert response["id"] == id
+      assert Jason.decode!(response["data"]["metadata"]) == synced
+
+      assert Ledger.get_canonical_vendor!(id, tenant: client.tenant.id).metadata ==
+               Map.put(synced, "tax_id_last4", "0642")
+
+      conn |> put(path, %{"metadata" => %{"tax_id_last4" => "0521"}}) |> json_response(200)
+
+      assert Ledger.get_canonical_vendor!(id, tenant: client.tenant.id).metadata == %{
+               "tax_id_last4" => "0521"
+             }
+
+      # The suffix is now the only stored key, so a round trip sends an empty object.
+      public =
+        conn |> get(path) |> json_response(200) |> get_in(["data", "metadata"]) |> Jason.decode!()
+
+      assert public == %{}
+      conn |> put(path, %{"metadata" => public}) |> json_response(200)
+
+      assert Ledger.get_canonical_vendor!(id, tenant: client.tenant.id).metadata == %{
+               "tax_id_last4" => "0521"
+             }
+    end
+
     test "create, show, list and update keep tax IDs private and preserve unrelated metadata", %{
       conn: conn
     } do
@@ -92,6 +144,16 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
       vendor = Ledger.get_canonical_vendor!(id, tenant: owner.tenant.id)
       assert vendor.tax_ids == tax_ids
       assert vendor.metadata == metadata
+
+      replacement = Map.put(params, "metadata", %{"region" => "west"})
+
+      result =
+        conn |> bearer_auth(writer) |> post("/v1/vendors", replacement) |> json_response(201)
+
+      assert %{"id" => ^id, "data" => %{"metadata" => nil}} = result
+
+      assert Ledger.get_canonical_vendor!(id, tenant: owner.tenant.id).metadata ==
+               %{"region" => "west", "tax_id" => "000000006"}
     end
 
     test "retries filter vendor responses cached before the privacy fix", %{conn: conn} do
@@ -315,7 +377,7 @@ defmodule BackfillWeb.Api.Vendors.ControllerTest do
       end
 
       conn |> post("/v1/vendors", Map.put(sync, "metadata", %{})) |> json_response(201)
-      assert Ledger.get_canonical_vendor!(id, opts).metadata == %{}
+      assert Ledger.get_canonical_vendor!(id, opts).metadata == %{"tax_id_last4" => "0002"}
     end
 
     test "requires finance write scope", %{conn: conn} do

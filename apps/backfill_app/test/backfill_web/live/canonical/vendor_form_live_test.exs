@@ -309,6 +309,11 @@ defmodule BackfillWeb.Canonical.VendorFormLiveTest do
       refute updated.tax_id_number
       assert updated.metadata["tax_id_type"] == "ssn"
       assert updated.metadata["tax_id_last4"] == "0001"
+
+      {:ok, view, _} = live(conn, path)
+      view |> form("#vendor-form", %{"vendor" => %{"tax_id_last4" => ""}}) |> render_submit()
+      cleared = Ledger.get_canonical_vendor!(vendor.id, tenant: tenant.id)
+      refute Map.has_key?(cleared.metadata, "tax_id_last4")
     end
 
     @tag vendor_metadata: %{"is_1099" => true, "tax_id_last4" => "000123456"}

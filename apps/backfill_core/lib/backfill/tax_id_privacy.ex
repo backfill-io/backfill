@@ -1,7 +1,11 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.TaxIdPrivacy do
-  @moduledoc "Filters tax identifier fields in structured data, including imported metadata."
+  @moduledoc "Handles private tax identifier fields in structured data and API metadata updates."
+
+  import Ash.Expr, only: [expr: 1]
+
+  alias Ash.Changeset
 
   @identifiers ~w(taxid taxids taxidentifier taxidentifiers taxidnumber taxidlast4 taxidentificationnumber
                   taxpayeridentificationnumber federaltaxid taxexemptioncertificate
@@ -16,6 +20,36 @@ defmodule Backfill.TaxIdPrivacy do
   end
 
   def identifier_key?(_), do: false
+
+  # Preserve only hidden top-level keys from the current row. Doing this in
+  # the write also handles ON CONFLICT for sync clients without read access.
+  # The incoming map is already cast by Ash and explicit values win.
+  def preserve_api_metadata(changeset, %{actor: %{api_client_id: id}}) when is_binary(id) do
+    with true <- :metadata not in changeset.defaults,
+         {:ok, replacement} when is_map(replacement) <-
+           Changeset.fetch_change(changeset, :metadata) do
+      merged =
+        expr(
+          fragment(
+            """
+            (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
+             FROM jsonb_each(?)
+             WHERE translate(lower(key), '_ .-', '') = ANY(?::text[])) || ?::jsonb
+            """,
+            metadata,
+            ^@identifiers,
+            ^replacement
+          )
+        )
+
+      Changeset.atomic_update(changeset, :metadata, {:atomic, merged})
+    else
+      _ ->
+        changeset
+    end
+  end
+
+  def preserve_api_metadata(changeset, _context), do: changeset
 
   def without_identifiers(value) when is_struct(value), do: value
 

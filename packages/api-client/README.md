@@ -136,6 +136,11 @@ responses always return `null` for `tax_ids`. Customer responses also return
 `none`. Omit it to preserve the current status. Send `category_ids: []` to
 clear a customer's or vendor's categories.
 
+When updating a customer or vendor, omit `metadata` to keep it unchanged.
+Sending a metadata object replaces public fields and preserves omitted
+top-level tax identifier keys such as `tax_id_last4`. These rules also
+apply to vendor syncs.
+
 ## Other writes
 
 - Supply an ISO 8601 `occurred_at` timestamp when creating a payment.

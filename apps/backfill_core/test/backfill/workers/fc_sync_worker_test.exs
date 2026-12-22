@@ -859,13 +859,18 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
       assert is_nil(updated.last_import_at)
     end
 
-    defp post_pending_purchase(tenant) do
+    defp postable_account(tenant) do
       create_default_chart(tenant.id)
       {_user, ^tenant, _membership, actor} = AccountsFixtures.admin_fixture(%{tenant: tenant})
       ConnectionDefaults.ensure_api_connection_id!(tenant)
       [bank] = Ledger.get_account_by_slot!("bank", tenant: tenant.id, actor: actor)
       [expense] = Ledger.get_account_by_slot!("expense", tenant: tenant.id, actor: actor)
       {:ok, account} = create_fc_account(tenant, %{gl_account_id: bank.id})
+      {account, actor, expense}
+    end
+
+    defp post_pending_purchase(tenant) do
+      {account, actor, expense} = postable_account(tenant)
       transacted_at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
 
       cleared = %{
@@ -967,6 +972,152 @@ defmodule Backfill.Workers.FcSyncWorkerTest do
 
       # Recording the refresh cursor must still allow an authorized correction.
       assert {:ok, _} = BankTransactionMutationService.unpost(posted, tenant, actor: actor)
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "warns before reposting when Stripe changes an unposted charge", %{tenant: tenant} do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      assert {:ok, _} = BankTransactionMutationService.unpost(posted, tenant, actor: actor)
+      assert [%{status: :pending} = unposted] = account_transactions(account)
+      assert unposted.metadata["bank_unpost_attempt_id"]
+
+      job = transaction_sync_job(account, [%{cleared | "amount" => -6000}])
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^unposted] = account_transactions(account)
+      assert [alert] = Inbox.list_tasks!(opts)
+      assert alert.source_id == unposted.id
+      assert alert.metadata["transaction_status"] == "pending"
+      assert alert.description =~ "-50.00 USD"
+      assert alert.description =~ "-60.00 USD"
+      assert alert.description =~ "repost"
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^alert] = Inbox.list_tasks!(opts)
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared], "fctxnref_next"))
+      assert [%{resolution_type: :auto_resolved}] = Inbox.list_tasks!(opts)
+      assert [^unposted] = account_transactions(account)
+      assert {:ok, _} = BankTransactionMutationService.post(unposted, tenant, actor: actor)
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "warns on a void even when the posted amount matches or Stripe omits it", %{
+      tenant: tenant
+    } do
+      {account, actor, posted, cleared} = post_pending_purchase(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      void = %{cleared | "status" => "void"}
+      next = %{cleared | "id" => "fctxn_next"}
+      subscribe_to_sync_completed()
+
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [void, next]))
+      assert_receive {:fc_sync_completed, %{imported: 1, skipped: 1, failed: 0}, _metadata}
+      assert [^posted, %{source_id: "fctxn_next"} = other] = account_transactions(account)
+
+      assert Banking.get_bank_account!(account.id, opts).last_transaction_refresh_id ==
+               "fctxnref_current"
+
+      assert [%{id: id, status: :open} = alert] = Inbox.list_tasks!(opts)
+      assert alert.source_id == posted.id
+      assert alert.metadata["feed_status"] == "void"
+      assert alert.title =~ "void"
+      assert alert.description =~ "-50.00 USD"
+      assert alert.description =~ "void"
+
+      assert :ok =
+               FcSyncWorker.perform(transaction_sync_job(account, [Map.delete(void, "amount")]))
+
+      assert [^alert] = Inbox.list_tasks!(opts)
+
+      assert :ok =
+               FcSyncWorker.perform(
+                 transaction_sync_job(account, [%{cleared | "amount" => -6000}])
+               )
+
+      assert [%{id: ^id, status: :open} = changed] = Inbox.list_tasks!(opts)
+      assert changed.description =~ "-60.00 USD"
+      refute changed.title =~ "void"
+
+      assert :ok =
+               FcSyncWorker.perform(transaction_sync_job(account, [Map.delete(void, "amount")]))
+
+      assert [%{id: ^id, status: :open, title: title}] = Inbox.list_tasks!(opts)
+      assert title == alert.title
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [cleared]))
+      assert [%{id: ^id, resolution_type: :auto_resolved}] = Inbox.list_tasks!(opts)
+      assert [^posted, ^other] = account_transactions(account)
+    end
+
+    test "a Stripe void excludes a pending charge from review, preserving the original details",
+         %{
+           tenant: tenant
+         } do
+      {:ok, account} = create_fc_account(tenant)
+      opts = [tenant: tenant.id, authorize?: false]
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      pending = %{fc_transaction("fctxn_a", account.source_id, at) | "status" => "pending"}
+
+      assert :ok =
+               FcSyncWorker.perform(transaction_sync_job(account, [pending], "fctxnref_previous"))
+
+      assert [original] = Banking.list_bank_transactions_needing_attention!(opts)
+      Phoenix.PubSub.subscribe(Backfill.PubSub, "inbox:#{tenant.id}")
+
+      void = pending |> Map.put("status", "void") |> Map.delete("amount")
+      job = transaction_sync_job(account, [void])
+      assert :ok = FcSyncWorker.perform(job)
+      assert [%{status: :excluded} = excluded] = account_transactions(account)
+      assert excluded.id == original.id
+      assert Decimal.equal?(excluded.amount, original.amount)
+      assert excluded.excluded_reason == "Voided by Stripe"
+      assert [] = Banking.list_bank_transactions_needing_attention!(opts)
+      assert [] = Banking.list_pending_bank_transactions!(opts)
+      assert [] = Inbox.list_tasks!(opts)
+      assert_receive {:inbox_updated, _}
+
+      assert Banking.get_bank_account!(account.id, opts).last_transaction_refresh_id ==
+               "fctxnref_current"
+
+      assert :ok = FcSyncWorker.perform(job)
+      assert [^excluded] = account_transactions(account)
+      refute_received {:inbox_updated, _}
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a void prevents posting a categorized charge and preserves manual exclusions", %{
+      tenant: tenant
+    } do
+      {account, actor, expense} = postable_account(tenant)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      at = DateTime.to_unix(~U[2026-05-01 12:00:00Z])
+      pending = %{fc_transaction("fctxn_a", account.source_id, at) | "status" => "pending"}
+      other = %{pending | "id" => "fctxn_b"}
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, [pending, other]))
+      [charge, manual] = account_transactions(account)
+
+      categorized =
+        Banking.categorize_bank_transaction!(
+          charge,
+          %{transaction_type: "expense", expense_account_id: expense.id, category: "Meals"},
+          opts
+        )
+
+      Banking.exclude_bank_transaction!(manual, %{reason: "Personal"}, opts)
+      [_, excluded] = account_transactions(account)
+      voids = Enum.map([pending, other], &Map.put(&1, "status", "void"))
+      assert :ok = FcSyncWorker.perform(transaction_sync_job(account, voids))
+
+      assert [%{status: :excluded, category: "Meals"} = voided, ^excluded] =
+               account_transactions(account)
+
+      assert voided.expense_account_id == expense.id
+
+      # A posting request that started before the void must fail under the row lock.
+      assert {:error,
+              {:processing_failed, %{detail: %{message: ":bank_transaction_not_pending"}}}} =
+               BankTransactionMutationService.post(categorized, tenant, actor: actor)
+
+      assert [^voided, ^excluded] = account_transactions(account)
     end
 
     @tag sandbox_isolation: "REPEATABLE READ"

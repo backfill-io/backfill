@@ -322,7 +322,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       <:row :let={txn}>
         <.transaction_row
           txn={txn}
-          amount_changed={Map.has_key?(@amount_change_tasks, txn.id)}
+          warning={transaction_warning_label(txn, @amount_change_tasks[txn.id])}
           customers={@customers}
           vendors={@vendors}
           expense_accounts={@expense_accounts}
@@ -336,7 +336,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   end
 
   attr(:txn, :map, required: true)
-  attr(:amount_changed, :boolean, required: true)
+  attr(:warning, :string, default: nil)
   attr(:customers, :list, default: [])
   attr(:vendors, :list, default: [])
   attr(:expense_accounts, :list, default: [])
@@ -356,12 +356,9 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       <div class="text-sm text-base-content truncate max-w-[250px]">
         {transaction_display_name(@txn)}
       </div>
-      <span
-        :if={@amount_changed || possible_duplicate_id(@txn)}
-        class="badge badge-warning badge-sm mt-1 whitespace-nowrap"
-      >
+      <span :if={@warning} class="badge badge-warning badge-sm mt-1 whitespace-nowrap">
         <.icon name="hero-exclamation-triangle" class="size-3.5" />
-        {if @amount_changed, do: "Amount changed", else: "Possible duplicate"}
+        {@warning}
       </span>
     </td>
 
@@ -428,6 +425,14 @@ defmodule BackfillWeb.BankAccountsLive.Components do
     <% end %>
     """
   end
+
+  defp transaction_warning_label(_txn, %{metadata: %{"feed_status" => "void"}}),
+    do: "Voided by bank"
+
+  defp transaction_warning_label(txn, nil),
+    do: if(possible_duplicate_id(txn), do: "Possible duplicate")
+
+  defp transaction_warning_label(_txn, _task), do: "Amount changed"
 
   defp possible_duplicate_id(%{
          id: id,
@@ -674,6 +679,10 @@ defmodule BackfillWeb.BankAccountsLive.Components do
         <div class="col-span-2">
           <dt class="text-base-content/60">Full Description</dt>
           <dd class="font-medium">{@transaction.description || "-"}</dd>
+        </div>
+        <div :if={@transaction.status == :excluded && Map.get(@transaction, :excluded_reason)} class="col-span-2">
+          <dt class="text-base-content/60">Reason for exclusion</dt>
+          <dd class="font-medium">{@transaction.excluded_reason}</dd>
         </div>
         <%= if @transaction.merchant_name do %>
           <div class="col-span-2">

@@ -47,10 +47,10 @@ defmodule Backfill.Workers.FcSyncWorker do
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
   alias Backfill.Stripe.Config, as: StripeConfig
-  alias Backfill.Stripe.FinancialConnections.AmountChange
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
   alias Backfill.Stripe.FinancialConnections.RelinkDuplicates
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
+  alias Backfill.Stripe.FinancialConnections.TransactionWarning
   alias Backfill.Tenants
   alias Ecto.Adapters.SQL
 
@@ -685,13 +685,7 @@ defmodule Backfill.Workers.FcSyncWorker do
         ingest_transaction(payload, tenant.id, transaction["amount"])
       end)
 
-    if {:skip, :amount_warning_changed} in results do
-      Phoenix.PubSub.broadcast(
-        Backfill.PubSub,
-        "inbox:#{tenant.id}",
-        {:inbox_updated, :bank_amount_change}
-      )
-    end
+    notify_inbox(results, tenant.id)
 
     stats = %{
       imported: Enum.count(results, &match?({:ok, _}, &1)),
@@ -703,6 +697,21 @@ defmodule Backfill.Workers.FcSyncWorker do
       {:ok, stats}
     else
       {:error, {:ingest_failed, stats}}
+    end
+  end
+
+  defp notify_inbox(results, tenant_id) do
+    # Either notification refreshes the queue. A changed warning also
+    # refreshes its detail pane when a reviewer already has it open.
+    change =
+      cond do
+        {:skip, :warning_changed} in results -> :bank_amount_change
+        {:skip, :voided} in results -> :bank_transaction
+        true -> nil
+      end
+
+    if change do
+      Phoenix.PubSub.broadcast(Backfill.PubSub, "inbox:#{tenant_id}", {:inbox_updated, change})
     end
   end
 
@@ -747,33 +756,56 @@ defmodule Backfill.Workers.FcSyncWorker do
   defp prepare_transaction([], payload, tenant_id, _raw_amount),
     do: RelinkDuplicates.flag(payload, tenant_id)
 
-  defp prepare_transaction([%{status: status} = posted], payload, _tenant_id, raw_amount)
-       when status in [:posted, :reconciled] do
-    case AmountChange.sync(posted, payload, raw_amount) do
+  defp prepare_transaction([%{status: :excluded}], %{"status" => "excluded"}, _, _),
+    do: {:skip, :already_excluded}
+
+  defp prepare_transaction([existing], payload, tenant_id, raw_amount) do
+    cond do
+      existing.status in [:posted, :reconciled] or posting_history?(existing) ->
+        review_protected(existing, payload, raw_amount)
+
+      existing.status == :pending and payload["status"] == "excluded" ->
+        # The shared upsert preserves local status. Apply a provider void
+        # explicitly, without replacing the original charge or its category.
+        with {:ok, _} <-
+               Banking.exclude_bank_transaction(existing, %{reason: "Voided by Stripe"},
+                 tenant: tenant_id,
+                 authorize?: false
+               ) do
+          {:skip, :voided}
+        end
+
+      true ->
+        prepare_update(existing, payload, tenant_id)
+    end
+  end
+
+  defp posting_history?(transaction) do
+    markers = ~w(bank_mutation_attempt_id bank_unpost_attempt_id bank_successor_attempt_id)
+    Enum.any?(markers, &Map.has_key?(transaction.metadata || %{}, &1))
+  end
+
+  # Even a metadata-only write invalidates the saved state used for unposting,
+  # reconciliation or reposting after an authenticated unpost.
+  defp review_protected(%{status: :excluded}, _, _), do: {:skip, :already_excluded}
+
+  defp review_protected(transaction, payload, raw_amount) do
+    case TransactionWarning.sync(transaction, payload, raw_amount) do
       :unchanged -> {:skip, :already_posted}
-      {:ok, _task} -> {:skip, :amount_warning_changed}
+      {:ok, _task} -> {:skip, :warning_changed}
       {:error, reason} -> Repo.rollback(reason)
     end
   end
 
-  defp prepare_transaction([existing], payload, tenant_id, _raw_amount) do
-    metadata = existing.metadata || %{}
-    markers = ~w(bank_mutation_attempt_id bank_unpost_attempt_id bank_successor_attempt_id)
+  defp prepare_update(existing, payload, tenant_id) do
+    payload =
+      payload
+      |> Map.update!("metadata", &Map.merge(existing.metadata || %{}, &1))
+      |> preserve_categorization(existing)
 
-    # Even a metadata-only write invalidates the saved state used for unposting,
-    # reconciliation or reposting after an authenticated unpost.
-    if Enum.any?(markers, &Map.has_key?(metadata, &1)) do
-      {:skip, :already_posted}
-    else
-      payload =
-        payload
-        |> Map.update!("metadata", &Map.merge(metadata, &1))
-        |> preserve_categorization(existing)
-
-      if existing.status == :pending,
-        do: RelinkDuplicates.flag(payload, tenant_id, existing.inserted_at),
-        else: {:ok, payload}
-    end
+    if existing.status == :pending,
+      do: RelinkDuplicates.flag(payload, tenant_id, existing.inserted_at),
+      else: {:ok, payload}
   end
 
   defp preserve_categorization(payload, existing) do

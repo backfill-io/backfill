@@ -49,6 +49,7 @@
             type="button"
             phx-click="post_transaction"
             phx-value-id={@transaction.id}
+            data-confirm={@amount_change && "#{@amount_change.description} Post anyway?"}
             disabled={not @account_valid}
             class={[
               "btn btn-primary btn-sm phx-click-loading:opacity-60 phx-click-loading:pointer-events-none",
@@ -80,7 +81,7 @@
         >
           <p>{@amount_change.description}</p>
           <.link navigate={~p"/inbox/#{@amount_change.id}"} class="link link-primary">
-            Review in Inbox
+            {if @transaction.status == :pending, do: "Review in Inbox before reposting", else: "Review in Inbox"}
           </.link>
         </.transaction_warning>
 

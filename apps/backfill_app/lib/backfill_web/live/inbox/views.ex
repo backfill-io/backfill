@@ -51,7 +51,7 @@ defmodule BackfillWeb.InboxLive.Views do
     ~H"""
     <span class={["p-1 rounded", @color]}>
       <.icon name={@icon} class="size-3" />
-      <span :if={@type == :bank_amount_change} class="sr-only">Bank amount changed</span>
+      <span :if={@type == :bank_amount_change} class="sr-only">Bank feed alert</span>
     </span>
     """
   end
@@ -1277,21 +1277,28 @@ defmodule BackfillWeb.InboxLive.Views do
   end
 
   defp bank_amount_change(assigns) do
-    account_id = get_in(assigns.task.metadata || %{}, ["bank_account_id"])
-    assigns = assign(assigns, :account_id, account_id)
+    metadata = assigns.task.metadata || %{}
+
+    status =
+      case metadata["transaction_status"] do
+        status when status in ["pending", "reconciled"] -> status
+        _ -> "posted"
+      end
+
+    assigns = assign(assigns, account_id: metadata["bank_account_id"], transaction_status: status)
 
     ~H"""
     <div id="inbox-bank-amount-change" class="space-y-3 rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
       <p>{@task.description}</p>
       <p class="text-base-content/70">
-        Resolving or dismissing this alert leaves the posted transaction unchanged.
+        Resolving or dismissing this alert leaves the {@transaction_status} transaction unchanged.
       </p>
       <.link
         :if={is_binary(@account_id) && @task.source_id}
-        navigate={~p"/banking/#{@account_id}/transactions/#{@task.source_id}?status=posted"}
+        navigate={~p"/banking/#{@account_id}/transactions/#{@task.source_id}?status=#{@transaction_status}"}
         class="link link-primary inline-flex items-center gap-1"
       >
-        Review bank transaction <.icon name="hero-arrow-right" class="size-4" />
+        Review {@transaction_status} transaction <.icon name="hero-arrow-right" class="size-4" />
       </.link>
     </div>
     """

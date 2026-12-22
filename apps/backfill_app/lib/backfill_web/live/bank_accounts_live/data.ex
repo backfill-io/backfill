@@ -183,7 +183,7 @@ defmodule BackfillWeb.BankAccountsLive.Data do
         source_type == "stripe_bank_transaction_amount" and
           metadata["bank_account_id"] == ^account_id
       )
-      |> Ash.Query.select([:id, :source_id, :title, :description])
+      |> Ash.Query.select([:id, :source_id, :title, :description, :metadata])
 
     case Inbox.list_tasks_by_type(:bank_amount_change,
            query: query,

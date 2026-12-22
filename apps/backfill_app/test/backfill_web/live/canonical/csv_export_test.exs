@@ -11,6 +11,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
   alias Backfill.Connectors.Csv.Parser
 
   alias Backfill.Contracts.Surface.{
+    CustomerProjectionMetadata,
     InvoiceProjectionMetadata,
     PaymentProjectionMetadata,
     VendorProjectionMetadata
@@ -19,7 +20,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.{Finance, Platform}
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{PurchaseOrder, Quote, Vendor}
+  alias Backfill.Resources.Finance.{Customer, PurchaseOrder, Quote, Vendor}
   alias Backfill.SavedViews.DatasetExecutor
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.CsvExportWorker
@@ -70,35 +71,41 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     end
   end
 
-  for {mode, count} <- [immediate: 1, queued: ExportFile.batch_size() + 1] do
-    test "#{mode} vendor directory download excludes tax IDs and raw metadata for a viewer", %{
+  for {party, resource, projection} <- [
+        {"customer", Customer, CustomerProjectionMetadata},
+        {"vendor", Vendor, VendorProjectionMetadata}
+      ],
+      {mode, count} <- [immediate: 1, queued: ExportFile.batch_size() + 1] do
+    test "#{mode} #{party} directory download excludes tax IDs and raw metadata for a viewer", %{
       tenant: tenant
     } do
+      party = unquote(party)
       count = unquote(count)
-      seed_vendors(tenant.id, count)
+      seed_directory(tenant.id, unquote(resource), count)
 
       {user, _, membership} =
         AccountsFixtures.user_with_tenant_fixture(%{tenant: tenant, role: :viewer})
 
       conn = log_in_user(build_conn(), user, tenant, membership, native_session: true)
-      {:ok, view, _} = live(conn, "/vendors?source=api")
+      {:ok, view, _} = live(conn, "/#{party}s?source=api")
       render_click(element(view, "[phx-click=export_csv]"))
       finish_export(unquote(mode), %{"source" => "api"})
       assert_push_event(view, "download_url", %{url: url})
-      export_path(tenant.id, "vendors", Path.basename(URI.parse(url).path))
+      export_path(tenant.id, "#{party}s", Path.basename(URI.parse(url).path))
 
       csv = conn |> get(url) |> response(200)
       {headers, rows} = Parser.preview(csv, limit: count + 1)
       refute String.contains?(csv, ~w(000000001 000000002 000000003 private-note))
-      assert headers == VendorProjectionMetadata.csv_headers()
-      refute Enum.any?(headers, &(&1 in ~w(tax_ids tax_id_number tax_id_last4 metadata)))
+      assert headers == unquote(projection).csv_headers()
+      private_fields = ~w(tax_ids tax_id_number tax_id_last4 tax_exemption_certificate metadata)
+      refute Enum.any?(headers, &(&1 in private_fields))
       assert length(rows) == count
 
       for row <- rows do
-        vendor = Map.new(Enum.zip(headers, row))
-        assert "v-" <> number = vendor["vendor_id"]
-        assert vendor["name"] == "Vendor #{number}"
-        assert vendor["category_ids"] == ~s(["preferred"])
+        entry = Map.new(Enum.zip(headers, row))
+        assert "api-" <> number = entry["#{party}_id"]
+        assert entry["name"] == "Example #{number}"
+        assert entry["category_ids"] == ~s(["preferred"])
       end
     end
   end
@@ -305,26 +312,32 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     )
   end
 
-  defp seed_vendors(tenant_id, count) do
+  defp seed_directory(tenant_id, resource, count) do
     now = DateTime.utc_now()
+
+    private_fields =
+      case resource do
+        Customer -> %{tax_exemption_certificate: %{"tax_id_number" => "000000002"}}
+        Vendor -> %{tax_id_number: "000000002"}
+      end
 
     rows =
       for n <- 1..count do
         %{
           tenant_id: tenant_id,
           source_system: "api",
-          source_id: "v-#{n}",
-          name: "Vendor #{n}",
+          source_id: "api-#{n}",
+          name: "Example #{n}",
           category_ids: ["preferred"],
           tax_ids: [%{"value" => "000000001"}],
-          tax_id_number: "000000002",
           metadata: %{"nested" => %{"tax_id" => "000000003"}, "note" => "private-note"},
           inserted_at: now,
           updated_at: now
         }
+        |> Map.merge(private_fields)
       end
 
-    TenantRecords.insert_all(tenant_id, Vendor, rows)
+    TenantRecords.insert_all(tenant_id, resource, rows)
   end
 
   defp seed_customers(tenant_id) do

@@ -4,7 +4,7 @@ defmodule BackfillWeb.CsvExportDownloadController do
   use BackfillWeb, :controller
 
   alias Backfill.Connectors.Csv.Exports
-  alias Backfill.Contracts.Surface.VendorProjectionMetadata
+  alias Backfill.Contracts.Surface.{CustomerProjectionMetadata, VendorProjectionMetadata}
   alias Backfill.Ledger.Reports.Export, as: ReportExport
   alias Backfill.TokenSalts
   alias BackfillWeb.DownloadHeaders
@@ -24,7 +24,7 @@ defmodule BackfillWeb.CsvExportDownloadController do
          :ok <- validate_export_id(token_data, export_id),
          file_path when is_binary(file_path) <- find_export_file(token_data, export_id),
          {:ok, file_path} <- ExportPath.validate_existing_file(file_path),
-         :ok <- validate_vendor_export(file_path, export_id) do
+         :ok <- validate_directory_export(file_path, export_id) do
       filename = Path.basename(file_path)
 
       conn
@@ -52,8 +52,8 @@ defmodule BackfillWeb.CsvExportDownloadController do
         |> put_status(:not_found)
         |> text("export not ready")
 
-      :outdated_vendor_export ->
-        conn |> put_status(:gone) |> text("Please export the vendor list again.")
+      {:outdated_directory_export, directory} ->
+        conn |> put_status(:gone) |> text("Please export the #{directory} list again.")
 
       {:error, _reason} ->
         conn
@@ -190,18 +190,25 @@ defmodule BackfillWeb.CsvExportDownloadController do
     end
   end
 
-  # A still-valid link or a job from an older release can point to a vendor
+  # A still-valid link or a job from an older release can point to a directory
   # file with private columns. Only read the expected header, including its newline.
-  defp validate_vendor_export(path, export_id) do
-    if Path.basename(path) == "vendors_#{export_id}.csv" do
-      header = Backfill.Csv.encode_row(VendorProjectionMetadata.csv_headers()) <> "\n"
+  defp validate_directory_export(path, export_id) do
+    customers = "customers_#{export_id}.csv"
+    vendors = "vendors_#{export_id}.csv"
 
-      case File.open(path, [:read, :binary], &IO.binread(&1, byte_size(header))) do
-        {:ok, ^header} -> :ok
-        _ -> :outdated_vendor_export
-      end
-    else
-      :ok
+    case Path.basename(path) do
+      ^customers -> validate_header(path, :customer, CustomerProjectionMetadata.csv_headers())
+      ^vendors -> validate_header(path, :vendor, VendorProjectionMetadata.csv_headers())
+      _ -> :ok
+    end
+  end
+
+  defp validate_header(path, directory, headers) do
+    header = Backfill.Csv.encode_row(headers) <> "\n"
+
+    case File.open(path, [:read, :binary], &IO.binread(&1, byte_size(header))) do
+      {:ok, ^header} -> :ok
+      _ -> {:outdated_directory_export, directory}
     end
   end
 

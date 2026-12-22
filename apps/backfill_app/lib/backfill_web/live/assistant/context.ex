@@ -1,11 +1,11 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.Assistant.Context do
-  alias Backfill.Assistant.Commands
   @moduledoc "Applies an account suggestion to a form without persisting a transaction."
   import Phoenix.Component, only: [assign: 3]
   alias Backfill.Assistant
   alias Backfill.Domains.Banking
+  alias Backfill.FinancialProposals
 
   def use_category(socket, record, params) do
     actor = socket.assigns.actor
@@ -15,7 +15,7 @@ defmodule BackfillWeb.Assistant.Context do
          {:ok, %{status: :pending} = current} <-
            Banking.get_bank_transaction(id, Assistant.opts(actor)),
          true <-
-           Commands.digest(Map.take(current, [:id, :updated_at, :status])) ==
+           FinancialProposals.digest(Map.take(current, [:id, :updated_at, :status])) ==
              params["transaction_digest"],
          {:ok, field} <- Assistant.category_account_field(actor, params),
          options_key =

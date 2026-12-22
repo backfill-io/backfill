@@ -3,7 +3,6 @@
 defmodule Backfill.Assistant.Attachments do
   @moduledoc "Private chat uploads; provider blocks are reconstructed from verified stored blobs."
   alias Backfill.{Assistant, Storage, Uploads}
-  alias Backfill.Domains.Assistant, as: Store
   alias Backfill.Domains.Import
 
   def store(actor, path, filename) do
@@ -48,20 +47,6 @@ defmodule Backfill.Assistant.Attachments do
   end
 
   def blocks(_, _), do: {:error, "Attach at most five files."}
-
-  @doc "Reads only the exact source file explicitly shared as evidence on an authorized proposal."
-  def evidence_upload(actor, proposal_id, upload_id) do
-    with {:ok, proposal} <- Store.get_proposal(proposal_id, Assistant.opts(actor)),
-         attachment when is_map(attachment) <-
-           Enum.find(proposal.evidence["attachments"] || [], &(&1["id"] == upload_id)),
-         {:ok, upload} <-
-           Import.get_upload(upload_id, tenant: actor.tenant.id, authorize?: false),
-         true <- upload.status != :deleted and upload.sha256 == attachment["sha256"] do
-      {:ok, upload}
-    else
-      _ -> {:error, :unavailable}
-    end
-  end
 
   @doc "Builds a provider block from an authorized upload after re-verifying its stored bytes."
   def upload_block(upload) do

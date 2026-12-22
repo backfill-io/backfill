@@ -188,6 +188,36 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
   end
 
   describe "API keys tab events" do
+    test "admins can grant proposals alone and optionally add read access", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+      view |> element("button", "Generate New Key") |> render_click()
+
+      view
+      |> form("#api-key-form", %{
+        "name" => "Invoice reviewer",
+        "scopes" => %{"proposals:write" => "true"}
+      })
+      |> render_submit()
+
+      assert [%{id: id, scopes: ["proposals:write"]}] = ApiClients.list_for_tenant(tenant.id)
+
+      view
+      |> element("button[phx-click='edit_api_key'][phx-value-id='#{id}']")
+      |> render_click()
+
+      assert has_element?(view, "#api-key-form input[name='scopes[proposals:write]'][checked]")
+
+      view
+      |> form("#api-key-form", %{"scopes" => %{"finance:read" => "true"}})
+      |> render_submit()
+
+      assert [%{id: ^id, scopes: ["finance:read", "proposals:write"]}] =
+               ApiClients.list_for_tenant(tenant.id)
+    end
+
     test "a demoted admin cannot create keys using a cached LiveView actor", %{
       conn: conn,
       tenant: tenant,

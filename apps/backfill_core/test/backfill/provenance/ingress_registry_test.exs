@@ -17,6 +17,7 @@ defmodule Backfill.Provenance.IngressRegistryTest do
     assert Enum.filter(entries, &(&1.status == :covered)) == [
              IngressRegistry.fetch!(:operator_demo),
              IngressRegistry.fetch!(:assistant),
+             IngressRegistry.fetch!(:financial_proposals),
              IngressRegistry.fetch!(:synthetic_scenario),
              IngressRegistry.fetch!(:live_view),
              IngressRegistry.fetch!(:document_review_approval),
@@ -64,15 +65,21 @@ defmodule Backfill.Provenance.IngressRegistryTest do
     end
   end
 
-  test "assistant covers only reviewed journal, invoice, and payment commands" do
+  test "financial proposals cover invoice imports, journals and payments alongside assistant drafts" do
     assistant = IngressRegistry.fetch!(:assistant)
 
     assert assistant.production_disposition == :enabled
     assert assistant.residual_action_disposition == :disabled
 
-    assert assistant.covered_resource_actions == %{
-             journal_entry: [:create, :update_draft, :post],
+    assert assistant.covered_resource_actions == %{invoice: [:create]}
+
+    proposals = IngressRegistry.fetch!(:financial_proposals)
+    assert proposals.production_disposition == :enabled
+    assert proposals.residual_action_disposition == :disabled
+
+    assert proposals.covered_resource_actions == %{
              invoice: [:create],
+             journal_entry: [:create, :update_draft, :post],
              payment: [:apply]
            }
   end

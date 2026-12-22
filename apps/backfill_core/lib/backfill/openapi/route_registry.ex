@@ -44,6 +44,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   alias Backfill.Contracts.Surface.VendorCredit, as: VendorCreditContract
   alias Backfill.Contracts.Surface.VendorCreditProjections
   alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Proposal
   alias Backfill.OpenAPI.Records
 
   @type operation :: :index | :show | :create | :update | :delete
@@ -724,6 +725,38 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             success_schema: export_response_schema()
           )
       },
+      "/v1/proposals" => %{
+        "post" =>
+          secured_operation(
+            "Proposals",
+            "Submit an issued invoice or payment for human review",
+            "createProposal",
+            scope_mode: "exact",
+            parameters: [required_idempotency_parameter()],
+            request_body: json_request_body(%{"$ref" => "#/components/schemas/ProposalInput"}),
+            additional_errors: %{
+              "409" => "Duplicate invoice, duplicate payment or idempotency conflict",
+              "500" => "Unable to save proposal"
+            },
+            success_description:
+              "Proposal queued for review. No invoice or payment has been posted.",
+            success_status: "201",
+            success_schema: Proposal.response_schema()
+          )
+      },
+      "/v1/proposals/{id}" => %{
+        "get" =>
+          secured_operation(
+            "Proposals",
+            "Get the status of this client's proposal",
+            "getProposal",
+            scope_mode: "exact",
+            parameters: [path_param("id", "Proposal ID")],
+            additional_errors: %{"500" => "Unable to fetch proposal"},
+            success_description: "Current review status",
+            success_schema: Proposal.response_schema()
+          )
+      },
       "/v1/recurring_templates" => %{
         "get" =>
           secured_operation("Recurring", "List recurring templates", "listRecurringTemplates",
@@ -875,7 +908,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "updateJournalEntryMemo",
             parameters: [
               path_param("id", "Journal entry ID"),
-              JournalEntry.idempotency_parameter()
+              required_idempotency_parameter()
             ],
             scope_mode: "any",
             request_body:
@@ -1083,6 +1116,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp manual_required_scopes("Reports", _operation_id), do: ["reports:read"]
+  defp manual_required_scopes("Proposals", _operation_id), do: ["proposals:write"]
   defp manual_required_scopes("Datasets", _operation_id), do: ["reports:read"]
   defp manual_required_scopes("Accounts", _operation_id), do: ["finance:write"]
 
@@ -1104,6 +1138,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
 
   defp manual_authorization_note("Attachments") do
     "Requires read or write access to the owning record identified by record_type and record_id."
+  end
+
+  defp manual_authorization_note("Proposals") do
+    "Requires an explicit proposals:write grant. Only the submitting API client can check status. " <>
+      "A human reviewer must apply or dismiss the proposal in the Inbox."
   end
 
   defp manual_authorization_note(_tag), do: nil
@@ -1200,6 +1239,21 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "required" => true,
       "schema" => %{"type" => "string"},
       "description" => description
+    }
+  end
+
+  def required_idempotency_parameter do
+    %{
+      "name" => "Idempotency-Key",
+      "in" => "header",
+      "required" => true,
+      "schema" => %{
+        "type" => "string",
+        "minLength" => 1,
+        "maxLength" => 255,
+        "pattern" => "^[!-~]+$"
+      },
+      "description" => "Stable command key. Reuse it only when retrying the same request."
     }
   end
 

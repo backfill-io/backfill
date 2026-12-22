@@ -93,17 +93,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         {MapSet.put(selected_ids, id), blocked_ids}
       end
 
-    socket =
-      if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
-        patch_detail(socket, nil)
-      else
-        socket
-      end
-
-    {:noreply,
-     socket
-     |> assign(:selected_ids, selected_ids)
-     |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)}
+    {:noreply, select_rows(socket, selected_ids, selected_retry_blocked_ids)}
   end
 
   def handle_select_all(socket) do
@@ -124,6 +114,19 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       |> MapSet.new()
       |> MapSet.intersection(selected_ids)
 
+    {:noreply, select_rows(socket, selected_ids, selected_retry_blocked_ids)}
+  end
+
+  # Preserve off-page selections. These IDs only control which actions are
+  # visible. The review and approval each reauthorize the underlying proposals.
+  defp select_rows(socket, selected_ids, selected_retry_blocked_ids) do
+    proposal_ids =
+      for %{origin: "api", task_type: type, status: status, id: id} <- socket.assigns.tasks,
+          type in [:invoice_import_review, :payment_review],
+          status in [:open, :in_progress],
+          into: socket.assigns[:selected_proposal_ids] || MapSet.new(),
+          do: id
+
     socket =
       if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
         patch_detail(socket, nil)
@@ -131,10 +134,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
       end
 
-    {:noreply,
-     socket
-     |> assign(:selected_ids, selected_ids)
-     |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)}
+    socket
+    |> assign(:selected_ids, selected_ids)
+    |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)
+    |> assign(:selected_proposal_ids, MapSet.intersection(selected_ids, proposal_ids))
+    |> assign(:proposal_review, nil)
   end
 
   def handle_filter_change(%{"search" => search}, socket) do
@@ -145,10 +149,15 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   def handle_clear_selection(socket) do
-    {:noreply,
-     socket
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())}
+    {:noreply, clear_selection(socket)}
+  end
+
+  def clear_selection(socket) do
+    socket
+    |> assign(:selected_ids, MapSet.new())
+    |> assign(:selected_retry_blocked_ids, MapSet.new())
+    |> assign(:selected_proposal_ids, MapSet.new())
+    |> assign(:proposal_review, nil)
   end
 
   # ============================================================================
@@ -258,8 +267,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     {:noreply,
      socket
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
+     |> clear_selection()
      |> TaskFiltering.load_tasks()}
   end
 
@@ -602,6 +610,19 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     end
   end
 
+  # A reviewer can approve or dismiss the selected proposal from another screen.
+  # Refresh the editor when the task changes status, preserving unfinished edits otherwise.
+  def retain_readable_detail(
+        %{assigns: %{selected_id: id, detail: %{id: id, task_type: type, status: status}}} =
+          socket,
+        items
+      )
+      when type in [:journal_entry_review, :invoice_import_review, :payment_review] do
+    if Enum.any?(items, &(&1.source == :inbox_task and &1.id == id and &1.status == status)),
+      do: socket,
+      else: select_task(socket, id)
+  end
+
   # A status change can move the selection off the list while it is still readable.
   def retain_readable_detail(
         %{assigns: %{selected_id: id, detail_source: source}} = socket,
@@ -903,8 +924,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     {:noreply,
      socket
      |> put_flash(flash_type, message)
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
+     |> clear_selection()
      |> TaskFiltering.load_tasks()}
   end
 

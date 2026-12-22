@@ -9,12 +9,14 @@ defmodule BackfillWeb.InboxLive.Views do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Domains.Document
   alias Backfill.Errors.UserMessage
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
   alias Backfill.Quarantine.Guidance
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.AccountOptions
+  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.InboxLive.DocumentReview
 
   import BackfillWeb.Helpers.Formatting, only: [format_currency: 2]
@@ -38,6 +40,7 @@ defmodule BackfillWeb.InboxLive.Views do
           policy_failure: {"hero-document-minus", "text-orange-600 bg-orange-100"},
           document_review: {"hero-document-magnifying-glass", "text-teal-600 bg-teal-100"},
           journal_entry_review: {"hero-book-open", "text-violet-600 bg-violet-100"},
+          invoice_import_review: {"hero-document-arrow-down", "text-teal-600 bg-teal-100"},
           payment_review: {"hero-banknotes", "text-blue-600 bg-blue-100"}
         },
         assigns.type,
@@ -79,7 +82,7 @@ defmodule BackfillWeb.InboxLive.Views do
     ~H"""
     <%= if @detail_source == :inbox_task do %>
       <.status_badge status={@detail.status} />
-      <%= if @detail.status in [:open, :in_progress] && @detail.task_type not in [:document_review, :journal_entry_review, :payment_review, :import_error, :policy_failure] do %>
+      <%= if @detail.status in [:open, :in_progress] && @detail.task_type not in [:document_review, :journal_entry_review, :invoice_import_review, :payment_review, :import_error, :policy_failure] do %>
         <button
           phx-click="resolve"
           phx-value-id={@detail.id}
@@ -200,7 +203,7 @@ defmodule BackfillWeb.InboxLive.Views do
           </div>
         </div>
       <% else %>
-        <div class={if @detail.task_type in [:journal_entry_review, :payment_review], do: "", else: "p-6"}>
+        <div class={if @detail.task_type in [:journal_entry_review, :invoice_import_review, :payment_review], do: "", else: "p-6"}>
           <.task_form
             task={@detail}
             actor={assigns[:actor]}
@@ -268,6 +271,14 @@ defmodule BackfillWeb.InboxLive.Views do
   # Form components
   # ============================================================================
 
+  defp current_party(form) do
+    cond do
+      form["customer_id"] -> "customer:#{form["customer_id"]}"
+      form["vendor_id"] -> "vendor:#{form["vendor_id"]}"
+      true -> nil
+    end
+  end
+
   attr(:transaction, :map, required: true)
   attr(:categorize_form, :map, default: %{})
   attr(:expense_accounts, :list, default: [])
@@ -309,18 +320,6 @@ defmodule BackfillWeb.InboxLive.Views do
       Enum.map(assigns.customers, &%{id: "customer:#{&1.id}", name: &1.name}) ++
         Enum.map(assigns.vendors, &%{id: "vendor:#{&1.id}", name: &1.name})
 
-    current_party =
-      cond do
-        assigns.categorize_form["customer_id"] ->
-          "customer:#{assigns.categorize_form["customer_id"]}"
-
-        assigns.categorize_form["vendor_id"] ->
-          "vendor:#{assigns.categorize_form["vendor_id"]}"
-
-        true ->
-          nil
-      end
-
     suggestion = generate_bank_transaction_suggestion(assigns.transaction)
 
     assigns =
@@ -329,7 +328,7 @@ defmodule BackfillWeb.InboxLive.Views do
       |> assign(:current_account, current_value)
       |> assign(:account_label, account_label)
       |> assign(:party_options, party_options)
-      |> assign(:current_party, current_party)
+      |> assign(:current_party, current_party(assigns.categorize_form))
       |> assign(:suggestion, suggestion)
 
     ~H"""
@@ -1305,8 +1304,8 @@ defmodule BackfillWeb.InboxLive.Views do
 
   defp proposal_review(assigns) do
     ~H"""
-    <.live_component module={BackfillWeb.Assistant.ReviewComponent}
-      id={"inbox-draft-review-#{@task.metadata["proposal_id"]}"}
+    <.live_component module={BackfillWeb.FinancialProposals.ReviewComponent}
+      id={"inbox-draft-review-#{@task.metadata["proposal_id"]}-#{@task.status}"}
       proposal_id={@task.metadata["proposal_id"]} actor={@actor} inline_footer={false} />
     """
   end
@@ -1314,13 +1313,26 @@ defmodule BackfillWeb.InboxLive.Views do
   # Dispatcher — must be defined after all form functions it calls
   defp task_form(assigns) do
     case assigns.task.task_type do
-      :import_error -> import_error_form(assigns)
-      :csv_review -> csv_review_form(assigns)
-      :ai_question -> ai_question_form(assigns)
-      :policy_failure -> policy_failure_form(assigns)
-      :document_review -> DocumentReview.document_review_form(assigns)
-      type when type in [:journal_entry_review, :payment_review] -> proposal_review(assigns)
-      _ -> generic_form(assigns)
+      :import_error ->
+        import_error_form(assigns)
+
+      :csv_review ->
+        csv_review_form(assigns)
+
+      :ai_question ->
+        ai_question_form(assigns)
+
+      :policy_failure ->
+        policy_failure_form(assigns)
+
+      :document_review ->
+        DocumentReview.document_review_form(assigns)
+
+      type when type in [:journal_entry_review, :invoice_import_review, :payment_review] ->
+        proposal_review(assigns)
+
+      _ ->
+        generic_form(assigns)
     end
   end
 
@@ -1439,7 +1451,7 @@ defmodule BackfillWeb.InboxLive.Views do
   defp lookup_document_info(nil, _tenant_id), do: {nil, nil}
 
   defp lookup_document_info(version_id, tenant_id) do
-    case Backfill.Domains.Document.get_canonical_document_version(version_id, tenant: tenant_id) do
+    case Document.get_canonical_document_version(version_id, tenant: tenant_id) do
       {:ok, version} ->
         doc_number = get_in(version.payload || %{}, ["document_number"])
         {version.document_type, doc_number}
@@ -1561,7 +1573,7 @@ defmodule BackfillWeb.InboxLive.Views do
 
   def detail_title(detail, _source), do: detail.title
 
-  def format_date(dt), do: BackfillWeb.Helpers.Formatting.format_date(dt)
+  def format_date(dt), do: Formatting.format_date(dt)
 
   def format_datetime(nil), do: "-"
 

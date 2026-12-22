@@ -25,6 +25,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
      "Requires financial and linked bank account read access. Apply one pending USD deposit to one approved, unpaid invoice in full."},
     {"finance:write", "Financial data (write)",
      "Broad access to create, modify and delete financial records, including journal entries."},
+    {"proposals:write", "Proposals for review",
+     "Submit issued invoices and payments for human review and check their status. This permission cannot approve or post them."},
     {"reports:read", "Reports", "Access profit & loss, balance sheet, and other reports"}
   ]
 
@@ -38,7 +40,6 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
       |> assign(:tenant, assigns.tenant)
       |> assign(:actor, assigns[:actor])
       |> assign_new(:scope_defs, fn -> @scope_defs end)
-      |> assign_new(:scope_labels, fn -> @scope_labels end)
       |> assign_new(:editing_client, fn -> nil end)
 
     socket =
@@ -187,7 +188,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                       <% else %>
                         <%= for scope <- client.scopes do %>
                           <span class="badge badge-ghost badge-sm">
-                            {Map.get(@scope_labels, scope, scope)}
+                            {scope}
                           </span>
                         <% end %>
                       <% end %>

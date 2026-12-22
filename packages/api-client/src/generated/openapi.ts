@@ -1695,6 +1695,66 @@ export interface Components {
       settled_at?: string;
       status?: "pending" | "completed" | "failed" | "refunded" | "void";
     };
+    ProposalInput: {
+      action: "import_invoice";
+      batch_id?: string;
+      evidence: [{
+        base64_content: string;
+        content_type: "application/pdf";
+        filename: string;
+      }];
+      payload: {
+        currency: string;
+        customer_id: string;
+        document_date: string;
+        document_number: string;
+        due_date: string;
+        lines: NonEmptyArray<{
+          account_id: string;
+          amount: string;
+          description: string;
+          quantity?: never;
+          unit_price?: never;
+        } | {
+          account_id: string;
+          amount: string;
+          description: string;
+          quantity: string;
+          unit_price: string;
+        }>;
+        total_amount: string;
+      };
+    } | {
+      action: "record_payment";
+      batch_id?: string;
+      evidence: [{
+        base64_content: string;
+        content_type: "image/png" | "image/jpeg";
+        filename: string;
+      }];
+      payload: {
+        amount: string;
+        currency: string;
+        deposit_account_id: string;
+        invoice_id?: string;
+        invoice_proposal_id?: string;
+        payment_date: string;
+        reference?: string;
+      } & ({
+        invoice_id: string;
+        invoice_proposal_id?: never;
+      } | {
+        invoice_id?: never;
+        invoice_proposal_id: string;
+      });
+    };
+    ProposalRecord: {
+      action: "import_invoice" | "record_payment";
+      batch_id: string | null;
+      document_id: string | null;
+      inbox_task_id: string;
+      status: "pending_review" | "applied" | "dismissed";
+    };
     PurchaseOrderInput: {
       approval_status?: "draft" | "pending_approval" | "approved" | "rejected" | "void";
       currency: string;
@@ -3125,6 +3185,22 @@ export interface OperationMap {
     };
   };
 
+  createProposal: {
+    method: "POST";
+    path: "/v1/proposals";
+    pathParams: Record<string, never>;
+    query: Record<string, never>;
+    headers: {
+      "Idempotency-Key": string;
+    };
+    body: ComponentSchemas["ProposalInput"];
+    response: {
+      data: ComponentSchemas["ProposalRecord"];
+      id: string;
+      object: "proposal";
+    };
+  };
+
   createPurchaseOrder: {
     method: "POST";
     path: "/v1/purchase_orders";
@@ -4433,6 +4509,21 @@ export interface OperationMap {
       data: ComponentSchemas["PaymentRecord"];
       id: string;
       object: "payment";
+    };
+  };
+
+  getProposal: {
+    method: "GET";
+    path: "/v1/proposals/{id}";
+    pathParams: {
+      id: string;
+    };
+    query: Record<string, never>;
+    body: never;
+    response: {
+      data: ComponentSchemas["ProposalRecord"];
+      id: string;
+      object: "proposal";
     };
   };
 
@@ -6209,6 +6300,10 @@ export const resourceOperations = {
     get: "getPayment",
     list: "listPayments",
   },
+  proposals: {
+    create: "createProposal",
+    get: "getProposal",
+  },
   purchaseOrders: {
     create: "createPurchaseOrder",
     delete: "deletePurchaseOrder",
@@ -6319,6 +6414,7 @@ export abstract class GeneratedResources<Groups extends Record<ResourceName, unk
   get items() { return this.bindResource("items"); }
   get journalEntries() { return this.bindResource("journalEntries"); }
   get payments() { return this.bindResource("payments"); }
+  get proposals() { return this.bindResource("proposals"); }
   get purchaseOrders() { return this.bindResource("purchaseOrders"); }
   get quotes() { return this.bindResource("quotes"); }
   get recurringTemplates() { return this.bindResource("recurringTemplates"); }
@@ -6384,6 +6480,7 @@ export const operations = {
   createItem: { method: "POST", path: "/v1/items", idempotency: "optional", body: "required" },
   createJournalEntry: { method: "POST", path: "/v1/journal_entries", idempotency: "required", body: "required" },
   createPayment: { method: "POST", path: "/v1/payments", idempotency: "optional", body: "required" },
+  createProposal: { method: "POST", path: "/v1/proposals", idempotency: "required", body: "required" },
   createPurchaseOrder: { method: "POST", path: "/v1/purchase_orders", idempotency: "optional", body: "required" },
   createQuote: { method: "POST", path: "/v1/quotes", idempotency: "optional", body: "required" },
   createRecurringTemplate: { method: "POST", path: "/v1/recurring_templates", idempotency: "optional", body: "required" },
@@ -6442,6 +6539,7 @@ export const operations = {
   getItem: { method: "GET", path: "/v1/items/{id}" },
   getJournalEntry: { method: "GET", path: "/v1/journal_entries/{id}" },
   getPayment: { method: "GET", path: "/v1/payments/{id}" },
+  getProposal: { method: "GET", path: "/v1/proposals/{id}" },
   getPurchaseOrder: { method: "GET", path: "/v1/purchase_orders/{id}" },
   getQuote: { method: "GET", path: "/v1/quotes/{id}" },
   getRefundReceipt: { method: "GET", path: "/v1/refund_receipts/{id}" },

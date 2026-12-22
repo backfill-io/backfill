@@ -416,6 +416,13 @@ function schemaToType(schema, indentLevel = 0) {
   }
 
   if (schema.oneOf || schema.anyOf) {
+    // A union alone lets callers supply both identifiers. Exclude the
+    // alternatives when oneOf is a choice between single required keys.
+    const choices = schema.oneOf?.every(
+      (part) => Object.keys(part).length === 1 && part.required?.length === 1,
+    )
+      ? schema.oneOf.map((part) => part.required[0])
+      : [];
     const branches = schema.oneOf ?? schema.anyOf;
     const variants = branches.map((part) => {
       // Closed branches must also exclude sibling keys on non-literal inputs.
@@ -432,6 +439,9 @@ function schemaToType(schema, indentLevel = 0) {
         const inherited = Object.fromEntries(
           part.required.map((name) => [name, schema.properties[name] ?? {}]),
         );
+        for (const key of choices) {
+          if (!part.required.includes(key)) inherited[key] = false;
+        }
         return schemaToType(
           { ...part, properties: { ...inherited, ...part.properties } },
           indentLevel,
@@ -465,6 +475,7 @@ function schemaTypeToTypeScript(schema, type, indentLevel) {
       return "null";
     case "array": {
       const items = schemaToType(schema.items ?? {}, indentLevel);
+      if (schema.minItems === 1 && schema.maxItems === 1) return `[${items}]`;
       if (schema.minItems === 1) return `NonEmptyArray<${items}>`;
       if (schema.minItems === 2) return `AtLeastTwo<${items}>`;
       return `Array<${items}>`;

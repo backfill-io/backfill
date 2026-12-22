@@ -250,7 +250,7 @@ defmodule BackfillWeb.Router do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
       live("/dashboard", DashboardLive, :index)
-      live("/assistant/review/:id", Assistant.ReviewLive, :show)
+      live("/assistant/review/:id", FinancialProposals.ReviewLive, :show)
       live("/connectors", ConnectorLive, :index)
       live("/connectors/catalog", ConnectorCatalogLive, :tenant)
       live("/connectors/diagnostics/:id", ConnectorDiagnosticsLive, :show)
@@ -477,7 +477,12 @@ defmodule BackfillWeb.Router do
 
   scope "/", BackfillWeb do
     pipe_through([:browser, :require_auth])
-    get("/assistant/evidence/:proposal_id/:upload_id", AssistantEvidenceController, :show)
+
+    get(
+      "/assistant/evidence/:proposal_id/:upload_id",
+      FinancialProposals.EvidenceController,
+      :show
+    )
   end
 
   # Operational dashboards retain HTTP authorization and authenticate their
@@ -568,6 +573,10 @@ defmodule BackfillWeb.Router do
     delete("/journal_entries/:id", JournalEntries.Controller, :delete)
     post("/journal_entries/:id/confirm", JournalEntries.Controller, :confirm)
     patch("/journal_entries/:id/memo", JournalEntries.Controller, :update_memo)
+
+    # Submitted documents and bank screenshots are private to the review.
+    post("/proposals", Proposals.Controller, :create, log: false)
+    get("/proposals/:id", Proposals.Controller, :show)
 
     # Invoices
     get("/invoices", Invoices.Controller, :index)

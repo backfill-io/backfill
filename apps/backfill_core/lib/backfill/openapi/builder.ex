@@ -5,7 +5,7 @@ defmodule Backfill.OpenAPI.Builder do
   # Builds the OpenAPI 3.1 spec map from the route registry and data contracts.
   # Called at compile time by `Backfill.OpenAPI`.
 
-  alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Proposal
   alias Backfill.OpenAPI.Records
   alias Backfill.OpenAPI.RouteRegistry
 
@@ -374,6 +374,8 @@ defmodule Backfill.OpenAPI.Builder do
 
   defp shared_schemas do
     %{
+      "ProposalInput" => Proposal.input_schema(),
+      "ProposalRecord" => Proposal.record_schema(),
       "RecordEnvelope" => %{
         "type" => "object",
         "properties" => %{
@@ -533,7 +535,7 @@ defmodule Backfill.OpenAPI.Builder do
     entries
     |> Enum.map(& &1.tag)
     |> Enum.uniq()
-    |> Kernel.++(["Reports", "Datasets", "Attachments"])
+    |> Kernel.++(["Reports", "Datasets", "Attachments", "Proposals"])
     |> Enum.map(&%{"name" => &1})
   end
 
@@ -578,7 +580,7 @@ defmodule Backfill.OpenAPI.Builder do
   end
 
   defp command_idempotency_parameters(%{idempotency: :required}),
-    do: [JournalEntry.idempotency_parameter()]
+    do: [RouteRegistry.required_idempotency_parameter()]
 
   defp command_idempotency_parameters(%{idempotency: :command}),
     do: [optional_idempotency_parameter(:command)]

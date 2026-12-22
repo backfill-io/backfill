@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.Domains.Assistant do
-  @moduledoc "Assistant conversations and review proposals."
+  @moduledoc "Private assistant conversations and messages."
   use Ash.Domain, otp_app: :backfill_core
 
   authorization do
@@ -20,13 +20,6 @@ defmodule Backfill.Domains.Assistant do
       define(:update_message, action: :update)
       define(:get_message, action: :read, get_by: [:id])
       define(:list_messages, action: :read)
-    end
-
-    resource Backfill.Resources.Assistant.Proposal do
-      define(:create_proposal, action: :create)
-      define(:update_proposal, action: :update)
-      define(:get_proposal, action: :read, get_by: [:id])
-      define(:list_proposals, action: :read)
     end
   end
 end

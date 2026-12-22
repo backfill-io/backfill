@@ -14,21 +14,21 @@ defmodule BackfillWeb.Plugs.RequireScope do
   so a token granted `finance:*` or `*` satisfies `finance:write`. This keeps the
   plug consistent with the rest of the authorization system (e.g. the bank-feeds
   controller and resource policies), which all match through `Permissions`.
+
+  Use `explicit_scope:` when only an exact grant on the credential is valid.
   """
   import Plug.Conn
 
   alias Backfill.Permissions
   alias BackfillWeb.Api.ResponseHelpers
 
+  def init(explicit_scope: scope), do: {:explicit, scope}
   def init(opts), do: Keyword.get(opts, :scopes) || Keyword.fetch!(opts, :scope)
 
   def allowed?(conn, required_scope) do
     actor = conn.assigns[:actor]
-    scopes = (actor && actor.scopes) || []
-    effective_permissions = if actor, do: Permissions.get_effective_permissions(actor), else: []
-    allowed_scopes = Enum.uniq(scopes ++ effective_permissions)
 
-    scope_allowed?(allowed_scopes, required_scope)
+    actor_allowed?(actor, required_scope)
   end
 
   def call(conn, required_scope) do
@@ -51,6 +51,14 @@ defmodule BackfillWeb.Plugs.RequireScope do
     end
   end
 
+  defp actor_allowed?(nil, _required_scope), do: false
+  defp actor_allowed?(actor, {:explicit, scope}), do: scope in (actor.scopes || [])
+
+  defp actor_allowed?(actor, required_scope) do
+    scopes = (actor.scopes || []) ++ Permissions.get_effective_permissions(actor)
+    scope_allowed?(scopes, required_scope)
+  end
+
   defp scope_allowed?(scopes, required_scopes) when is_list(required_scopes) do
     Enum.any?(required_scopes, &Permissions.permission_matches?(scopes, &1))
   end
@@ -58,6 +66,8 @@ defmodule BackfillWeb.Plugs.RequireScope do
   defp scope_allowed?(scopes, required_scope) do
     Permissions.permission_matches?(scopes, required_scope)
   end
+
+  defp forbidden_message({:explicit, scope}), do: forbidden_message(scope)
 
   defp forbidden_message(required_scopes) when is_list(required_scopes) do
     "This endpoint requires one of these scopes: #{Enum.join(required_scopes, ", ")}"

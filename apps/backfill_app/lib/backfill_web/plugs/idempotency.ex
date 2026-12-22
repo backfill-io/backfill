@@ -112,7 +112,13 @@ defmodule BackfillWeb.Plugs.Idempotency do
   end
 
   defp body_sensitive_write?(%{method: "POST", path_info: ["v1", resource]})
-       when resource in ["credit_memos", "sales_receipts", "refund_receipts", "deposits"],
+       when resource in [
+              "credit_memos",
+              "sales_receipts",
+              "refund_receipts",
+              "deposits",
+              "proposals"
+            ],
        do: true
 
   defp body_sensitive_write?(%{method: "PUT", path_info: ["v1", "credit_memos", _id]}), do: true

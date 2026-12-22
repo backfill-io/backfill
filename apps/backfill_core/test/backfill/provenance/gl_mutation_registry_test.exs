@@ -409,6 +409,12 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
              :create
            ]
 
+    assert :financial_proposals in invoice.ingress_families
+    proposals = Enum.find(ingress, &(&1.id == :financial_proposals))
+    assert proposals.covered_resource_actions.invoice == [:create]
+
+    assert "apps/backfill_core/lib/backfill/financial_proposals/invoice_import.ex" in proposals.path_prefixes
+
     assert Enum.find(ingress, &(&1.id == :operator_demo)).covered_resource_actions ==
              %{
                invoice: [:create],
@@ -421,6 +427,7 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
              family.id not in [
                :operator_demo,
                :assistant,
+               :financial_proposals,
                :rest_api,
                :live_view,
                :document_review_approval,
@@ -595,7 +602,7 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
                    :bulk_assign_deposit_account
                  ]
 
-        :assistant ->
+        :financial_proposals ->
           assert ingress[family].covered_resource_actions.payment == [:apply]
 
         :payment_link_webhook ->
@@ -648,7 +655,7 @@ defmodule Backfill.Provenance.GlMutationRegistryTest do
 
     refute Enum.any?(GlMutationRegistry.ingress_families(), fn family ->
              family.id not in [
-               :assistant,
+               :financial_proposals,
                :rest_api,
                :live_view,
                :opening_balance,

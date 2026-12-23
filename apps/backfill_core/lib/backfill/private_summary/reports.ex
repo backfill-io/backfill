@@ -11,6 +11,7 @@ defmodule Backfill.PrivateSummary.Reports do
     TrialBalance
   }
 
+  alias Backfill.Ledger.UnresolvedCurrencyError
   alias Backfill.PrivateSummary, as: Summary
 
   def fetch(actor, client, report, params) do
@@ -28,8 +29,9 @@ defmodule Backfill.PrivateSummary.Reports do
       _ -> {:error, :invalid}
     end
   rescue
-    # Classification errors can contain IDs and imported account labels.
-    _ in [ArgumentError, CashFlowClassificationError] -> {:error, :unavailable}
+    # These errors can contain record IDs and imported account labels.
+    _ in [ArgumentError, CashFlowClassificationError, UnresolvedCurrencyError] ->
+      {:error, :unavailable}
   end
 
   defp generate(tenant, report, params) when report in [:trial_balance, :balance_sheet] do

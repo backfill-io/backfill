@@ -189,6 +189,25 @@ defmodule Backfill.PrivateSummaryTest do
     assert Decimal.eq?(known.credits, "75.35")
   end
 
+  test "every report is unavailable while an entry in range has no resolved currency", ctx do
+    journal(ctx, %{
+      status: :posted,
+      approval_status: :approved,
+      posted_at: ~U[2026-04-15 00:00:00Z],
+      currency_conversion_status: :legacy_unresolved,
+      currency: "CAD"
+    })
+
+    for {report, params} <- [
+          income_statement: @period,
+          cash_flow: @period,
+          balance_sheet: @as_of,
+          trial_balance: @as_of
+        ] do
+      assert Reports.fetch(ctx.actor, ctx.client, report, params) == {:error, :unavailable}
+    end
+  end
+
   test "fixed report metrics reconcile to the posted journal and respect requested periods",
        ctx do
     journal(ctx, %{

@@ -9,6 +9,7 @@ defmodule BackfillWeb.FinancialProposals.Cards do
   attr(:event, :string, default: "approve_proposal")
 
   attr(:disabled, :boolean, default: false)
+  attr(:batch_only, :boolean, default: false)
   attr(:target, :any, default: nil)
   attr(:show_links, :boolean, default: true)
 
@@ -92,7 +93,8 @@ defmodule BackfillWeb.FinancialProposals.Cards do
       <% end %>
       <.evidence :if={!@show_links} proposal={@proposal} />
       <div class="flex flex-wrap gap-2">
-        <button :if={@proposal.status == :draft and @proposal.kind in [:journal_entry, :invoice_import, :payment]} type="button"
+        <p :if={@batch_only} role="status">{Backfill.FinancialProposals.error_message(:workspace_required)}</p>
+        <button :if={not @batch_only and @proposal.status == :draft and @proposal.kind in [:journal_entry, :invoice_import, :payment]} type="button"
           phx-click={@event} phx-target={@target} phx-value-id={@proposal.id} phx-value-digest={@proposal.digest}
           disabled={@disabled} phx-disable-with="Saving…" class="btn btn-sm btn-primary">
           {approve_label(@proposal.kind)}

@@ -7,6 +7,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
 
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals}
   alias Backfill.Domains.{Finance, Inbox, Ledger}
+  alias Backfill.FinancialProposals.Workspace
   alias BackfillWeb.Test.SettlementFixtures
 
   @moduletag sandbox_isolation: "REPEATABLE READ", tmp_dir: true
@@ -49,6 +50,85 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
       revenue: revenue,
       client: client
     }
+  end
+
+  test "claimed submissions stay readable but approval moves to the reviewing batch", ctx do
+    invoice = issued_invoice(ctx)
+    payment = deposit(ctx, %{"invoice_proposal_id" => invoice.id}, "85.00")
+    {:ok, stale, _} = live(ctx.conn, "/inbox/proposals/#{invoice.id}")
+    selector = "#proposal-#{invoice.id} button[phx-click=approve_proposal]"
+    assert has_element?(stale, selector, "Import invoice")
+
+    changes = for p <- [invoice, payment], do: %{"action" => "include", "id" => p.id}
+    claim(ctx, changes)
+    stale |> element(selector) |> render_click()
+    assert_batch_only(stale, invoice.id)
+
+    for p <- [invoice, payment] do
+      {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{p.id}")
+      assert_batch_only(view, p.id)
+      assert has_element?(view, "#proposal-#{p.id}", "Service customer")
+      assert Finance.get_proposal!(p.id, ctx.opts).status == :draft
+    end
+
+    unclaimed = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "10.00")
+    {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
+    view |> element("#inbox-table input[phx-click=select_all]") |> render_click()
+    view |> element("button[phx-click=review_selected]") |> render_click()
+    refute has_element?(view, "#approve-selected")
+    assert render(view) =~ FinancialProposals.error_message(:workspace_required)
+
+    assert {:ok, [_]} =
+             FinancialProposals.preview_selected(ctx.reviewer, [unclaimed.result["task_id"]])
+  end
+
+  test "an operator's private invoice and journal offer review in the batch only", ctx do
+    change = %{
+      "action" => "import_invoice",
+      "payload" => invoice_input(ctx),
+      "evidence" => [
+        %{
+          "filename" => "issued.pdf",
+          "content_type" => "application/pdf",
+          "base64_content" => Base.encode64(@pdf)
+        }
+      ]
+    }
+
+    journal = %{
+      "action" => "create_journal",
+      "payload" => %{
+        "entry_date" => "2026-11-01",
+        "currency" => "USD",
+        "lines" => [
+          %{"account_id" => ctx.ar.cash, "debit_amount" => "20.00"},
+          %{"account_id" => ctx.revenue.id, "credit_amount" => "20.00"}
+        ]
+      }
+    }
+
+    for item <- claim(ctx, [change, journal]).items do
+      {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{item.id}")
+      assert_batch_only(view, item.id)
+      refute has_element?(view, "#journal-draft-editor")
+    end
+  end
+
+  defp claim(ctx, changes) do
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Operator"}, "new")
+    edit = %{"revision" => batch.revision, "changes" => changes}
+    {:ok, saved} = Workspace.changes(ctx.reviewer, batch.id, edit, "claim")
+    saved
+  end
+
+  defp assert_batch_only(view, id) do
+    refute has_element?(view, "#proposal-#{id} button[phx-click=approve_proposal]")
+
+    assert has_element?(
+             view,
+             "#proposal-#{id}",
+             FinancialProposals.error_message(:workspace_required)
+           )
   end
 
   test "reviews a PDF and deposit together, imports before applying payment and leaves an exception open",
@@ -215,7 +295,11 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
   end
 
   defp issued_invoice(ctx) do
-    input = %{
+    submit(ctx, "import_invoice", invoice_input(ctx), "issued.pdf", "application/pdf", @pdf)
+  end
+
+  defp invoice_input(ctx) do
+    %{
       "customer_id" => ctx.ar.customer,
       "document_number" => "INV-15",
       "document_date" => "2026-11-01",
@@ -226,8 +310,6 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
         %{"description" => "Consulting", "amount" => "85.00", "account_id" => ctx.revenue.id}
       ]
     }
-
-    submit(ctx, "import_invoice", input, "issued.pdf", "application/pdf", @pdf)
   end
 
   defp deposit(ctx, target, amount) do

@@ -106,10 +106,20 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
     from(b in Batch, where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids)
   end
 
-  def claimed?(actor, %{id: id, kind: kind}) do
-    from(b in claims(actor, id), distinct: true, select: b.owner_id)
+  # Check a whole Inbox selection in one query, with one permission check
+  # per distinct owner and proposal kind, even for a large batch.
+  def claimed?(actor, ids) do
+    from(b in Batch,
+      join: p in Proposal,
+      on: p.tenant_id == b.tenant_id and p.id in b.item_ids,
+      where: b.tenant_id == ^actor.tenant.id and p.id in ^ids,
+      distinct: true,
+      select: {b.owner_id, p.kind}
+    )
     |> Repo.all()
-    |> Enum.any?(&FinancialProposals.reviewer?(actor.tenant.id, &1, kind))
+    |> Enum.any?(fn {owner, kind} ->
+      FinancialProposals.reviewer?(actor.tenant.id, owner, kind)
+    end)
   end
 
   # Inclusion holds the proposal lock until the new batch is saved. Another

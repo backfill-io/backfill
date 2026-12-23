@@ -154,6 +154,15 @@ defmodule Backfill.FinancialProposals do
 
   def get(_, _), do: {:error, :forbidden}
 
+  @doc "Check the Inbox route. Approval, dismissal and reopening check again under lock."
+  def batch_review_required?(actor, proposals) do
+    submitted = for %{origin: :api, id: id} <- proposals, do: id
+
+    Enum.any?(proposals, &(&1.origin == :operator)) or
+      (submitted != [] and
+         Repo.with_tenant(actor.tenant.id, fn -> Store.claimed?(actor, submitted) end))
+  end
+
   @doc "Approve the exact saved draft, or return its existing result on a retry."
   def approve(actor, id, expected_digest) do
     with_review(actor, id, expected_digest, &finish_approval/3)
@@ -212,12 +221,9 @@ defmodule Backfill.FinancialProposals do
       else: {:error, :stale_proposal}
   end
 
-  defp review_path(actor, %{origin: :api} = proposal, :inbox) do
-    if Store.claimed?(actor, proposal), do: {:error, :workspace_required}, else: :ok
+  defp review_path(actor, proposal, :inbox) do
+    if batch_review_required?(actor, [proposal]), do: {:error, :workspace_required}, else: :ok
   end
-
-  defp review_path(_, %{origin: :operator}, :inbox), do: {:error, :workspace_required}
-  defp review_path(_, _, :inbox), do: :ok
 
   # Other assistant receipts can refer to an existing document review.
   defp review_task(actor, %{kind: kind, result: %{"task_id" => id}} = proposal)

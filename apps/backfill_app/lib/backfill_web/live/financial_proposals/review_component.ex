@@ -57,6 +57,11 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
          |> assign(:classes, classes)
          |> assign(:locations, locations)
          |> assign(:proposal, proposal)
+         |> assign(
+           :batch_only,
+           proposal.status == :draft and
+             FinancialProposals.batch_review_required?(assigns.actor, [proposal])
+         )
          |> assign(:accounts, accounts)
          |> assign(:form, to_form(proposal.payload, as: :entry))}
       else
@@ -73,7 +78,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
     <div id={@id} class="min-w-0">
       <p :if={@error} role="alert" class="px-6 py-4 text-sm text-error">{@error}</p>
       <%= if @proposal do %>
-        <%= if @proposal.kind == :journal_entry and @proposal.status == :draft do %>
+        <%= if @proposal.kind == :journal_entry and @proposal.status == :draft and not @batch_only do %>
           <BackfillWeb.LedgerExplorerLive.Views.entry_inline_form
             panel_mode={:edit} form_id="journal-draft-editor" event_target={@myself}
             select_recipient={{__MODULE__, @id}} recover_event="validate_form"
@@ -87,9 +92,9 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
           </div>
         <% else %>
           <Details.details :if={@proposal.kind in [:payment, :invoice_import, :bank_deposit, :bank_category]}
-            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} />
+            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} batch_only={@batch_only} />
           <div :if={@proposal.kind not in [:payment, :invoice_import, :bank_deposit, :bank_category]} class="px-6 py-4">
-            <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
+            <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} batch_only={@batch_only} />
           </div>
         <% end %>
       <% else %>
@@ -172,6 +177,9 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
         send(self(), {:financial_proposal_updated, proposal})
         message = approval_message(proposal.kind)
         {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, message)}
+
+      {:error, :workspace_required} ->
+        {:noreply, assign(socket, :batch_only, true)}
 
       {:error, reason} ->
         {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}

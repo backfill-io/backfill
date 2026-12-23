@@ -10,6 +10,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
   attr(:proposal, :map, required: true)
   attr(:accounts, :map, required: true)
   attr(:target, :any, required: true)
+  attr(:batch_only, :boolean, required: true)
 
   def details(%{proposal: %{payload: payload, result: result}} = assigns) do
     account_id =
@@ -18,6 +19,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
 
     assigns =
       assign(assigns,
+        note: review_note(assigns.proposal, assigns.batch_only),
         payload: payload,
         result: result,
         amount: payload["total_amount"] || payload["amount"],
@@ -32,7 +34,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
           <p class="text-base-content/60">{label(@proposal.kind)}</p>
           <p class="mt-1 text-3xl font-semibold tabular-nums text-base-content">{money(@amount, @payload)}</p>
         </div>
-        <button :if={@proposal.status == :draft and @proposal.kind in [:payment, :invoice_import]} type="button"
+        <button :if={not @batch_only and @proposal.status == :draft and @proposal.kind in [:payment, :invoice_import]} type="button"
           phx-click="approve_proposal" phx-target={@target} phx-value-id={@proposal.id} phx-value-digest={@proposal.digest}
           phx-disable-with="Saving…" class="btn btn-primary">
           {if @proposal.kind == :payment, do: "Record payment", else: "Import invoice"}
@@ -40,10 +42,10 @@ defmodule BackfillWeb.FinancialProposals.Details do
         <span :if={@proposal.status == :dismissed} class="badge badge-ghost">Dismissed</span>
       </div>
 
-      <p :if={note(@proposal)} role="status" class="flex items-start gap-2 rounded-lg border border-neutral bg-base-200/30 px-4 py-3 text-base-content/70">
+      <p :if={@note} role="status" class="flex items-start gap-2 rounded-lg border border-neutral bg-base-200/30 px-4 py-3 text-base-content/70">
         <.icon name={if @proposal.status == :complete, do: "hero-check-circle", else: "hero-information-circle"}
           class={"size-5 shrink-0" <> if(@proposal.status == :complete, do: " text-success", else: "")} />
-        <span>{note(@proposal)}</span>
+        <span>{@note}</span>
       </p>
 
       <.section title={if @proposal.kind == :invoice_import, do: "Invoice details", else: "Details"}>
@@ -158,6 +160,11 @@ defmodule BackfillWeb.FinancialProposals.Details do
   defp label(:invoice_import), do: "Issued invoice"
   defp label(:bank_deposit), do: "Bank deposit"
   defp label(:bank_category), do: "Bank category"
+
+  defp review_note(%{kind: kind}, true) when kind in [:invoice_import, :payment],
+    do: Backfill.FinancialProposals.error_message(:workspace_required)
+
+  defp review_note(proposal, _), do: note(proposal)
 
   defp note(%{status: :complete, kind: :payment}),
     do: "Payment recorded. Ledger processing may still be in progress."

@@ -24,7 +24,9 @@ defmodule Backfill.FinancialProposals.Batch do
          true <- length(proposals) == length(tasks),
          by_id = Map.new(tasks, &{&1.id, &1}),
          true <- Enum.all?(proposals, &reviewable?(&1, by_id)) do
-      {:ok, proposals}
+      if FinancialProposals.batch_review_required?(actor, proposals),
+        do: {:error, :workspace_required},
+        else: {:ok, proposals}
     else
       false -> @invalid
       error -> error

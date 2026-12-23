@@ -106,7 +106,9 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLossByLocation do
 
       <%!-- Report Body --%>
       <div class="flex-1 overflow-y-auto p-6">
+        <ReportComponents.currency_notice entry_count={@currency_notice} />
         <ByDimension.columnar_report
+          :if={!@currency_notice}
           report={@dimension_report}
           company_name={@tenant.name}
           start_date={@start_date}

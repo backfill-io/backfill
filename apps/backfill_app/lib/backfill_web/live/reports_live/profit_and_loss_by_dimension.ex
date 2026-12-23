@@ -45,7 +45,7 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLossByDimension do
     |> Phoenix.Component.assign(:report_period_preset, preset)
     |> Phoenix.Component.assign(:route_path, route_path)
     |> compute_dates(preset, params, today)
-    |> load_dimension_report()
+    |> ReportComponents.load_totals([dimension_report: nil], &load_dimension_report/1)
   end
 
   # ---------------------------------------------------------------------------

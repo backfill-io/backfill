@@ -7,6 +7,7 @@ defmodule BackfillWeb.ReportsLive.Components do
   use BackfillWeb, :html
 
   alias Backfill.Ledger.Reports.ReportPeriod
+  alias Backfill.Ledger.UnresolvedCurrencyError
 
   def node_own_amount(node), do: Map.get(node, :amount, Map.get(node, :balance, Decimal.new(0)))
 
@@ -55,6 +56,26 @@ defmodule BackfillWeb.ReportsLive.Components do
   defp maybe_put_dimension(map, _key, ""), do: map
 
   defp maybe_put_dimension(map, key, value), do: Map.put(map, key, value)
+
+  @doc "Loads a report, or explains that entries without a currency block its totals."
+  def load_totals(socket, empty, load) do
+    socket |> load.() |> assign(:currency_notice, nil)
+  rescue
+    error in UnresolvedCurrencyError ->
+      socket |> assign(empty) |> assign(:currency_notice, error.entry_count)
+  end
+
+  attr(:entry_count, :integer, default: nil)
+
+  def currency_notice(assigns) do
+    ~H"""
+    <div :if={@entry_count} id="report-currency-notice" role="alert" class="alert alert-warning">
+      This report is unavailable because {@entry_count} journal {if @entry_count == 1,
+        do: "entry has",
+        else: "entries have"} no resolved currency. No entries were changed or omitted.
+    </div>
+    """
+  end
 
   @doc "Keeps legacy cash-basis links explicit about the supported accrual report."
   def assign_accounting_method(socket, params) do

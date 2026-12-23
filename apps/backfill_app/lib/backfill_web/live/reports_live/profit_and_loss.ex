@@ -74,7 +74,7 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
       |> assign(:dimension_class, dimensions["class"])
       |> assign(:dimension_location, dimensions["location"])
       |> compute_dates(preset, params, today)
-      |> load_report()
+      |> ReportComponents.load_totals([pnl_report: nil, comparison_report: nil], &load_report/1)
 
     {:noreply, socket}
   end
@@ -453,7 +453,9 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
 
       <%!-- Report Body --%>
       <div class="flex-1 overflow-y-auto p-6">
+        <ReportComponents.currency_notice entry_count={@currency_notice} />
         <.pnl_report
+          :if={!@currency_notice}
           report={@pnl_report}
           company_name={@tenant.name}
           start_date={@start_date}

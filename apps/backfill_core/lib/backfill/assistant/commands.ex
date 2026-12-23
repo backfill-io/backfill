@@ -125,8 +125,6 @@ defmodule Backfill.Assistant.Commands do
   end
 
   defp revise_locked(actor, id, expected_digest, payload) do
-    payload = journal_line_refs(payload, actor, id <> ":edit:" <> digest(payload))
-
     with {:ok, _} <- Store.get_proposal(id, Assistant.opts(actor)),
          %Proposal{kind: :journal_entry, status: :draft} = proposal <-
            Repo.one(
@@ -138,6 +136,9 @@ defmodule Backfill.Assistant.Commands do
          true <- proposal.digest == expected_digest,
          {:ok, entry} <- locked_journal(actor, proposal),
          true <- digest(journal_snapshot(entry)) == proposal.result["entry_digest"],
+         # Include the saved revision, so returning to an earlier edit is a new command.
+         edit = ":edit:" <> digest({payload, proposal.result["entry_digest"]}),
+         payload = journal_line_refs(payload, actor, id <> edit),
          :ok <- accounts_valid(actor, payload["lines"]),
          {:ok, updated} <-
            JournalEntryWorkflow.update_draft(
@@ -146,7 +147,7 @@ defmodule Backfill.Assistant.Commands do
              workflow_opts(
                actor,
                :update_draft,
-               proposal.command_key <> ":edit:" <> digest(payload),
+               proposal.command_key <> edit,
                entry.id
              )
            ),

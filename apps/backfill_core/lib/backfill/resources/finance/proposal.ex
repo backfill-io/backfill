@@ -11,6 +11,14 @@ defmodule Backfill.Resources.Finance.Proposal do
   use Backfill.ResourcePolicy, write_actions: []
 
   policies do
+    # Operator drafts stay private to the person reviewing them. Applied
+    # changes are company evidence.
+    policy action_type(:read) do
+      authorize_if(
+        expr(origin != :operator or status == :complete or proposed_by_id == ^actor([:user, :id]))
+      )
+    end
+
     policy action([:create, :update]) do
       authorize_if({Backfill.Checks.HasPermission, permission: "finance:write"})
       authorize_if({Backfill.FinancialProposals.ReviewAccess, []})

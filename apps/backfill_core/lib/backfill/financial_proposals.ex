@@ -137,7 +137,7 @@ defmodule Backfill.FinancialProposals do
 
   @doc "Read a shared review or a private operator item owned by the current reviewer."
   def get(%Actor{user: %{id: user_id}} = actor, id) when is_binary(user_id) do
-    case Finance.get_proposal(id, opts(actor)) do
+    case find(actor, id) do
       {:ok, %Proposal{origin: :operator} = proposal} = result ->
         with true <- proposal.proposed_by_id == user_id,
              {:ok, current} <- refresh_actor(actor),
@@ -260,7 +260,18 @@ defmodule Backfill.FinancialProposals do
   defp source_matches?(_, _), do: true
 
   defp lock_proposal(actor, id) do
-    Finance.get_proposal(id, Keyword.put(opts(actor), :query, lock: :for_update))
+    find(actor, id, query: [lock: :for_update])
+  end
+
+  # The read policy hides other reviewers' drafts, so they look missing.
+  defp find(actor, id, extra \\ []) do
+    case Finance.get_proposal(id, opts(actor) ++ extra) do
+      {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{} | _]}} ->
+        {:error, :not_found}
+
+      result ->
+        result
+    end
   end
 
   defp finish_approval(%{status: :complete} = proposal, _actor, _task), do: {:ok, proposal}

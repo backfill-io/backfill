@@ -530,8 +530,17 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert {:error, :not_found} = FinancialProposals.get(other, id)
     assert {:error, :unavailable} = FinancialProposals.evidence_upload(other, id, upload_id)
     assert {:error, :not_found} = Workspace.evidence(other, batch.id, id)
-    assert {:error, :workspace_required} = FinancialProposals.approve(other, id, draft.digest)
+    assert {:error, :not_found} = FinancialProposals.approve(other, id, draft.digest)
     assert Finance.list_canonical_invoices!(ctx.opts) == []
+
+    # The resource enforces this too, for readers that skip the shared function.
+    key = Actor.for_api_client(ctx.tenant, scopes: ["finance:read"])
+
+    for reader <- [other, key] do
+      assert Finance.list_proposals!(FinancialProposals.opts(reader)) == []
+    end
+
+    assert [%{id: ^id}] = Finance.list_proposals!(FinancialProposals.opts(owner))
   end
 
   test "the operator can include a submitted PDF and review a linked screenshot in one selection",

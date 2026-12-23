@@ -68,7 +68,7 @@ defmodule BackfillWeb.Endpoint do
     read_length: 1_000_000,
     read_timeout: 15_000,
     pass: ["*/*"],
-    length: 8_000_000,
+    file_length: 8_000_000,
     json_decoder: Phoenix.json_library(),
     body_reader: {BackfillWeb.BodyReader, :read_body, []}
   )

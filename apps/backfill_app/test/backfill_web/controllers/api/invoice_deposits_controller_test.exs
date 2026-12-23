@@ -160,6 +160,16 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
     assert count_payments(ctx) == 1
   end
 
+  test "a deposit applies when the company has no native connection yet", ctx do
+    %{num_rows: 1} =
+      Repo.with_tenant(ctx.tenant.id, fn ->
+        Repo.query!("UPDATE tenant_connections SET connection_id = 'imported'")
+      end)
+
+    submit(ctx, ctx.payload) |> json_response(200)
+    assert count_payments(ctx) == 1
+  end
+
   test "malformed commands and missing request identity have no effect", ctx do
     submit(ctx, ctx.payload, nil) |> json_response(400)
 

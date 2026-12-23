@@ -18,6 +18,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
 
   alias Backfill.FinancialProposals.Workspace.Store
   alias Backfill.Matching.InvoiceMatcher
+  alias Backfill.Platform.ConnectionDefaults
 
   alias Backfill.Resources.Finance.{
     Account,
@@ -426,6 +427,9 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
       idempotency_key: p.command_key,
       categorization: %{customer_id: input["customer_id"]}
     ]
+
+    # A company's first native payment may be this one.
+    ConnectionDefaults.ensure_api_connection_id!(actor.tenant)
 
     with {:ok, payment} <-
            InvoiceMatcher.link_to_invoice(

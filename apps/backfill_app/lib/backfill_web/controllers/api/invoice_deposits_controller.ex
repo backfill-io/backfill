@@ -13,6 +13,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   alias Backfill.BookkeepingAccess
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Matching.InvoiceMatcher
+  alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Invoice}
   alias Backfill.Resources.Tenant
@@ -142,6 +143,8 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
         opts =
           Keyword.merge(opts, actor: actor, categorization: %{customer_id: invoice.customer_id})
 
+        # A company's first native payment may be this one.
+        ConnectionDefaults.ensure_api_connection_id!(tenant)
         InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts)
       end
     end)

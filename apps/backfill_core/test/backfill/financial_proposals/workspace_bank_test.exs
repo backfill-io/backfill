@@ -26,7 +26,6 @@ defmodule Backfill.FinancialProposals.WorkspaceBankTest do
     tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
     {_, _, _, actor} = AccountsFixtures.member_fixture(%{tenant: tenant})
     opts = FinancialProposals.opts(actor)
-    ConnectionDefaults.ensure_api_connection_id!(tenant)
 
     customer =
       Finance.create_canonical_customer!(
@@ -119,6 +118,18 @@ defmodule Backfill.FinancialProposals.WorkspaceBankTest do
     assert is_nil(withdrawal.canonical_document_version_id)
   end
 
+  test "a deposit applies when the company has no native connection yet", ctx do
+    issued = changes(ctx, ctx.batch, [invoice(ctx)])
+    [parent] = issued.items
+    imported = execute(ctx, issued, [parent.id])
+
+    assert {:error, :api_connection_required} = ConnectionDefaults.api_connection_id(ctx.tenant)
+    batch = changes(ctx, imported, [deposit(ctx, parent.id)])
+    applied = execute(ctx, batch, [List.last(batch.items).id])
+    assert Enum.map(applied.items, & &1.status) == ["applied", "applied"]
+    assert [%{payment_status: :paid}] = Finance.list_canonical_invoices!(ctx.opts)
+  end
+
   test "a bank row categorized after preview cannot be overwritten by stale approval", ctx do
     batch = changes(ctx, ctx.batch, [category(ctx)])
     [item] = batch.items
@@ -138,6 +149,14 @@ defmodule Backfill.FinancialProposals.WorkspaceBankTest do
 
     assert Banking.get_bank_transaction!(ctx.withdrawal.id, ctx.opts).expense_account_id ==
              other.id
+  end
+
+  defp execute(ctx, batch, ids) do
+    selection = %{"revision" => batch.revision, "ids" => ids}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    request = Map.put(selection, "fingerprint", preview.fingerprint)
+    assert {:ok, done} = Workspace.execute(ctx.actor, batch.id, request, Ecto.UUID.generate())
+    done
   end
 
   defp changes(ctx, batch, changes) do

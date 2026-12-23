@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.InboxLive.ProposalReview do
-  @moduledoc "Review the selected API drafts and approve only the revisions shown in the Inbox."
+  @moduledoc "Review the selected API proposals and approve only the revisions shown in the Inbox."
   use BackfillWeb, :html
 
   import Phoenix.LiveView, only: [put_flash: 3, stream: 4, stream_delete: 3]
@@ -89,7 +89,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
     approved = length(results) - map_size(failures)
 
     if map_size(failures) == 0 do
-      {:noreply, put_flash(socket, :success, "Approved #{draft_count(approved)}")}
+      {:noreply, put_flash(socket, :success, "Approved #{proposal_count(approved)}")}
     else
       {:noreply, assign(socket, :proposal_review, %{approved: approved, failures: failures})}
     end
@@ -121,7 +121,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
 
   def dialog(assigns) do
     ~H"""
-    <Modal.modal id="proposal-review" title="Review selected drafts" size="full" on_close="close_proposal_review"
+    <Modal.modal id="proposal-review" title="Review selected proposals" size="full" on_close="close_proposal_review"
       subtitle="Check the source files. Invoices are imported before payments are applied.">
       <div id="proposal-previews" phx-update="stream" class="max-h-[55vh] overflow-y-auto space-y-3">
         <section :for={{dom_id, proposal} <- @previews} id={dom_id}
@@ -147,7 +147,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
         </button>
         <button id="approve-selected" type="button" class="btn btn-sm btn-primary"
           phx-click="approve_selected" phx-value-token={@review.token} phx-disable-with="Approving…">
-          Approve {draft_count(map_size(@review.entries))}
+          Approve {proposal_count(map_size(@review.entries))}
         </button>
       </:footer>
     </Modal.modal>
@@ -163,6 +163,6 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
 
   defp action(:invoice_import), do: "Import invoice"
   defp action(:payment), do: "Record payment"
-  defp draft_count(1), do: "1 draft"
-  defp draft_count(count), do: "#{count} drafts"
+  defp proposal_count(1), do: "1 proposal"
+  defp proposal_count(count), do: "#{count} proposals"
 end

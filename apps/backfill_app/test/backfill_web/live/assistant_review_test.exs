@@ -65,7 +65,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     }
   end
 
-  test "payment drafts appear in the Drafts tab with their review control", ctx do
+  test "payment proposals appear in the Proposals tab with their review control", ctx do
     proposal =
       Finance.create_proposal!(
         %{

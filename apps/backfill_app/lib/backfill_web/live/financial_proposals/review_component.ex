@@ -1,7 +1,7 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.FinancialProposals.ReviewComponent do
-  @moduledoc "Shared draft editor and approval controls for review surfaces."
+  @moduledoc "Shared proposal editor and approval controls for review surfaces."
   use BackfillWeb, :live_component
 
   alias Backfill.Domains.Ledger
@@ -55,7 +55,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
          |> assign(:accounts, accounts)
          |> assign(:form, to_form(proposal.payload, as: :entry))}
       else
-        _ -> {:ok, assign(socket, :error, "Draft unavailable.")}
+        _ -> {:ok, assign(socket, :error, "Proposal unavailable.")}
       end
     else
       {:ok, socket}
@@ -90,7 +90,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
           </div>
         <% end %>
       <% else %>
-        <p :if={!@error} role="status" class="px-6 py-4 text-sm text-base-content/60">Loading draft…</p>
+        <p :if={!@error} role="status" class="px-6 py-4 text-sm text-base-content/60">Loading proposal…</p>
       <% end %>
     </div>
     """
@@ -154,7 +154,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
           handle_event("approve_proposal", %{"digest" => saved.digest}, socket)
         else
           send(self(), {:financial_proposal_updated, saved})
-          {:noreply, notify_flash(socket, :info, "Draft updated")}
+          {:noreply, notify_flash(socket, :info, "Proposal updated")}
         end
 
       {:error, reason} ->

@@ -205,7 +205,7 @@ defmodule BackfillWeb.InboxLive do
             count={Map.get(@counts_by_type, :document_review, 0)}
             active={@type_filter == "document_review"}
           />
-          <Views.type_tab type="drafts" label="Drafts" count={Map.get(@counts_by_type, :drafts, 0)} active={@type_filter == "drafts"} />
+          <Views.type_tab type="drafts" label="Proposals" count={Map.get(@counts_by_type, :drafts, 0)} active={@type_filter == "drafts"} />
           <Views.type_tab
             type="errors"
             label="Errors"

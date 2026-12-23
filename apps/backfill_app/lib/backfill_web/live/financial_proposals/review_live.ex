@@ -1,12 +1,12 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.FinancialProposals.ReviewLive do
-  @moduledoc "Draft review for existing direct links."
+  @moduledoc "Proposal review for existing direct links."
   use BackfillWeb, :live_view
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(:current_page, :inbox) |> assign(:page_title, "Review draft")}
+    {:ok, socket |> assign(:current_page, :inbox) |> assign(:page_title, "Review proposal")}
   end
 
   @impl true
@@ -19,7 +19,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewLive do
     ~H"""
     <div class="max-w-3xl mx-auto p-6">
       <.link navigate="/inbox" class="link text-sm">← Finance Inbox</.link>
-      <h1 class="text-2xl font-semibold mt-4 mb-6">Review draft</h1>
+      <h1 class="text-2xl font-semibold mt-4 mb-6">Review proposal</h1>
       <.live_component module={BackfillWeb.FinancialProposals.ReviewComponent}
         id={"draft-review-#{@proposal_id}"} proposal_id={@proposal_id} actor={@actor} />
     </div>

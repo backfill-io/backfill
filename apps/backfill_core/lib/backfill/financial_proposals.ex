@@ -490,10 +490,10 @@ defmodule Backfill.FinancialProposals do
   def error_message(:forbidden), do: "Your current access does not allow this action."
 
   def error_message(:workspace_required),
-    do: "This item belongs to an operator review. Continue in the owning batch."
+    do: "This proposal is part of a review batch. Continue in that batch."
 
   def error_message(:stale_proposal),
-    do: "This draft changed. Reload it and review the latest version."
+    do: "This proposal changed. Reload it and review the latest version."
 
   def error_message(:duplicate_payment),
     do: "A matching payment exists. Review existing payments before recording another."
@@ -516,7 +516,8 @@ defmodule Backfill.FinancialProposals do
     do: "Check the invoice balance, payment amount, currency, date, and receiving account."
 
   def error_message(:writes_disabled),
-    do: "Assistant accounting actions are temporarily disabled. Existing drafts remain available."
+    do:
+      "Assistant accounting actions are temporarily disabled. Existing proposals remain available."
 
   def error_message(error) when is_binary(error), do: error
 

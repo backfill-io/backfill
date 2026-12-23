@@ -195,7 +195,9 @@ defmodule BackfillWeb.FinancialProposals.Cards do
   defp approve_label(:payment), do: "Record payment"
 
   defp status_label(%{status: :dismissed}), do: "dismissed"
-  defp status_label(proposal), do: proposal.result["state"] || to_string(proposal.status)
+  defp status_label(%{result: %{"state" => state}}) when is_binary(state), do: state
+  defp status_label(%{status: :draft}), do: "needs approval"
+  defp status_label(%{status: status}), do: to_string(status)
 
   defp label(:journal_entry), do: "Journal entry"
   defp label(:invoice), do: "Invoice draft"

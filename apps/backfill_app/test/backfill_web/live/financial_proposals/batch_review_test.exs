@@ -68,7 +68,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     assert has_element?(view, "#proposal-review", ctx.revenue.name)
     assert has_element?(view, "#proposal-review", "USD 85.00")
     assert has_element?(view, "#proposal-review", "Received 2026-11-13")
-    assert has_element?(view, "#approve-selected", "Approve 3 drafts")
+    assert has_element?(view, "#approve-selected", "Approve 3 proposals")
     assert_evidence(ctx.conn, view, invoice, @pdf)
     assert_evidence(ctx.conn, view, payment, @png)
     assert Finance.list_canonical_payments!(ctx.opts) == []
@@ -82,7 +82,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
       |> LazyHTML.attribute("phx-value-token")
 
     view |> element("#leave-open-#{exception.id}") |> render_click()
-    assert has_element?(view, "#approve-selected", "Approve 2 drafts")
+    assert has_element?(view, "#approve-selected", "Approve 2 proposals")
     refute has_element?(view, "#leave-open-#{exception.id}")
     assert has_element?(view, "#proposal-review", "INV-15")
     render_click(view, "approve_selected", %{"token" => token})
@@ -90,7 +90,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
 
     view |> element("#approve-selected") |> render_click()
     refute has_element?(view, "#proposal-review")
-    assert has_element?(view, "[role=alert]", "Approved 2 drafts")
+    assert has_element?(view, "[role=alert]", "Approved 2 proposals")
     assert has_element?(view, "#inbox-table-row-#{exception.result["task_id"]}")
     assert Inbox.get_task!(exception.result["task_id"], ctx.opts).status == :open
     assert Finance.get_proposal!(exception.id, ctx.opts).status == :draft
@@ -167,7 +167,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
     view |> element("#inbox-table-row-#{payment.result["task_id"]} input") |> render_click()
     view |> element("button[phx-click=review_selected]") |> render_click()
-    assert has_element?(view, "#approve-selected", "Approve 1 draft")
+    assert has_element?(view, "#approve-selected", "Approve 1 proposal")
     assert has_element?(view, "#proposal-review a[href='/assistant/review/#{invoice.id}']")
     refute has_element?(view, "#leave-open-#{invoice.id}")
     view |> element("#approve-selected") |> render_click()

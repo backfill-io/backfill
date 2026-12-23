@@ -73,6 +73,7 @@ defmodule BackfillWeb.InboxLive do
      |> TaskActions.clear_selection()
      |> stream(:proposal_previews, [])
      |> assign(:detail, nil)
+     |> assign(:open_proposal, nil)
      |> assign(:detail_source, nil)
      |> assign(:detail_quarantine, nil)
      |> assign(:resubmit_editor_open, false)
@@ -143,6 +144,9 @@ defmodule BackfillWeb.InboxLive do
           if socket.assigns.selected_id == params["id"],
             do: socket,
             else: TaskActions.select_task(socket, params["id"])
+
+        :proposal ->
+          TaskActions.select_proposal(socket, params["id"])
       end
 
     {:noreply, socket}
@@ -168,7 +172,7 @@ defmodule BackfillWeb.InboxLive do
       title={@page_title}
       total_count={@total_count}
       selected_count={MapSet.size(@selected_ids)}
-      show_detail={@detail != nil}
+      show_detail={@detail != nil or @open_proposal != nil}
       page={@page}
       total_pages={@total_pages}
       per_page={@per_page}
@@ -267,7 +271,7 @@ defmodule BackfillWeb.InboxLive do
           sort_field={@sort_field}
           sort_dir={@sort_dir}
           sort_event="sort_change"
-          show_detail={@detail != nil}
+          show_detail={@detail != nil or @open_proposal != nil}
           row_click_event="select_record"
           toggle_select_event="toggle_select"
           select_all_event="select_all"
@@ -309,6 +313,7 @@ defmodule BackfillWeb.InboxLive do
           <DetailPane.detail_pane
             id="inbox-detail-pane"
             title={Views.detail_title(@detail, @detail_source)}
+            split={@detail_source == :inbox_task and Views.proposal?(@detail)}
             breadcrumbs={[{"Inbox", @inbox_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -320,12 +325,23 @@ defmodule BackfillWeb.InboxLive do
             <:actions>
               <Views.detail_actions {assigns} />
             </:actions>
-            <:footer :if={@detail_source != :bank_transaction}>
+            <:footer :if={@detail_source != :bank_transaction and Views.footer?(@detail)}>
               <Views.detail_footer {assigns} />
             </:footer>
             <Views.detail_content {assigns} />
           </DetailPane.detail_pane>
         <% end %>
+        <DetailPane.detail_pane
+          :if={@open_proposal}
+          id="inbox-detail-pane"
+          title="Review proposal"
+          split
+          breadcrumbs={[{"Inbox", @inbox_path}]}
+          expanded={@detail_expanded}
+          on_toggle_expand="toggle_detail_expand"
+        >
+          <Views.proposal_review proposal_id={@open_proposal.id} actor={@actor} />
+        </DetailPane.detail_pane>
       </:detail>
 
       <:bulk_actions>

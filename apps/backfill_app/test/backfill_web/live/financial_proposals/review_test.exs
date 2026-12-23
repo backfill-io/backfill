@@ -44,12 +44,53 @@ defmodule BackfillWeb.FinancialProposals.ReviewTest do
 
     for {item, title, amount} <-
           Enum.zip([items, ["Bank deposit", "Bank category"], ["40.00", "-16.50"]]) do
-      {:ok, view, _} = live(conn, "/assistant/review/#{item.id}")
-      card = "#proposal-#{item.id}"
+      {:ok, view, _} = live(conn, "/inbox/proposals/#{item.id}")
+      card = "#inbox-detail-pane[data-split='true'] #proposal-#{item.id}"
+      assert has_element?(view, "#inbox-table")
       assert has_element?(view, card, title)
       assert has_element?(view, card, amount)
       assert has_element?(view, card, "2026-11-13")
       refute has_element?(view, "#{card} button")
+
+      # Filtering the list keeps the proposal open beside it.
+      render_click(view, "set_type_filter", %{"type" => "drafts"})
+      assert_patch(view, "/inbox/proposals/#{item.id}?type=drafts")
+      assert has_element?(view, card)
+
+      render_click(view, "close_detail")
+      assert_patch(view, "/inbox?type=drafts")
+      refute has_element?(view, "#inbox-detail-pane")
+      assert has_element?(view, "#inbox-table")
+    end
+  end
+
+  test "another person's draft stays closed and the list still loads", %{conn: conn} do
+    {user, tenant, membership, _} = AccountsFixtures.member_fixture()
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: tenant})
+    {:ok, batch} = Workspace.create(other, %{"title" => "Bank"}, "batch")
+
+    payload = %{
+      "bank_transaction_id" => Ecto.UUID.generate(),
+      "bank_account_id" => Ecto.UUID.generate(),
+      "currency" => "USD",
+      "amount" => "-16.50",
+      "posted_at" => "2026-11-13T09:30:00Z",
+      "expense_account_id" => Ecto.UUID.generate()
+    }
+
+    edit = %{
+      "revision" => batch.revision,
+      "changes" => [%{"action" => "categorize", "payload" => payload}]
+    }
+
+    {:ok, %{items: [item]}} = Workspace.changes(other, batch.id, edit, "changes")
+    conn = log_in_user(conn, user, tenant, membership)
+
+    for id <- [item.id, "not-an-id"] do
+      {:ok, view, html} = live(conn, "/inbox/proposals/#{id}")
+      assert html =~ "Proposal unavailable."
+      assert has_element?(view, "#inbox-table")
+      refute has_element?(view, "#inbox-detail-pane")
     end
   end
 

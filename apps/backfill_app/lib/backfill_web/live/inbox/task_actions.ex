@@ -10,7 +10,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   Record navigation patches the URL. InboxLive.handle_params/3 applies the selection.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, connected?: 1]
-  import Phoenix.Component, only: [assign: 3, to_form: 2]
+  import Phoenix.Component, only: [assign: 2, assign: 3, to_form: 2]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -20,6 +20,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Import
   alias Backfill.Domains.Inbox
+  alias Backfill.FinancialProposals
   alias Backfill.Inbox.PolicyFailureRetry
   alias Backfill.Inbox.TaskResolution
   alias Backfill.Quarantine
@@ -39,12 +40,12 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   def handle_close_detail(_params, socket), do: {:noreply, patch_detail(socket, nil)}
 
   def handle_set_type_filter(%{"type" => type}, socket) do
-    path = build_path(socket, %{type: type, id: socket.assigns.selected_id})
+    path = build_path(socket, %{type: type, id: open_id(socket)})
     {:noreply, push_patch(socket, to: path)}
   end
 
   def handle_status_filter_change(%{"status_filter" => status}, socket) do
-    path = build_path(socket, %{status: status, id: socket.assigns.selected_id})
+    path = build_path(socket, %{status: status, id: open_id(socket)})
     {:noreply, push_patch(socket, to: path)}
   end
 
@@ -604,6 +605,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
         |> unsubscribe_from_task(old_id)
         |> assign(:selected_id, id)
+        |> assign(:open_proposal, nil)
         |> assign(:detail, transaction)
         |> assign(:detail_source, :bank_transaction)
         |> clear_quarantine_detail()
@@ -618,6 +620,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         |> unsubscribe_from_task(old_id)
         |> subscribe_to_task(id)
         |> assign(:selected_id, id)
+        |> assign(:open_proposal, nil)
         |> assign(:detail, task)
         |> assign(:detail_source, :inbox_task)
         |> assign(:page_title, "Inbox Task • #{Views.detail_title(task, :inbox_task)}")
@@ -701,9 +704,31 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     Inbox.get_task(id, tenant: tenant_id, actor: actor, authorize?: true)
   end
 
+  @doc "Opens a proposal beside the list, on its own row when the inbox has one."
+  def select_proposal(%{assigns: %{open_proposal: %{id: id}}} = socket, id), do: socket
+
+  def select_proposal(socket, id) do
+    case FinancialProposals.get(socket.assigns[:actor], id) do
+      {:ok, proposal} ->
+        task_id = proposal.result["task_id"]
+        socket = if task_id, do: select_task(socket, task_id), else: clear_detail(socket)
+
+        if socket.assigns.detail,
+          do: socket,
+          else: assign(socket, open_proposal: proposal, page_title: "Review proposal")
+
+      {:error, _} ->
+        socket |> clear_detail() |> put_flash(:error, "Proposal unavailable.")
+    end
+  end
+
+  defp open_id(%{assigns: %{open_proposal: %{id: id}}}), do: {:proposal, id}
+  defp open_id(socket), do: socket.assigns.selected_id
+
   def clear_detail(socket) do
     socket
     |> unsubscribe_from_task(socket.assigns.selected_id)
+    |> assign(:open_proposal, nil)
     |> assign(:selected_id, nil)
     |> assign(:detail, nil)
     |> assign(:detail_source, nil)
@@ -725,7 +750,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       end)
       |> Map.merge(socket.assigns[:inbox_filters] || %{})
 
-    if id in [nil, ""], do: ~p"/inbox?#{filters}", else: ~p"/inbox/#{id}?#{filters}"
+    case id do
+      {:proposal, id} -> ~p"/inbox/proposals/#{id}?#{filters}"
+      id when id in [nil, ""] -> ~p"/inbox?#{filters}"
+      id -> ~p"/inbox/#{id}?#{filters}"
+    end
   end
 
   defp patch_detail(socket, id) do

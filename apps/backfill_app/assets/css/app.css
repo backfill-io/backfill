@@ -464,6 +464,10 @@ html, body {
   .detail-pane[data-wide="false"] { --detail-pane-default-width: calc(100% - 31rem); }
   .detail-pane[data-wide="true"] { --detail-pane-default-width: calc(100% - 8rem); }
 }
+/* The list takes the other half (lg:w-1/2 in DataTable), so it stays in view. */
+@media (min-width: 1024px) {
+  .detail-pane[data-split="true"] { --detail-pane-default-width: 50%; }
+}
 @media (min-width: 640px) and (max-width: 767px) {
   .assistant-open .detail-pane { right: var(--assistant-width, 440px); width: auto; }
 }

@@ -259,7 +259,7 @@ defmodule BackfillWeb.Router do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
       live("/dashboard", DashboardLive, :index)
-      live("/assistant/review/:id", FinancialProposals.ReviewLive, :show)
+      live("/assistant/review/:id", InboxLive, :proposal)
       live("/connectors", ConnectorLive, :index)
       live("/connectors/catalog", ConnectorCatalogLive, :tenant)
       live("/connectors/diagnostics/:id", ConnectorDiagnosticsLive, :show)
@@ -372,6 +372,7 @@ defmodule BackfillWeb.Router do
 
       live("/inbox", InboxLive, :index)
       live("/inbox/:id", InboxLive, :show)
+      live("/inbox/proposals/:id", InboxLive, :proposal)
 
       live("/ledger", LedgerExplorerLive, :index)
       live("/ledger/entries/new", LedgerExplorerLive, :new)

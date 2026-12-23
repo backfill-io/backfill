@@ -168,7 +168,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     view |> element("#inbox-table-row-#{payment.result["task_id"]} input") |> render_click()
     view |> element("button[phx-click=review_selected]") |> render_click()
     assert has_element?(view, "#approve-selected", "Approve 1 proposal")
-    assert has_element?(view, "#proposal-review a[href='/assistant/review/#{invoice.id}']")
+    assert has_element?(view, "#proposal-review a[href='/inbox/proposals/#{invoice.id}']")
     refute has_element?(view, "#leave-open-#{invoice.id}")
     view |> element("#approve-selected") |> render_click()
 

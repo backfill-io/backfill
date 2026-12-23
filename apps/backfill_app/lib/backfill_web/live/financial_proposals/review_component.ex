@@ -36,7 +36,6 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
     socket =
       socket
       |> assign(assigns)
-      |> assign_new(:inline_footer, fn -> true end)
       |> assign_new(:classes, fn -> [] end)
       |> assign_new(:locations, fn -> [] end)
       |> assign_new(:proposal, fn -> nil end)
@@ -85,10 +84,6 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
             books_closed_through={@actor.tenant.books_closed_through} />
           <div class="mx-6 mb-4">
             <Cards.evidence proposal={@proposal} />
-          </div>
-          <div :if={@inline_footer} class="border-t border-neutral bg-base-100 px-4 py-3">
-            <BackfillWeb.Components.ListPage.DetailPaneFooter.detail_pane_footer
-              form_id="journal-draft-editor" cancel_path="/inbox" save_label="Save Draft" save_close_label="Post Entry" />
           </div>
         <% else %>
           <div class="px-6 py-4">

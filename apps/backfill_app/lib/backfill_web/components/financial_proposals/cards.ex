@@ -100,7 +100,7 @@ defmodule BackfillWeb.FinancialProposals.Cards do
           {approve_label(@proposal.kind)}
         </button>
         <.link :if={@show_links and @proposal.kind == :journal_entry and @proposal.status == :draft}
-          navigate={if @proposal.result["task_id"], do: ~p"/inbox/#{@proposal.result["task_id"]}", else: "/assistant/review/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
+          navigate={if @proposal.result["task_id"], do: ~p"/inbox/#{@proposal.result["task_id"]}", else: ~p"/inbox/proposals/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
         <.link :if={@show_links && @proposal.result["task_id"]} navigate={~p"/inbox/#{@proposal.result["task_id"]}"}
           class="btn btn-sm btn-ghost">Review in Inbox</.link>
       </div>
@@ -167,7 +167,7 @@ defmodule BackfillWeb.FinancialProposals.Cards do
         <.link :if={@payload["invoice_id"] || @proposal.result["invoice_id"]}
           navigate={~p"/invoices/#{@payload["invoice_id"] || @proposal.result["invoice_id"]}"} class="link">View invoice</.link>
         <.link :if={@payload["invoice_proposal_id"] && !@proposal.result["invoice_id"]}
-          href={~p"/assistant/review/#{@payload["invoice_proposal_id"]}"} target="_blank" rel="noopener" class="link">
+          href={~p"/inbox/proposals/#{@payload["invoice_proposal_id"]}"} target="_blank" rel="noopener" class="link">
           View linked invoice import
         </.link>
       <% end %>

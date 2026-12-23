@@ -107,6 +107,14 @@ defmodule BackfillWeb.InboxLive.Views do
     """
   end
 
+  def proposal?(task),
+    do: task.task_type in [:journal_entry_review, :invoice_import_review, :payment_review]
+
+  @doc "Payment and invoice proposals carry their own approve button."
+  def footer?(%{status: :resolved}), do: false
+  def footer?(%{status: :dismissed}), do: true
+  def footer?(task), do: task.task_type not in [:invoice_import_review, :payment_review]
+
   def detail_footer(assigns) do
     assigns = assign_new(assigns, :detail_quarantine, fn -> nil end)
 
@@ -1341,11 +1349,15 @@ defmodule BackfillWeb.InboxLive.Views do
     """
   end
 
-  defp proposal_review(assigns) do
+  attr(:proposal_id, :string, required: true)
+  attr(:actor, :any, required: true)
+  attr(:status, :atom, default: nil)
+
+  def proposal_review(assigns) do
     ~H"""
     <.live_component module={BackfillWeb.FinancialProposals.ReviewComponent}
-      id={"inbox-draft-review-#{@task.metadata["proposal_id"]}-#{@task.status}"}
-      proposal_id={@task.metadata["proposal_id"]} actor={@actor} inline_footer={false} />
+      id={"inbox-draft-review-#{@proposal_id}-#{@status}"}
+      proposal_id={@proposal_id} actor={@actor} />
     """
   end
 
@@ -1371,7 +1383,9 @@ defmodule BackfillWeb.InboxLive.Views do
         DocumentReview.document_review_form(assigns)
 
       type when type in [:journal_entry_review, :invoice_import_review, :payment_review] ->
-        proposal_review(assigns)
+        ~H"""
+        <.proposal_review proposal_id={@task.metadata["proposal_id"]} status={@task.status} actor={@actor} />
+        """
 
       _ ->
         generic_form(assigns)

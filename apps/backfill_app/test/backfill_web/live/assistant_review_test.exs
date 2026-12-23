@@ -131,7 +131,7 @@ defmodule BackfillWeb.AssistantReviewTest do
     assert has_element?(view, "#journal-draft-editor", "Balanced")
     assert has_element?(view, "#journal-draft-editor input[name='entry[entry_number]']")
     assert has_element?(view, "#journal-draft-editor select[name='entry[post_mode]']")
-    refute has_element?(view, "#inbox-detail-pane a[href^='/assistant/review/']")
+    refute has_element?(view, "#inbox-detail-pane a[href^='/inbox/proposals/']")
 
     view
     |> form("#journal-draft-editor", %{"entry" => %{"memo" => "Revised contribution"}})
@@ -271,7 +271,9 @@ defmodule BackfillWeb.AssistantReviewTest do
   test "existing direct review links use the shared editor", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
     {:ok, view, _} = live(ctx.conn, "/assistant/review/#{result.proposal_id}")
-    assert has_element?(view, "#journal-draft-editor")
+    assert has_element?(view, "#inbox-table")
+    assert has_element?(view, "#inbox-detail-pane[data-split='true']")
+    assert has_element?(view, "#inbox-detail-pane #journal-draft-editor")
     assert has_element?(view, "button[form='journal-draft-editor'][value='save_and_close']")
   end
 

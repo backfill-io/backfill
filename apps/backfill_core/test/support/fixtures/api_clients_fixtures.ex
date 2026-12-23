@@ -8,6 +8,15 @@ defmodule Backfill.ApiClientsFixtures do
   alias Backfill.Repo
   import Backfill.TenantsFixtures
 
+  def trial_operator_reader(tenant) do
+    api_client_fixture(%{
+      tenant: tenant,
+      name: "Trial chart and report reader",
+      profile: "operator",
+      scopes: ["finance:read", "reports:read"]
+    })
+  end
+
   def api_client_fixture(attrs \\ %{}) do
     tenant = Map.get(attrs, :tenant) || tenant_fixture()
 

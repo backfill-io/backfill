@@ -67,6 +67,28 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
     end
   end
 
+  test "the proposal trial operator can read all four statements without write access", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    client = trial_operator_reader(tenant)
+    assert client.profile == "operator"
+    assert Enum.sort(client.scopes) == ["finance:read", "reports:read"]
+
+    date = %{"as_of_date" => "2026-01-31"}
+    range = %{"start_date" => "2026-01-01", "end_date" => "2026-01-31"}
+
+    for {name, params} <- [
+          {"trial_balance", date},
+          {"balance_sheet", date},
+          {"income_statement", range},
+          {"cash_flow", range}
+        ] do
+      response = conn |> put_signature(client, "") |> get("/v1/reports/#{name}", params)
+      assert %{"report_type" => ^name} = json_response(response, 200)
+    end
+  end
+
   test "reports:read includes the company's functional currency in both periods", %{conn: conn} do
     tenant = tenant_fixture(%{functional_currency: "CAD"})
     client = api_client_fixture(%{tenant: tenant, scopes: ["reports:read"]})

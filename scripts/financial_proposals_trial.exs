@@ -59,13 +59,7 @@ if mode == "api" do
   })
   |> Backfill.Repo.update!()
 
-  reader =
-    ApiClientsFixtures.api_client_fixture(%{
-      tenant: tenant,
-      name: "Trial chart reader",
-      profile: "operator",
-      scopes: ["finance:read"]
-    })
+  reader = ApiClientsFixtures.trial_operator_reader(tenant)
 
   File.write!(Path.join(dir, "reviewer"), "#{user.email}\n#{password}\n")
 

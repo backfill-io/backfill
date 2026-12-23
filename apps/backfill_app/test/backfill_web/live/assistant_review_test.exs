@@ -158,6 +158,20 @@ defmodule BackfillWeb.AssistantReviewTest do
     assert has_element?(view, "#inbox-detail-pane", "Resolved")
   end
 
+  test "row numbers that are not numbers leave the draft open and unchanged", ctx do
+    {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
+    {:ok, view, _} = live(ctx.conn, "/assistant/review/#{result.proposal_id}")
+    editor = element(view, "#journal-draft-editor")
+
+    extra = %{"x" => %{"account_id" => ctx.cash.id}, "-1" => %{"debit_amount" => "9"}}
+    render_change(editor, %{"lines" => extra})
+
+    assert has_element?(editor)
+    assert Process.alive?(view.pid)
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    assert Enum.map(proposal.payload["lines"], & &1["debit_amount"]) == ["100", "0"]
+  end
+
   for source <- [:chat, :inbox] do
     test "chat card updates after approval from #{source}", ctx do
       {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)

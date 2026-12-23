@@ -12,11 +12,17 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
   @impl true
   def update(%{selection: {event, %{id: value, transaction_id: index}}}, socket) do
     lines =
-      List.update_at(
-        socket.assigns.form.params["lines"],
-        String.to_integer(index),
-        &update_line_selection(&1, event, value)
-      )
+      case line_index(index) do
+        nil ->
+          socket.assigns.form.params["lines"]
+
+        index ->
+          List.update_at(
+            socket.assigns.form.params["lines"],
+            index,
+            &update_line_selection(&1, event, value)
+          )
+      end
 
     {:ok,
      assign(
@@ -119,8 +125,8 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
   def handle_event("remove_line", %{"index" => index}, socket) do
     params = socket.assigns.form.params
 
-    case Integer.parse(index) do
-      {index, ""} when index >= 0 ->
+    case line_index(index) do
+      index when is_integer(index) ->
         lines = params["lines"]
 
         params =
@@ -215,12 +221,22 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
     )
   end
 
+  # Row numbers come from the browser, so ignore anything that is not one.
+  defp line_index(value) do
+    case Integer.parse(to_string(value)) do
+      {index, ""} when index >= 0 -> index
+      _ -> nil
+    end
+  end
+
   defp journal_form_payload(params, socket) do
     lines =
       (params["lines"] || %{})
-      |> Enum.sort_by(fn {index, _} -> String.to_integer(index) end)
+      |> Enum.map(fn {index, line} -> {line_index(index), line} end)
+      |> Enum.reject(fn {index, _} -> is_nil(index) end)
+      |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map(fn {index, line} ->
-        existing = Enum.at(socket.assigns.form.params["lines"], String.to_integer(index), %{})
+        existing = Enum.at(socket.assigns.form.params["lines"], index, %{})
 
         existing
         |> Map.merge(Map.take(line, ["line_ref", "account_id", "debit_amount", "credit_amount"]))

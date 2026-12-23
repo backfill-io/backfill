@@ -20,6 +20,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   """
   import Ecto.Query
 
+  alias Backfill.Documents.RecordDisplay
   alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion}
@@ -215,7 +216,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
 
     %{
       id: version.document_id,
-      document_number: payload["document_number"],
+      document_number: document_number(payload, kind),
       document_date: document_date,
       bill_date: date(payload["bill_date"]) || document_date,
       effective_date: payload_date(payload, ["due_at", "due_date"]) || version.effective_date,
@@ -233,6 +234,15 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
       source_system: payload["source_system"]
     }
   end
+
+  # Legacy invoice ingestion stores the external invoice number in the
+  # version's id. Use that historical reference, never a later invoice edit.
+  defp document_number(payload, :invoice) do
+    payload["document_number"] || RecordDisplay.identifier(payload["id"]) ||
+      RecordDisplay.identifier(payload["source_id"])
+  end
+
+  defp document_number(payload, _kind), do: payload["document_number"]
 
   # Legacy Invoice versions retain provider status (including the canonical
   # default "received"), while the resource projects these as approved/unpaid.

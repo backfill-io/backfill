@@ -20,6 +20,8 @@ defmodule Backfill.Finance.BankAccountService do
 
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Ledger
+  alias Backfill.Domains.Platform
+  alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Permissions
   alias Backfill.Resources.Finance.Account
 
@@ -41,6 +43,48 @@ defmodule Backfill.Finance.BankAccountService do
            Ledger.list_canonical_accounts(Keyword.merge(opts, tenant: tenant_id, query: query)) do
       {:ok, Enum.sort_by(accounts, fn account -> String.downcase(account.name || "") end)}
     end
+  end
+
+  @doc "Dated book balances keyed by readable linked or manual bank and card GL account ID."
+  def book_balances(tenant_id, feeds, actor) do
+    if Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read") do
+      load_book_balances(tenant_id, feeds, actor)
+    else
+      %{}
+    end
+  end
+
+  defp load_book_balances(tenant_id, feeds, actor) do
+    today = Date.utc_today()
+
+    functional_currency =
+      Platform.get_tenant!(tenant_id, tenant: tenant_id, actor: actor).functional_currency
+
+    linked_ids = feeds |> Enum.map(& &1.gl_account_id) |> Enum.reject(&is_nil/1)
+
+    query =
+      Account
+      |> Ash.Query.filter(
+        id in ^linked_ids or
+          (active and (slot in ["bank", "credit_card"] or sub_type in ["bank", "credit_card"]))
+      )
+      |> Ash.Query.select([:id, :name, :type, :slot, :sub_type])
+
+    gl_accounts = Ledger.list_canonical_accounts!(tenant: tenant_id, actor: actor, query: query)
+
+    balances = AccountBalance.balances_as_of(tenant_id, gl_accounts, today)
+
+    Map.new(gl_accounts, fn account ->
+      {account.id,
+       %{
+         name: account.name,
+         kind: account.sub_type || account.slot,
+         amount: Map.get(balances, account.id),
+         unresolved?: Map.fetch(balances, account.id) == {:ok, nil},
+         currency: functional_currency,
+         as_of: today
+       }}
+    end)
   end
 
   @doc """

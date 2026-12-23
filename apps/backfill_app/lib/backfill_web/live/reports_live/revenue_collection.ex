@@ -367,6 +367,10 @@ defmodule BackfillWeb.ReportsLive.RevenueCollection do
             <p class="text-sm text-base-content/70 mt-0.5">
               {@company_name} &mdash; {format_date_range(@start_date, @end_date)}
             </p>
+            <p id="revenue-collection-basis" class="text-sm text-base-content/70 mt-1">
+              Invoiced less receipts compares invoices due in this period with all payments received
+              in the period, including unapplied payments. It excludes credit memos.
+            </p>
           </div>
           <button
             phx-click="export_revenue_collection_csv"
@@ -383,7 +387,7 @@ defmodule BackfillWeb.ReportsLive.RevenueCollection do
               <.sort_header column={:customer_name} label="Customer" sort_by={@sort_by} sort_dir={@sort_dir} align="left" />
               <.sort_header column={:total_invoiced} label={"Invoiced (#{@report.reporting_currency})"} sort_by={@sort_by} sort_dir={@sort_dir} />
               <.sort_header column={:total_received} label={"Received (#{@report.reporting_currency})"} sort_by={@sort_by} sort_dir={@sort_dir} />
-              <.sort_header column={:outstanding} label={"Outstanding (#{@report.reporting_currency})"} sort_by={@sort_by} sort_dir={@sort_dir} />
+              <.sort_header column={:outstanding} label={"Invoiced less receipts (#{@report.reporting_currency})"} sort_by={@sort_by} sort_dir={@sort_dir} />
               <.sort_header column={:collection_rate} label="Collection %" sort_by={@sort_by} sort_dir={@sort_dir} />
               <.sort_header column={:avg_days_to_pay} label="Days to Pay" sort_by={@sort_by} sort_dir={@sort_dir} />
               <.sort_header column={:on_time_pct} label="On-Time %" sort_by={@sort_by} sort_dir={@sort_dir} />

@@ -26,7 +26,94 @@ defmodule Backfill.Ledger.Queries.CustomerBalanceTest do
       assert Decimal.equal?(result.total_paid, Decimal.new(0))
       assert Decimal.equal?(result.balance_due, Decimal.new(0))
       assert Decimal.equal?(result.unapplied_credits, Decimal.new(0))
+      assert Decimal.equal?(result.unapplied_payments, Decimal.new(0))
       assert Decimal.equal?(result.net_balance, Decimal.new(0))
+    end
+
+    test "only unused completed receipts reduce net AR, separately from credit memos", %{
+      tenant: tenant,
+      customer: customer
+    } do
+      invoice = create_invoice!(tenant, "INV-RECEIPTS", Decimal.new("62.50"), customer.id)
+      create_credit_memo!(tenant, customer, Decimal.new("10"))
+      receipt!(tenant, customer, %{"amount" => "15"})
+      receipt!(tenant, customer, %{"invoice_id" => invoice.id})
+      receipt!(tenant, customer, %{"metadata" => %{"allocations" => %{invoice.id => "18"}}})
+      receipt!(tenant, create_customer!(tenant), %{})
+
+      for status <- ~w(void pending failed refunded) do
+        receipt!(tenant, customer, %{"status" => status})
+      end
+
+      result = CustomerBalance.balance(tenant.id, customer.id)
+      assert Decimal.eq?(result.balance_due, "62.50")
+      assert Decimal.eq?(result.unapplied_credits, "10")
+      assert Decimal.eq?(result.unapplied_payments, "17")
+      assert Decimal.eq?(result.net_balance, "35.50")
+    end
+
+    test "receipt-only currencies retain their own credit balance", %{
+      tenant: tenant,
+      customer: customer
+    } do
+      create_invoice!(tenant, "INV-USD", Decimal.new("62.50"), customer.id)
+      receipt!(tenant, customer, %{"currency" => "EUR"})
+
+      result = CustomerBalance.balance(tenant.id, customer.id)
+      assert is_nil(result.unapplied_payments)
+      assert is_nil(result.net_balance)
+      assert Decimal.eq?(result.totals_by_currency["USD"].net_balance, "62.50")
+      assert Decimal.eq?(result.totals_by_currency["EUR"].unapplied_payments, "20")
+      assert Decimal.eq?(result.totals_by_currency["EUR"].net_balance, "-20")
+    end
+
+    test "an unknown allocation cannot turn a payment into available cash", %{
+      tenant: tenant,
+      customer: customer
+    } do
+      receipt!(tenant, customer, %{"metadata" => %{"allocations" => %{"legacy" => nil}}})
+      receipt!(tenant, customer, %{})
+      result = CustomerBalance.balance(tenant.id, customer.id)
+      assert is_nil(result.unapplied_payments)
+      assert is_nil(result.net_balance)
+    end
+
+    test "open invoice rows and totals derive missing balances and preserve explicit zero", %{
+      tenant: tenant,
+      customer: customer
+    } do
+      for {number, status, paid, due} <- [
+            {"unpaid", :unpaid, 0, nil},
+            {"partial", :partially_paid, 25, nil},
+            {"overpaid", :partially_paid, 125, nil},
+            {"settled", :unpaid, 0, 0}
+          ] do
+        create_canonical_invoice!(
+          %{
+            tenant_id: tenant.id,
+            source_system: "test",
+            source_id: Ecto.UUID.generate(),
+            document_number: number,
+            document_type: "invoice",
+            customer_id: customer.id,
+            approval_status: :approved,
+            payment_status: status,
+            currency: "USD",
+            total_amount: Decimal.new(100),
+            amount_paid: Decimal.new(paid),
+            balance_due: due && Decimal.new(due)
+          },
+          tenant: tenant.id
+        )
+      end
+
+      invoices = CustomerBalance.open_invoices(tenant.id, customer.id)
+      amounts = Map.new(invoices, &{&1.document_number, &1.balance_due})
+      assert Decimal.eq?(amounts["unpaid"], 100)
+      assert Decimal.eq?(amounts["partial"], 75)
+      assert Decimal.eq?(amounts["overpaid"], 0)
+      assert Decimal.eq?(amounts["settled"], 0)
+      assert Decimal.eq?(CustomerBalance.balance(tenant.id, customer.id).net_balance, 175)
     end
 
     test "returns balance with open invoices", %{tenant: tenant, customer: customer} do
@@ -179,6 +266,23 @@ defmodule Backfill.Ledger.Queries.CustomerBalanceTest do
   end
 
   # Helpers
+
+  defp receipt!(tenant, customer, attrs) do
+    payload =
+      Map.merge(
+        %{
+          "source_system" => "test",
+          "source_id" => Ecto.UUID.generate(),
+          "customer_id" => customer.id,
+          "status" => "completed",
+          "currency" => "USD",
+          "amount" => "20"
+        },
+        attrs
+      )
+
+    create_canonical_payment!(%{tenant_id: tenant.id, canonical: payload}, tenant: tenant.id)
+  end
 
   defp create_invoice!(
          tenant,

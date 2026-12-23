@@ -243,6 +243,7 @@
                     variant={:details}
                     calculation={@bill_detail_calculation}
                     currency={@selected_bill.currency}
+                    line_items={@bill_line_items}
                     fallback_totals={DocumentTotalsSource.rollup_totals(@selected_bill)}
                   />
                   <.bill_summary_panel bill={@selected_bill} bill_payments={@bill_payments} />

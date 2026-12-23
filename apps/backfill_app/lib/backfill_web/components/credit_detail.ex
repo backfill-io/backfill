@@ -161,6 +161,7 @@ defmodule BackfillWeb.Components.CreditDetail do
               variant={:details}
               calculation={@calculation}
               currency={@credit.currency}
+              line_items={@line_items}
               fallback_totals={DocumentTotalsSource.rollup_totals(@credit)}
             />
             <.summary credit={@credit} status={@status} />

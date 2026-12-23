@@ -7,69 +7,24 @@ defmodule BackfillWeb.Canonical.PaymentLive.Allocations do
   """
 
   alias Backfill.Domains.Finance
+  alias Backfill.Finance.PaymentApplications
   alias BackfillWeb.Canonical.PaymentLive.Invoices
 
   def load(payment, payload, edges, opts) do
-    settlements =
-      Enum.filter(edges, fn edge ->
-        edge.source_document_id == payment.id and edge.edge_type == :settles and
-          edge.target_document_type == "invoice"
-      end)
+    references = PaymentApplications.references(payment, payload, edges)
 
-    references =
-      case settlements do
-        [] -> payload_references(payment, payload)
-        edges -> edge_references(edges)
-      end
+    ids =
+      for %{invoice_source_id: id} when is_binary(id) <- references,
+          into: %{},
+          do: {id, Invoices.uuid(id)}
 
-    ids = Map.new(references, fn {ref, _, _} -> {ref, Invoices.uuid(ref)} end)
     invoices = invoices_by_reference(ids, payment, opts)
 
-    Enum.map(references, fn {reference, amount, allocation_id} ->
-      invoice = Map.get(invoices, ids[reference] || reference)
-
-      %{
-        invoice_source_id: reference,
-        invoice: invoice,
-        amount: amount,
-        allocation_id: allocation_id
-      }
+    Enum.map(references, fn ref ->
+      id = ref.invoice_source_id
+      Map.put(ref, :invoice, Map.get(invoices, ids[id] || id))
     end)
   end
-
-  defp edge_references(edges) do
-    # Legacy payment links without an amount contribute zero in PaymentApplication.
-    for edge <- edges,
-        edge.metadata["application_status"] != "withdrawn",
-        edge.metadata["amount"] not in [nil, ""] do
-      {edge.target_document_id, edge.metadata["amount"], edge.metadata["allocation_id"]}
-    end
-  end
-
-  defp payload_references(payment, payload) do
-    metadata = payload["metadata"] || payment.metadata || %{}
-
-    case payload["allocations"] do
-      [_ | _] = allocations ->
-        for allocation <- allocations do
-          reference = allocation["invoice_id"]
-          amount = allocation["amount"] || get_in(metadata, ["allocations", reference])
-          {reference, amount, allocation["allocation_id"]}
-        end
-
-      _ ->
-        legacy_references(payment, metadata["allocations"])
-    end
-  end
-
-  defp legacy_references(_payment, allocations) when is_map(allocations) do
-    Enum.map(allocations, fn {reference, amount} -> {reference, amount, nil} end)
-  end
-
-  defp legacy_references(%{invoice_id: id, amount: amount}, _) when id not in [nil, ""],
-    do: [{id, amount, nil}]
-
-  defp legacy_references(_payment, _allocations), do: []
 
   defp invoices_by_reference(references, payment, opts) do
     ids = for {_, id} when not is_nil(id) <- references, do: id

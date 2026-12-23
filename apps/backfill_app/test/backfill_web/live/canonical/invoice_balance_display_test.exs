@@ -14,6 +14,7 @@ defmodule BackfillWeb.Canonical.InvoiceBalanceDisplayTest do
   alias Backfill.Domains.{Finance, Ledger, Procurement}
   alias Backfill.Finance.PaymentService
   alias Backfill.Inbound.Finance.CreditMemoWorkflow
+  alias BackfillWeb.Canonical.InvoiceLive.Views
 
   setup [:register_and_log_in_user]
 
@@ -176,22 +177,110 @@ defmodule BackfillWeb.Canonical.InvoiceBalanceDisplayTest do
              )
   end
 
+  test "invoice details preserve missing and explicit rates without deriving them from amounts" do
+    lines = [
+      %{"quantity" => "2", "amount" => "100"},
+      %{"quantity" => "1", "unit_amount" => "0", "amount" => "100"},
+      %{"quantity" => "2", "unit_amount" => "75", "amount" => "100"},
+      %{"quantity" => "1", "unit_amount" => "0", "amount" => "0"}
+    ]
+
+    assert Views.detail_line_items(lines) == lines
+  end
+
+  test "an unknown remaining balance does not hide a recorded payment", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    invoice =
+      create_canonical_invoice!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "api",
+          source_id: "inv-uncollectible-#{Ecto.UUID.generate()}",
+          document_type: "invoice",
+          document_number: "INV-UNCOLLECTIBLE",
+          approval_status: :approved,
+          payment_status: :uncollectible,
+          currency: "USD",
+          total_amount: Decimal.new("120"),
+          amount_paid: Decimal.new("50"),
+          document_date: @accounting_date,
+          effective_date: @accounting_date,
+          recorded_at: @recorded_at
+        },
+        tenant: tenant.id
+      )
+
+    {:ok, detail, _html} = live(conn, ~p"/invoices/#{invoice.id}")
+    assert has_element?(detail, "#invoice-summary-paid-row", "$50.00")
+    refute has_element?(detail, "#invoice-summary-balance-due-row")
+  end
+
+  test "amount-only imports show the open balance in the list and detail", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    invoice =
+      create_canonical_invoice!(
+        %{
+          tenant_id: tenant.id,
+          source_system: "api",
+          source_id: "inv-import-#{Ecto.UUID.generate()}",
+          document_type: "invoice",
+          document_number: "INV-IMPORT",
+          approval_status: :approved,
+          payment_status: :unpaid,
+          currency: "USD",
+          total_amount: Decimal.new("150"),
+          document_date: @accounting_date,
+          effective_date: @accounting_date,
+          recorded_at: @recorded_at
+        },
+        tenant: tenant.id
+      )
+
+    assert is_nil(invoice.balance_due)
+
+    assert {:ok, _version} =
+             Versioning.create_version(invoice, "invoice", tenant.id,
+               payload_map: %{
+                 "source_id" => invoice.source_id,
+                 "source_system" => invoice.source_system,
+                 "currency" => invoice.currency,
+                 "total_amount" => "150",
+                 "lines" => [
+                   %{
+                     "description" => "Item A",
+                     "quantity" => "1",
+                     "unit_amount" => "0",
+                     "amount" => "100"
+                   },
+                   %{"description" => "Item B", "quantity" => "2", "amount" => "50"}
+                 ]
+               }
+             )
+
+    {:ok, index, _html} = live(conn, ~p"/invoices?cols=document_number,balance_due")
+    assert has_element?(index, "#invoice-#{invoice.id}-balance_due", "$150.00")
+
+    {:ok, detail, _html} = live(conn, ~p"/invoices/#{invoice.id}")
+    assert has_element?(detail, "#invoice-summary-balance-due-row", "$150.00")
+  end
+
   # ── Balance display in detail pane ─────────────────────────────────────
 
   describe "invoice balance display in detail pane" do
     setup [:create_unpaid_invoice]
 
-    test "shows only Total for unpaid invoice (no Paid or Balance Due)", %{
+    test "shows Balance Due without a Paid row for unpaid invoices", %{
       conn: conn,
       invoice: invoice
     } do
-      {:ok, _view, html} = live(conn, ~p"/invoices/#{invoice.id}")
+      {:ok, view, _html} = live(conn, ~p"/invoices/#{invoice.id}")
 
-      # Total amount should be present
-      assert html =~ "500"
-      # "Paid" and "Balance Due" should NOT appear in the summary (amount_paid is 0/nil)
-      refute html =~ ~s(id="invoice-summary-paid-row")
-      refute html =~ ~s(id="invoice-summary-balance-due-row")
+      refute has_element?(view, "#invoice-summary-paid-row")
+      assert has_element?(view, "#invoice-summary-balance-due-row", "$500.00")
     end
 
     test "shows Paid and Balance Due after partial credit", %{

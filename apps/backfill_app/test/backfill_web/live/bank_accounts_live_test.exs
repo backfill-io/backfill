@@ -801,6 +801,17 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert transaction.transaction_type == "other"
       {:ok, view, _html} = live(conn, ~p"/banking/#{bank.id}/transactions/#{transaction.id}")
 
+      date = DateTime.to_date(transaction.posted_at)
+
+      register =
+        "/ledger/accounts/#{bank.gl_account_id}?from=banking&start_date=#{Date.add(date, -45)}&end_date=#{Date.add(date, 45)}"
+
+      assert has_element?(
+               view,
+               "#detail-pane a[href='#{register}'][target='_blank']",
+               "Compare with register"
+             )
+
       assert has_element?(
                view,
                "#detail-pane select[name='transaction_type'] option[value='expense'][selected]"

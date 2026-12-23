@@ -345,6 +345,39 @@ defmodule Backfill.Assistant.CommandsTest do
     assert {:ok, _} = Commands.approve(ctx.actor, updated.id, updated.digest)
   end
 
+  test "returning to an earlier edit saves and posts that edit", ctx do
+    {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
+    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+
+    amounts = fn payload, amount ->
+      Map.update!(payload, "lines", fn [debit, credit] ->
+        [%{debit | "debit_amount" => amount}, %{credit | "credit_amount" => amount}]
+      end)
+    end
+
+    saved =
+      Enum.reduce(~w(200 300 200 300 200), proposal, fn amount, current ->
+        payload = amounts.(current.payload, amount)
+
+        assert {:ok, saved} =
+                 Commands.revise_journal(ctx.actor, current.id, current.digest, payload)
+
+        assert journal_debits(ctx.actor, saved.result["document_id"]) == [amount]
+        saved
+      end)
+
+    assert {:ok, posted} = Commands.approve(ctx.actor, saved.id, saved.digest)
+    assert journal_debits(ctx.actor, posted.result["document_id"]) == ["200"]
+  end
+
+  defp journal_debits(actor, id) do
+    entry =
+      Ledger.read_one_journal_entry!(id, Keyword.put(Assistant.opts(actor), :load, [:lines]))
+
+    for %{debit_amount: %Decimal{} = amount} <- entry.lines,
+        do: amount |> Decimal.normalize() |> Decimal.to_string(:normal)
+  end
+
   test "viewer cannot draft accounting records", ctx do
     {user, tenant, membership} =
       AccountsFixtures.user_with_tenant_fixture(%{tenant: ctx.actor.tenant, role: :viewer})

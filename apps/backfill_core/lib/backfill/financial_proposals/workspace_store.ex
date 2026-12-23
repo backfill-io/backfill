@@ -151,6 +151,10 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   def request(actor, id), do: Repo.one!(from(r in own(Request, actor), where: r.id == ^id))
 
+  @doc "Follow a key that resumed an earlier execution back to its frozen decision."
+  def original(actor, %Request{approval: %{"resumes" => id}}), do: request(actor, id)
+  def original(_, request), do: request
+
   # Keep only hashes of keys and input. Replays resolve the current state,
   # including any later per-item receipts, after authorization.
   def once(actor, operation, id, params, key, action)

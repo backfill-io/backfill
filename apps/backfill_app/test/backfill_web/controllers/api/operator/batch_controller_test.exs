@@ -177,6 +177,55 @@ defmodule BackfillWeb.Api.Operator.BatchControllerTest do
     assert Ledger.list_journal_entries!(ctx.opts) == []
   end
 
+  test "an interrupted execution can finish after its key is lost", ctx do
+    batch = create(ctx, [ctx.change, ctx.change, ctx.change])
+    id = batch["id"]
+    path = "/" <> id
+    [first, second, unselected] = Enum.map(batch["items"], & &1["id"])
+    select = %{"revision" => batch["revision"], "ids" => [first, second]}
+    cmd = Map.put(select, "fingerprint", preview(ctx, batch, select)["fingerprint"])
+
+    check = fn ->
+      if Process.put(:approved_item, true), do: {:error, :unauthorized}, else: :ok
+    end
+
+    assert {:error, :unauthorized} = Workspace.execute(ctx.actor, id, cmd, "lost", check)
+    saved = json_response(get(auth(ctx.token), @path <> path), 200)
+    assert saved["resume"] == cmd
+
+    # Only the owner's saved decision can continue, whatever the key.
+    for changed <- [
+          %{cmd | "ids" => [second]},
+          %{cmd | "ids" => [first, second, unselected]},
+          %{cmd | "revision" => saved["revision"]},
+          %{cmd | "fingerprint" => String.duplicate("0", 64)}
+        ] do
+      assert json_response(post_json(ctx.token, path <> "/execute", changed, "new"), 409)
+    end
+
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.actor.tenant})
+    assert {:error, :stale_proposal} = Workspace.execute(other, id, cmd, "new")
+    assert [_] = Ledger.list_journal_entries!(ctx.opts)
+
+    done = json_response(post_json(ctx.token, path <> "/execute", saved["resume"], "new"), 200)
+    refute Map.has_key?(done, "resume")
+    assert Enum.map(done["items"], & &1["status"]) == ~w(applied applied pending_review)
+
+    for key <- ["new", "lost"] do
+      assert json_response(post_json(ctx.token, path <> "/execute", cmd, key), 200) == done
+    end
+
+    assert length(Ledger.list_journal_entries!(ctx.opts)) == 2
+    assert json_response(post_json(ctx.token, path <> "/execute", cmd, "later"), 409)
+
+    dismiss = %{
+      "revision" => done["revision"],
+      "changes" => [%{"action" => "dismiss", "id" => unselected}]
+    }
+
+    assert json_response(post_json(ctx.token, path <> "/changes", dismiss, "dismiss"), 200)
+  end
+
   test "a disconnect after a committed item leaves an exact resumable selection", ctx do
     batch = create(ctx, [ctx.change, ctx.change])
     id = batch["id"]

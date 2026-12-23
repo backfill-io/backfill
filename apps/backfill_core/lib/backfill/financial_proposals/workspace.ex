@@ -237,10 +237,7 @@ defmodule Backfill.FinancialProposals.Workspace do
         authorize
       )
       when map_size(params) == 3 do
-    with {:ok, request} <-
-           run(actor, fn actor ->
-             Store.once(actor, "execute", id, params, key, &reserve(actor, id, params, &1))
-           end),
+    with {:ok, request} <- run(actor, &decide(&1, id, params, key)),
          :ok <- resume(actor, request, authorize) do
       show(actor, id)
     end
@@ -248,7 +245,28 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   def execute(_, _, _, _, _), do: @invalid
 
+  defp decide(actor, id, params, key) do
+    reserve = &reserve(actor, id, params, &1)
+
+    with {:ok, request} <- Store.once(actor, "execute", id, params, key, reserve),
+         do: {:ok, Store.original(actor, request)}
+  end
+
+  # A client can lose its key while an execution is unfinished. The owner may
+  # continue that exact decision under a new key, never approve a different one.
   defp reserve(actor, id, params, request_id) do
+    case Store.batch(actor, id, true) do
+      {:ok, %{execution_id: open} = batch} when is_binary(open) ->
+        if Store.request(actor, open).approval["selection"] == params,
+          do: {:ok, batch, %{"resumes" => open}},
+          else: @stale
+
+      _ ->
+        approve(actor, id, params, request_id)
+    end
+  end
+
+  defp approve(actor, id, params, request_id) do
     with {:ok, batch} <- editable(actor, id, params["revision"]),
          %{"selection" => ^params} = approval <- batch.preview,
          true <- approval["expires"] > System.system_time(:second),

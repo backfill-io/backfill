@@ -17,9 +17,11 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
   alias Backfill.Domains.{Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
+  alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
+  alias Backfill.Privacy.Deletion
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
   alias Backfill.Test.TenantRecords
-  alias Backfill.Workers.RunPoliciesWorker
+  alias Backfill.Workers.{RunPoliciesWorker, TenantDeletionCleanupWorker}
 
   @moduletag sandbox_isolation: "REPEATABLE READ", tmp_dir: true
 
@@ -397,6 +399,72 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
     assert {:ok, [%{id: ^id}]} = Workspace.inbox(other)
     assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
+  end
+
+  test "deleting an account removes its private batches and returns claimed submissions", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    submission = stage!(ctx, request(ctx, :invoice))
+
+    own = fn number ->
+      request(ctx, :invoice)
+      |> Map.delete("batch_id")
+      |> put_in(["payload", "document_number"], number)
+      |> Map.put("evidence", [file("own.pdf", "application/pdf", "%PDF-1.7\n#{number}\n%%EOF")])
+    end
+
+    {batch, claimed} =
+      claim!(owner, [
+        %{"action" => "include", "id" => submission.id},
+        own.("APPLIED-1"),
+        own.("DRAFT-1"),
+        own.("DISMISSED-1")
+      ])
+
+    [_, applied, draft, dismissed] = claimed.items
+    selected = %{"revision" => claimed.revision, "ids" => [applied.id]}
+    {:ok, preview} = Workspace.preview(owner, batch.id, selected)
+    execute = Map.put(selected, "fingerprint", preview.fingerprint)
+    {:ok, done} = Workspace.execute(owner, batch.id, execute, "execute")
+    drop = [%{"action" => "dismiss", "id" => dismissed.id}]
+    edit = %{"revision" => done.revision, "changes" => drop}
+    {:ok, _} = Workspace.changes(owner, batch.id, edit, "dismiss")
+    {kept, _} = claim!(other, [own.("OTHER-1")])
+
+    uploads = fn -> Repo.with_tenant(ctx.tenant.id, fn -> Repo.all(Upload) end) end
+    before = Map.new(uploads.(), &{&1.id, &1.storage_path})
+
+    private =
+      for item <- [draft, dismissed] do
+        [ref] = Finance.get_proposal!(item.id, ctx.opts).evidence["attachments"]
+        ref["id"]
+      end
+
+    assert :ok = Deletion.delete_private_user_data(owner.user.id)
+
+    remaining = Finance.list_proposals!(FinancialProposals.opts(other)) |> Enum.map(& &1.id)
+    assert submission.id in remaining and applied.id in remaining
+    refute draft.id in remaining or dismissed.id in remaining
+    assert MapSet.new(uploads.(), & &1.id) == MapSet.new(Map.keys(before) -- private)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      assert [%{id: id}] = Repo.all(Batch)
+      assert id == kept.id
+      assert Repo.all(Request) |> Enum.all?(&(&1.owner_id == other.user.id))
+    end)
+
+    # The file cleanup is queued with the row deletion and leaves company files.
+    assert [job] = all_enqueued(worker: TenantDeletionCleanupWorker)
+    assert :ok = TenantDeletionCleanupWorker.perform(job)
+
+    for {id, key} <- before do
+      assert match?({:ok, _}, Storage.get_upload(key)) == id not in private
+    end
+
+    # Another reviewer can act on the released submission straight away.
+    assert {:ok, [%{id: released}]} = Workspace.inbox(other)
+    assert released == submission.id
+    assert {:ok, _} = FinancialProposals.approve(other, submission.id, submission.digest)
   end
 
   test "a later invalid edit rolls back only that edit's uploaded evidence", ctx do

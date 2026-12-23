@@ -113,6 +113,26 @@ defmodule BackfillWeb.AccountSettingsLiveTest do
       assert recycle(conn) |> get(~p"/log-in") |> html_response(200)
     end
 
+    test "a member can delete their account and the company stays", %{
+      conn: conn,
+      tenant: tenant,
+      user: owner
+    } do
+      {member, _} = Backfill.AccountsFixtures.add_user_to_tenant(tenant, role: :member)
+      {:ok, view, _html} = conn |> recycle() |> log_in_user(member) |> live(~p"/account")
+      view |> element("button", "Delete Account") |> render_click()
+      Backfill.Repo.clear_tenant()
+
+      view
+      |> form("form[phx-submit='confirm_delete_account']", %{confirmation_email: member.email})
+      |> render_submit()
+
+      assert_redirect(view, ~p"/log-in")
+      refute Accounts.get_user(member.id)
+      assert Accounts.get_user(owner.id)
+      assert {:ok, _} = Tenants.get_tenant(tenant.id)
+    end
+
     test "modal can be closed", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/account")
 

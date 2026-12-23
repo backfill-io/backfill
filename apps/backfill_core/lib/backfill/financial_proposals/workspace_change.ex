@@ -113,7 +113,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     with true <- Store.uuid?(id) and id not in ids,
          {:ok, [%{origin: :api, status: :draft} = p]} <- Store.items(actor, [id], true),
          true <- allowed?(actor, p.kind),
-         false <- Store.claimed?(actor, p) do
+         :ok <- Store.take_claim(actor, p) do
       {:ok, ids ++ [id]}
     else
       _ -> @invalid

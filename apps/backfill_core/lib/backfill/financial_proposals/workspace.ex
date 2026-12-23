@@ -338,7 +338,7 @@ defmodule Backfill.FinancialProposals.Workspace do
   defp apply_once(actor, batch, req, id, action) do
     cond do
       Map.has_key?(req.receipts, id) -> {:ok, :done}
-      batch.execution_id != req.id -> @stale
+      batch.execution_id != req.id or id not in batch.item_ids -> @stale
       true -> action.(actor, batch, req)
     end
   end

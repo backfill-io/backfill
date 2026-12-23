@@ -102,18 +102,59 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
     )
   end
 
-  # Call under the proposal row lock. The submitted batch_id is a label, and
-  # checking only this owner's batches would let two reviewers claim one item.
-  # A claim lapses if its owner can no longer review the item. Should they
-  # return, the row lock, status and digest still allow only one approval.
+  defp claims(actor, id) do
+    from(b in Batch, where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids)
+  end
+
   def claimed?(actor, %{id: id, kind: kind}) do
-    from(b in Batch,
-      where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids,
-      distinct: true,
-      select: b.owner_id
-    )
+    from(b in claims(actor, id), distinct: true, select: b.owner_id)
     |> Repo.all()
     |> Enum.any?(&FinancialProposals.reviewer?(actor.tenant.id, &1, kind))
+  end
+
+  # Inclusion holds the proposal lock until the new batch is saved. Another
+  # reviewer may hold their batch lock and be waiting for this same proposal.
+  # Refuse the transfer if any batch is busy, avoiding a lock-order inversion.
+  def take_claim(actor, %{id: id, kind: kind}) do
+    query = claims(actor, id)
+    previous = Repo.all(from(b in query, lock: "FOR UPDATE SKIP LOCKED"))
+
+    if length(previous) == Repo.aggregate(query, :count) and
+         not Enum.any?(
+           previous,
+           &FinancialProposals.reviewer?(actor.tenant.id, &1.owner_id, kind)
+         ) do
+      Enum.each(previous, &release(&1, id))
+    else
+      {:error, :claimed}
+    end
+  end
+
+  defp release(batch, id) do
+    save(batch,
+      item_ids: List.delete(batch.item_ids, id),
+      revision: batch.revision + 1,
+      outcomes: Map.delete(batch.outcomes, id),
+      preview: nil,
+      execution_id: remaining_execution(batch, id)
+    )
+  end
+
+  # Retire an interrupted decision covering the transferred draft. Its
+  # receipts stay on the original request and committed items stay in place.
+  defp remaining_execution(%Batch{execution_id: nil}, _), do: nil
+
+  defp remaining_execution(batch, id) do
+    order =
+      Repo.one(
+        from(r in Request,
+          where: r.tenant_id == ^batch.tenant_id and r.owner_id == ^batch.owner_id,
+          where: r.batch_id == ^batch.id and r.id == ^batch.execution_id,
+          select: r.approval["order"]
+        )
+      )
+
+    if is_list(order) and id not in order, do: batch.execution_id
   end
 
   def editable_item?(actor, id) do

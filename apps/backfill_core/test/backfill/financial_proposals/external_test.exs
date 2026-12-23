@@ -375,14 +375,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
     first = stage!(ctx, request(ctx, :invoice))
 
-    second =
-      stage!(
-        ctx,
-        ctx
-        |> request(:invoice)
-        |> rescan()
-        |> put_in(["payload", "document_number"], "STUDIO-18")
-      )
+    second = second_invoice!(ctx)
 
     claim!(ctx.reviewer, for(p <- [first, second], do: %{"action" => "include", "id" => p.id}))
     end_access(:deactivated, ctx.tenant, ctx.reviewer)
@@ -391,6 +384,135 @@ defmodule Backfill.FinancialProposals.ExternalTest do
              FinancialProposals.approve(other, first.id, first.digest)
 
     assert {:ok, %{status: :dismissed}} = FinancialProposals.dismiss(other, second.id)
+  end
+
+  test "reclaiming an interrupted approval retires the old decision and keeps completed work",
+       ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    first = stage!(ctx, request(ctx, :invoice))
+    draft = second_invoice!(ctx)
+
+    {_, batch} =
+      claim!(owner, for(p <- [first, draft], do: %{"action" => "include", "id" => p.id}))
+
+    original = preview!(owner, batch, [first.id, draft.id])
+
+    assert {:error, :unauthorized} =
+             Workspace.execute(owner, batch.id, original, "approve", fn ->
+               if Finance.get_proposal!(first.id, ctx.opts).status == :complete,
+                 do: {:error, :unauthorized},
+                 else: :ok
+             end)
+
+    assert {:ok, %{resume: ^original} = interrupted} = Workspace.show(owner, batch.id)
+    assert {:ok, evidence} = Workspace.evidence(owner, batch.id, draft.id)
+    before = financial_state(ctx)
+    assert [_] = before.invoices
+    user = end_access(:deactivated, ctx.tenant, owner)
+    {_, replacement} = claim!(other, [%{"action" => "include", "id" => draft.id}])
+    decision = preview!(other, replacement, [draft.id])
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    for key <- ["approve", "retry"] do
+      assert {:error, :stale_proposal} = Workspace.execute(owner, batch.id, original, key)
+    end
+
+    assert {:ok, old} = Workspace.show(owner, batch.id)
+    assert old.revision > interrupted.revision
+    assert [%{status: "applied"} = posted] = old.items
+    assert posted.id == first.id
+    refute Map.has_key?(old, :resume)
+    assert {:error, :not_found} = Workspace.evidence(owner, batch.id, draft.id)
+    assert {:ok, ^evidence} = Workspace.evidence(other, replacement.id, draft.id)
+    assert financial_state(ctx) == before
+
+    assert {:ok, %{items: [%{status: "applied"}]} = result} =
+             Workspace.execute(other, replacement.id, decision, "post")
+
+    assert Finance.get_proposal!(draft.id, ctx.opts).approved_by_id == other.user.id
+    after_posting = financial_state(ctx)
+    assert [_, _] = after_posting.invoices
+    assert {:ok, ^result} = Workspace.execute(other, replacement.id, decision, "post")
+    assert financial_state(ctx) == after_posting
+  end
+
+  test "a returning reviewer cannot preview, edit or dismiss another reviewer's claim", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    draft = stage!(ctx, request(ctx, :invoice))
+    include = %{"action" => "include", "id" => draft.id}
+    {_, batch} = claim!(owner, [include])
+    original = preview!(owner, batch, [draft.id])
+    user = end_access(:deactivated, ctx.tenant, owner)
+    {_, replacement} = claim!(other, [include])
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    assert {:ok, %{items: []} = old} = Workspace.show(owner, batch.id)
+    assert {:error, :stale_proposal} = Workspace.execute(owner, old.id, original, "stale")
+    selected = %{"revision" => old.revision, "ids" => [draft.id]}
+    assert {:error, :invalid_selection} = Workspace.preview(owner, old.id, selected)
+
+    for change <- [
+          include,
+          %{"action" => "dismiss", "id" => draft.id},
+          %{"action" => "set_invoice_accounts", "id" => draft.id, "account_ids" => [ctx.income]}
+        ] do
+      edit = %{"revision" => old.revision, "changes" => [change]}
+      assert {:error, _} = Workspace.changes(owner, old.id, edit, Ecto.UUID.generate())
+    end
+
+    assert {:ok, ^replacement} = Workspace.show(other, replacement.id)
+    assert_pending(ctx, draft)
+  end
+
+  test "a failed inclusion leaves the original batch and preview intact", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    draft = stage!(ctx, request(ctx, :invoice))
+    include = %{"action" => "include", "id" => draft.id}
+    {_, batch} = claim!(owner, [include])
+    original = preview!(owner, batch, [draft.id])
+    user = end_access(:deactivated, ctx.tenant, owner)
+
+    {:ok, target} = Workspace.create(other, %{"title" => "Review"}, "new")
+    invalid = %{"revision" => target.revision, "changes" => [include, include]}
+    assert {:error, :invalid_proposal} = Workspace.changes(other, target.id, invalid, "duplicate")
+    assert {:ok, ^target} = Workspace.show(other, target.id)
+
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+    assert {:ok, ^batch} = Workspace.show(owner, batch.id)
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(owner, batch.id, original, "x")
+  end
+
+  test "transferring an unselected draft leaves an unrelated execution resumable", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    first = stage!(ctx, request(ctx, :invoice))
+    draft = second_invoice!(ctx)
+
+    {_, batch} =
+      claim!(owner, for(p <- [first, draft], do: %{"action" => "include", "id" => p.id}))
+
+    original = preview!(owner, batch, [first.id])
+
+    assert {:error, :unauthorized} =
+             Workspace.execute(owner, batch.id, original, "approve", fn ->
+               {:error, :unauthorized}
+             end)
+
+    user = end_access(:deactivated, ctx.tenant, owner)
+    claim!(other, [%{"action" => "include", "id" => draft.id}])
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    assert {:ok, %{resume: ^original}} = Workspace.show(owner, batch.id)
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(owner, batch.id, original, "retry")
+
+    assert_pending(ctx, draft)
   end
 
   test "an owner who returns cannot approve what another reviewer already posted", ctx do
@@ -605,6 +727,19 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     refute Map.has_key?(remote, "payload")
     refute Map.has_key?(remote, "evidence")
+  end
+
+  defp second_invoice!(ctx) do
+    stage!(
+      ctx,
+      ctx |> request(:invoice) |> rescan() |> put_in(["payload", "document_number"], "STUDIO-18")
+    )
+  end
+
+  defp preview!(actor, batch, ids) do
+    selected = %{"revision" => batch.revision, "ids" => ids}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(actor, batch.id, selected)
+    Map.put(selected, "fingerprint", preview.fingerprint)
   end
 
   defp claim!(actor, changes) do

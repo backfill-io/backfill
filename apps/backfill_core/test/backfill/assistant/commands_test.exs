@@ -4,11 +4,13 @@ defmodule Backfill.Assistant.CommandsTest do
   use Backfill.DataCase, async: false
 
   use Oban.Testing, repo: Backfill.Repo
+  import Ecto.Query, only: [from: 2]
   alias Backfill.{AccountsFixtures, Actor, Assistant, Repo, Tenants, TenantsFixtures}
   alias Backfill.Assistant.{Attachments, Commands, FinanceInbox}
   alias Backfill.Domains.Assistant, as: Store
   alias Backfill.Domains.{Finance, Import, Inbox, Ledger, Workflow}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
+  alias Backfill.Resources.Assistant.Proposal
   alias Backfill.Workers.RunPoliciesWorker
 
   setup do
@@ -231,6 +233,104 @@ defmodule Backfill.Assistant.CommandsTest do
                %{ctx.turn | tool_index: 2},
                nil
              )
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "a payment cannot be received into Accounts Receivable", ctx do
+    invoice = posted_invoice(ctx)
+    receivable = Enum.find(ctx.accounts, &(&1.slot == "ar"))
+    assert receivable.active and receivable.type == "asset"
+
+    payment = %{
+      "invoice_id" => invoice.id,
+      "amount" => "40",
+      "currency" => "USD",
+      "payment_date" => "2026-09-16",
+      "deposit_account_id" => receivable.id
+    }
+
+    assert {:error, :invalid_payment} =
+             Commands.prepare(ctx.actor, :payment, payment, %{ctx.turn | tool_index: 1}, nil)
+
+    refute Enum.any?(
+             Inbox.list_tasks!(Assistant.opts(ctx.actor)),
+             &(&1.task_type == :payment_review)
+           )
+
+    # Drafts saved before this check must not post on approval either.
+    assert {:ok, draft} =
+             Commands.prepare(
+               ctx.actor,
+               :payment,
+               %{payment | "deposit_account_id" => ctx.cash.id},
+               %{ctx.turn | tool_index: 1},
+               nil
+             )
+
+    digest = Commands.digest(payment)
+
+    Repo.with_tenant(ctx.actor.tenant.id, fn ->
+      from(p in Proposal, where: p.id == ^draft.proposal_id)
+      |> Repo.update_all(set: [payload: payment, digest: digest])
+    end)
+
+    assert {:error, :invalid_payment} =
+             Commands.approve(ctx.actor, draft.proposal_id, digest)
+
+    assert Finance.list_canonical_payments!(Assistant.opts(ctx.actor)) == []
+    unpaid = Finance.get_canonical_invoice!(invoice.id, Assistant.opts(ctx.actor))
+    assert Decimal.equal?(Assistant.invoice_balance(unpaid), "100")
+    assert Inbox.get_task!(draft.result["task_id"], Assistant.opts(ctx.actor)).status == :open
+  end
+
+  defp posted_invoice(ctx) do
+    opts = Assistant.opts(ctx.actor)
+
+    customer =
+      Finance.create_canonical_customer!(
+        %{
+          tenant_id: ctx.actor.tenant.id,
+          canonical: %{
+            "source_system" => "manual",
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Studio"
+          }
+        },
+        opts
+      )
+
+    input = %{
+      "customer_id" => customer.id,
+      "currency" => "USD",
+      "document_date" => "2026-09-16",
+      "due_date" => "2026-10-16",
+      "lines" => [
+        %{
+          "description" => "Consulting",
+          "account_id" => Enum.find(ctx.accounts, &(&1.type == "revenue")).id,
+          "quantity" => "1",
+          "unit_price" => "100",
+          "tax_amount" => "0"
+        }
+      ]
+    }
+
+    {:ok, draft} = Commands.prepare(ctx.actor, :invoice, input, ctx.turn, nil)
+    invoice = Finance.get_canonical_invoice!(draft.result["document_id"], opts)
+
+    {:ok, invoice} =
+      InvoiceWorkflow.post(ctx.actor.tenant, invoice,
+        actor: ctx.actor,
+        reactor_async?: false,
+        actor_provenance: [
+          surface: :ui,
+          action: :post,
+          idempotency_key: Ecto.UUID.generate(),
+          executor_id: "AssistantTest"
+        ]
+      )
+
+    invoice
   end
 
   test "editing invalidates old approval and posts the revised journal", ctx do

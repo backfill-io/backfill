@@ -20,6 +20,7 @@ defmodule BackfillWeb.Api.Payments.Controller do
   alias Backfill.Contracts.Surface.Payment, as: Contract
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.PaymentWorkflow
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Resources.Finance.Payment
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.Payments.Params, as: PaymentsControllerParams
@@ -327,6 +328,9 @@ defmodule BackfillWeb.Api.Payments.Controller do
       :error -> unclassified_payment_mutation_error(reason)
     end
   end
+
+  defp unclassified_payment_mutation_error(%PeriodLock.PeriodClosedError{} = error),
+    do: {:error, error}
 
   defp unclassified_payment_mutation_error(reason) when reason in @payment_conflict_errors do
     payment_conflict_error()

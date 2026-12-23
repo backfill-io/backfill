@@ -125,8 +125,10 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
 
     request(client, "/v1/payments", %{payment | "allocations" => []}) |> json_response(403)
 
-    request(client, "/v1/payments", %{payment | "deposit_to_account_id" => ctx.chart["expense"]})
-    |> json_response(403)
+    for slot <- ["expense", "ar"] do
+      request(client, "/v1/payments", %{payment | "deposit_to_account_id" => ctx.chart[slot]})
+      |> json_response(403)
+    end
 
     request(client, "/v1/payments", payment) |> json_response(201)
   end

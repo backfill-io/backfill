@@ -20,6 +20,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
   alias Backfill.Privacy.Deletion
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
+  alias Backfill.Resources.Finance.Proposal
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.{RunPoliciesWorker, TenantDeletionCleanupWorker}
 
@@ -190,6 +191,30 @@ defmodule Backfill.FinancialProposals.ExternalTest do
              submit(ctx.client, put_in(command, ["payload", "amount"], "1"))
 
     assert_pending(ctx, draft)
+    assert financial_state(ctx) == before
+  end
+
+  test "a payment proposed by a person cannot be received into receivables", ctx do
+    [receivables] = Ledger.get_account_by_slot!("ar", ctx.opts)
+    payment = request(ctx, :payment)["payload"]
+    wrong = Map.put(payment, "deposit_account_id", receivables.id)
+    opts = [idempotency_key: Ecto.UUID.generate()]
+
+    assert {:error, :invalid_payment} =
+             FinancialProposals.submit(ctx.reviewer, :record_payment, wrong, opts)
+
+    # Drafts saved before this check must not post on approval either.
+    assert {:ok, draft} = FinancialProposals.submit(ctx.reviewer, :record_payment, payment, opts)
+    digest = FinancialProposals.digest(wrong)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      Repo.get!(Proposal, draft.id)
+      |> Ecto.Changeset.change(payload: wrong, digest: digest)
+      |> Repo.update!()
+    end)
+
+    before = financial_state(ctx)
+    assert {:error, :invalid_payment} = FinancialProposals.approve(ctx.reviewer, draft.id, digest)
     assert financial_state(ctx) == before
   end
 

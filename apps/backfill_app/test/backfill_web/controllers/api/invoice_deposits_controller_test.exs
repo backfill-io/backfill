@@ -170,6 +170,18 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
     assert count_payments(ctx) == 1
   end
 
+  test "a bank account linked to receivables cannot settle an invoice", ctx do
+    ar = ctx.accounts["ar"].id
+
+    %{num_rows: 1} =
+      Repo.with_tenant(ctx.tenant.id, fn ->
+        Repo.query!("UPDATE finance_bank_accounts SET gl_account_id = $1", [Ecto.UUID.dump!(ar)])
+      end)
+
+    submit(ctx, %{ctx.payload | "deposit_to_account_id" => ar}) |> json_response(409)
+    assert count_payments(ctx) == 0
+  end
+
   test "malformed commands and missing request identity have no effect", ctx do
     submit(ctx, ctx.payload, nil) |> json_response(400)
 

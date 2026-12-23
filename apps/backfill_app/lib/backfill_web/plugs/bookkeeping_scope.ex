@@ -130,6 +130,7 @@ defmodule BackfillWeb.Plugs.BookkeepingScope do
   defp uuid?(id), do: is_binary(id) and Ecto.UUID.cast(id) == {:ok, id}
 
   # Validate the complete selection in one tenant-scoped query before any writes.
+  # A payment received into receivables would debit and credit the same account.
   defp accounts?(actor, rows, field, type) do
     ids = rows |> Enum.map(&Map.get(&1, field)) |> Enum.uniq()
 
@@ -139,7 +140,7 @@ defmodule BackfillWeb.Plugs.BookkeepingScope do
            |> filter(id in ^ids and active == true)
            |> Ash.read(actor: actor, tenant: actor.tenant.id) do
       length(accounts) == length(ids) and
-        (is_nil(type) or Enum.all?(accounts, &(&1.type == type)))
+        (is_nil(type) or Enum.all?(accounts, &(&1.type == type and &1.slot != "ar")))
     else
       _ -> false
     end

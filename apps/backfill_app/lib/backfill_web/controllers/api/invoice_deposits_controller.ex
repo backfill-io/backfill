@@ -194,7 +194,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
 
   defp check_bank(bank, gl) do
     if bank.status == :active and bank.currency == "USD" and bank.gl_account_id == gl.id and
-         gl.type == "asset" and gl.active do
+         gl.type == "asset" and gl.slot != "ar" and gl.active do
       :ok
     else
       conflict("Select the active USD bank account and its linked asset account")

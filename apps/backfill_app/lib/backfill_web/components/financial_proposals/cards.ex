@@ -40,8 +40,6 @@ defmodule BackfillWeb.FinancialProposals.Cards do
           <.link navigate={"/invoices/#{@proposal.result["document_id"]}"} class="link text-sm">Open draft invoice</.link>
         <% kind when kind in [:invoice_import, :payment] -> %>
           <.review_details proposal={@proposal} accounts={@accounts} />
-        <% kind when kind in [:bank_deposit, :bank_category] -> %>
-          <.bank_details proposal={@proposal} accounts={@accounts} />
         <% :invoice_extraction -> %>
           <p class="text-sm">
             Invoice {@proposal.result["invoice_number"] || "—"} · line total {@proposal.result["line_subtotal"]}
@@ -176,38 +174,6 @@ defmodule BackfillWeb.FinancialProposals.Cards do
   end
 
   attr(:proposal, :map, required: true)
-  attr(:accounts, :map, required: true)
-
-  # Bank changes are only ever staged and approved inside a batch.
-  defp bank_details(assigns) do
-    payload = assigns.proposal.payload
-    account_id = payload["deposit_to_account_id"] || payload["expense_account_id"]
-
-    assigns =
-      assigns
-      |> assign(:payload, payload)
-      |> assign(:account, Map.get(assigns.accounts, account_id, account_id))
-      |> assign(:invoice_id, payload["invoice_id"] || assigns.proposal.result["invoice_id"])
-
-    ~H"""
-    <div class="space-y-2 break-words text-sm">
-      <div class="flex flex-wrap justify-between gap-2 font-medium">
-        <span>{@account}</span>
-        <span class="tabular-nums">{@payload["currency"]} {@payload["amount"]}</span>
-      </div>
-      <p class="text-xs text-base-content/60">Bank date {String.slice(@payload["posted_at"], 0, 10)}</p>
-      <.link :if={@invoice_id} navigate={~p"/invoices/#{@invoice_id}"} class="link">View invoice</.link>
-      <p :if={@proposal.kind == :bank_category} class="text-xs text-base-content/60">
-        Saving a category leaves the withdrawal pending for posting.
-      </p>
-      <p :if={@proposal.status == :draft} class="text-xs text-base-content/70">
-        Approve this change from its batch.
-      </p>
-    </div>
-    """
-  end
-
-  attr(:proposal, :map, required: true)
 
   def evidence(assigns) do
     ~H"""
@@ -239,7 +205,5 @@ defmodule BackfillWeb.FinancialProposals.Cards do
   defp label(:payment), do: "Payment review"
   defp label(:category), do: "Suggested category"
   defp label(:bank_categorization), do: "Bank transaction categories"
-  defp label(:bank_deposit), do: "Bank deposit"
-  defp label(:bank_category), do: "Bank category"
   defp label(:invoice_extraction), do: "Invoice review updated"
 end

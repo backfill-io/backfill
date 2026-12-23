@@ -6,7 +6,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
 
   alias Backfill.Domains.Ledger
   alias Backfill.FinancialProposals
-  alias BackfillWeb.FinancialProposals.Cards
+  alias BackfillWeb.FinancialProposals.{Cards, Details}
   alias BackfillWeb.Helpers.DimensionLoader
 
   @impl true
@@ -86,7 +86,9 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
             <Cards.evidence proposal={@proposal} />
           </div>
         <% else %>
-          <div class="px-6 py-4">
+          <Details.details :if={@proposal.kind in [:payment, :invoice_import, :bank_deposit, :bank_category]}
+            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} />
+          <div :if={@proposal.kind not in [:payment, :invoice_import, :bank_deposit, :bank_category]} class="px-6 py-4">
             <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
           </div>
         <% end %>

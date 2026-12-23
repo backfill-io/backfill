@@ -43,13 +43,13 @@ defmodule BackfillWeb.FinancialProposals.ReviewTest do
     conn = log_in_user(conn, user, tenant, membership)
 
     for {item, title, amount} <-
-          Enum.zip([items, ["Bank deposit", "Bank category"], ["40.00", "-16.50"]]) do
+          Enum.zip([items, ["Bank deposit", "Bank category"], ["$40.00", "-$16.50"]]) do
       {:ok, view, _} = live(conn, "/inbox/proposals/#{item.id}")
       card = "#inbox-detail-pane[data-split='true'] #proposal-#{item.id}"
       assert has_element?(view, "#inbox-table")
       assert has_element?(view, card, title)
       assert has_element?(view, card, amount)
-      assert has_element?(view, card, "2026-11-13")
+      assert has_element?(view, card, "Nov 13, 2026")
       refute has_element?(view, "#{card} button")
 
       # Filtering the list keeps the proposal open beside it.
@@ -123,6 +123,9 @@ defmodule BackfillWeb.FinancialProposals.ReviewTest do
 
     {:ok, inbox, _} = live(conn, "/inbox/#{proposal.result["task_id"]}?type=drafts")
     assert has_element?(inbox, "#inbox-detail-pane #{card}", "Service customer")
+    assert has_element?(inbox, card, "$40.00")
+    assert has_element?(inbox, "#{card} dl", ~r/Balance before\s+\$100.00/)
+    assert has_element?(inbox, "#{card} dl", ~r/Balance after\s+\$60.00/)
     inbox |> element(approve) |> render_click()
 
     assert has_element?(inbox, card, "Payment recorded")

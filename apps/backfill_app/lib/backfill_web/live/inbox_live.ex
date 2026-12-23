@@ -169,7 +169,7 @@ defmodule BackfillWeb.InboxLive do
     ~H"""
     <div id="assistant-page-context" phx-hook="AssistantContext" data-assistant-context data-type={if @detail_source == :bank_transaction, do: "bank_transaction", else: "inbox_task"} data-id={@detail && @detail.id || ""}></div>
     <ListPageLayout.list_page_layout
-      title={@page_title}
+      title="Finance Inbox"
       total_count={@total_count}
       selected_count={MapSet.size(@selected_ids)}
       show_detail={@detail != nil or @open_proposal != nil}

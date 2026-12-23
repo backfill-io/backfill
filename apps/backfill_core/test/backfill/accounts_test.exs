@@ -435,6 +435,30 @@ defmodule Backfill.AccountsTest do
       # Tenant3 should still exist (had another admin)
       assert {:ok, _} = Backfill.Tenants.get_tenant(tenant3.id)
     end
+
+    for role <- [:viewer, :member, :admin] do
+      test "deletes a #{role} from every shared company without a leftover tenant scope" do
+        role = unquote(role)
+        {owner, tenant, _, _} = user_with_role_fixture(:admin)
+        {other_owner, other_tenant, _, _} = user_with_role_fixture(:admin)
+        {user, _} = add_user_to_tenant(tenant, role: role)
+        create_membership!(user, other_tenant.id, role)
+
+        # Fixtures leave their tenant on the shared sandbox connection. A real
+        # request starts without one, and RLS then hides the membership.
+        Backfill.Repo.clear_tenant()
+
+        assert {:ok, _} = Accounts.delete_user_account(Accounts.get_user(user.id))
+
+        refute Accounts.get_user(user.id)
+        assert Accounts.count_tenants_for_user(user.id) == 0
+
+        for {admin, company} <- [{owner, tenant}, {other_owner, other_tenant}] do
+          assert {:ok, _} = Backfill.Tenants.get_tenant(company.id)
+          assert Accounts.count_tenants_for_user(admin.id) == 1
+        end
+      end
+    end
   end
 
   defp create_membership!(user, tenant_id, role) do

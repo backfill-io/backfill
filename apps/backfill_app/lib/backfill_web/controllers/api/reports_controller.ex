@@ -36,10 +36,19 @@ defmodule BackfillWeb.Api.ReportsController do
     TrialBalance
   }
 
+  alias Backfill.Ledger.UnresolvedCurrencyError
   alias BackfillWeb.Api.FallbackController
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
 
   action_fallback(BackfillWeb.Api.FallbackController)
+
+  # Every report, comparison and export refuses a total that would leave entries out.
+  def action(conn, _opts) do
+    apply(__MODULE__, action_name(conn), [conn, conn.params])
+  rescue
+    error in UnresolvedCurrencyError ->
+      {:error, {:invalid_payload, %{currency: Exception.message(error)}}}
+  end
 
   @doc """
   GET /v1/reports/trial_balance

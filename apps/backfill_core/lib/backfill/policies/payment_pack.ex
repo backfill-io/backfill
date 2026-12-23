@@ -14,6 +14,7 @@ defmodule Backfill.Policies.PaymentPack do
   @behaviour Backfill.Policies.Registry
 
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.JournalParty
   alias Backfill.Policies.SettlementPolicyLines
   import Backfill.Policies.PackHelpers
 
@@ -26,7 +27,7 @@ defmodule Backfill.Policies.PaymentPack do
     with :ok <- validate_canonical(canonical_version),
          {:ok, account_map} <- resolve_account_codes(config),
          {:ok, resolved} <- resolve_accounts(canonical_version, account_map),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version, account_map),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines, mode} <- build_journal_lines(canonical_version, resolved, config),
          :ok <- validate_policy_balance(lines, mode) do
       {:ok, %{entry: entry_attrs, lines: declare_valuation_basis(lines)}}
@@ -58,11 +59,8 @@ defmodule Backfill.Policies.PaymentPack do
      }}
   end
 
-  defp build_journal_entry(canonical_version, _account_map) do
-    customer_name =
-      get_in(canonical_version.payload, ["customer", "name"]) ||
-        get_in(canonical_version.payload, ["customer_name"]) ||
-        "Unknown Customer"
+  defp build_journal_entry(canonical_version, config) do
+    customer_name = JournalParty.customer_name(canonical_version.payload, config)
 
     payment_method =
       get_in(canonical_version.payload, ["payment_method"]) ||

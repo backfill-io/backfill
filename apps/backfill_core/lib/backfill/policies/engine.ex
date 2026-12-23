@@ -33,6 +33,7 @@ defmodule Backfill.Policies.Engine do
   alias Backfill.Policies.AppliedVoid
   alias Backfill.Policies.Config
   alias Backfill.Policies.Execution, as: PolicyExecution
+  alias Backfill.Policies.JournalParty
   alias Backfill.Policies.PaymentLifecycle
   alias Backfill.Policies.Registry
   alias Backfill.Policies.Transition
@@ -582,6 +583,7 @@ defmodule Backfill.Policies.Engine do
   defp execute_dry_run(version, module, policy_meta) do
     config = %{
       account_map: Config.account_map_for_tenant(version.tenant_id),
+      journal_party_name: JournalParty.resolve(version.tenant_id, module, version.payload),
       tenant_id: version.tenant_id
     }
 

@@ -14,7 +14,7 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
   alias Backfill.Finance.FxRates
   alias Backfill.LedgerCI.CanonicalJSON
   alias Backfill.Policies
-  alias Backfill.Policies.{AccountResolver, Config}
+  alias Backfill.Policies.{AccountResolver, Config, JournalParty}
   alias Backfill.Resources.Finance.ExchangeRate
 
   require Ash.Query
@@ -93,6 +93,7 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
     account_map = Config.account_map_for_tenant(tenant.id)
     rules = posting_rules(tenant.id)
     item_cache = item_cache(tenant.id, canonical_version)
+    party_name = JournalParty.resolve(tenant.id, policy_meta.module, canonical_version.payload)
     definitions = dimension_definitions(tenant.id)
     rates = exchange_rates(tenant.id, canonical_version, tenant)
 
@@ -105,6 +106,7 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
         account_map: account_map,
         posting_rules: rules,
         item_assignments: item_assignments(item_cache),
+        journal_party_name: party_name,
         dimension_definitions: definitions,
         exchange_rates: rates,
         extension_versions: []
@@ -120,6 +122,7 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
       posting_mode: posting_mode,
       posting_rules: rules,
       item_cache: item_cache,
+      journal_party_name: party_name,
       dimension_definitions: definitions,
       exchange_rates: rates,
       period_lock: %{
@@ -176,6 +179,12 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
           "posting_mode" => tenant.posting_mode
         }
       })
+
+    config_component =
+      case Map.get(inputs, :journal_party_name) do
+        nil -> config_component
+        name -> Map.put(config_component, "journal_party_name", name)
+      end
 
     policy_module = Map.fetch!(policy_meta, :module)
 

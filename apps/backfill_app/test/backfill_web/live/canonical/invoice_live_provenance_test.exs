@@ -21,6 +21,7 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
 
   alias Backfill.TenantsFixtures
   alias Backfill.Workers.RunPoliciesWorker
+  alias BackfillWeb.Api.Invoices.{Params, Payloads}
   alias BackfillWeb.ListConfigs.InvoiceListConfig
 
   setup [:register_and_log_in_user]
@@ -122,6 +123,98 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
              )
 
     assert group_mutations(context.tenant.id, group.id) == mutations
+  end
+
+  test "auto-post refuses a draft edited after review", context do
+    reviewed = create_invoice!(context, "draft")
+    actor = context.conn.assigns.actor
+    change_line!(context, reviewed, %{"amount" => "240.00"})
+    before_post = invoice_effects(reviewed)
+
+    assert {:error, :stale_expected_base} =
+             InvoiceWorkflow.post(context.tenant, reviewed,
+               actor: actor,
+               actor_provenance: lifecycle_provenance(:post, Ecto.UUID.generate())
+             )
+
+    current = Finance.get_canonical_invoice!(reviewed.id, tenant: context.tenant.id, actor: actor)
+    assert current.approval_status == :draft
+    assert Decimal.equal?(current.total_amount, "240.00")
+    assert invoice_effects(current) == before_post
+  end
+
+  test "resuming auto-post never approves an edit made after submission", context do
+    reviewed = create_invoice!(context, "draft")
+    actor = context.conn.assigns.actor
+    command_key = Ecto.UUID.generate()
+    provenance = lifecycle_provenance(:post, command_key)
+
+    # Interrupt the combined command after its first committed event.
+    assert {:ok, submitted} =
+             InvoiceWorkflow.perform_action(context.tenant, reviewed, :submit,
+               actor: actor,
+               actor_provenance:
+                 Keyword.put(provenance, :event_idempotency_key, command_key <> ":submit"),
+               finalize_mutation_group?: false
+             )
+
+    assert submitted.approval_status == :pending_approval
+    change_line!(context, submitted, %{"amount" => "240.00"})
+    before_retry = invoice_effects(submitted)
+
+    assert {:error, {:invoice_post_command_terminal, :partial, :stale_expected_base}} =
+             InvoiceWorkflow.post(context.tenant, reviewed,
+               actor: actor,
+               actor_provenance: provenance
+             )
+
+    current = Finance.get_canonical_invoice!(reviewed.id, tenant: context.tenant.id, actor: actor)
+    assert current.approval_status == :pending_approval
+    assert Decimal.equal?(current.total_amount, "240.00")
+    assert invoice_effects(current) == before_retry
+  end
+
+  test "posting and approving from a stale detail require review of the changed lines", context do
+    for {status, event} <- [draft: "submit_invoice", pending_approval: "approve_invoice"] do
+      invoice = create_invoice!(context, Atom.to_string(status))
+      {:ok, view, _html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+      command_key = socket_assigns(view).invoice_action_command_key
+      change_line!(context, invoice, %{"amount" => "240.00"})
+
+      render_hook(view, event, %{})
+      refreshed = socket_assigns(view)
+      assert refreshed.selected_invoice.approval_status == status
+      assert Decimal.equal?(refreshed.selected_invoice.total_amount, "240.00")
+      assert [%{"amount" => amount}] = refreshed.invoice_line_items
+      assert Decimal.equal?(amount, "240.00")
+      assert refreshed.flash["error"] =~ "Invoice changed"
+      refute refreshed.invoice_action_command_key == command_key
+
+      render_hook(view, event, %{})
+      assert socket_assigns(view).selected_invoice.approval_status == :approved
+    end
+  end
+
+  test "a separate submission refreshes changed lines even when the total is unchanged",
+       context do
+    {:ok, _} =
+      Backfill.Tenants.update_tenant(context.tenant, %{approval_settings: %{"invoice" => true}})
+
+    invoice = create_invoice!(context, "draft")
+    {:ok, view, html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+    assert html =~ "Submit Invoice"
+    change_line!(context, invoice, %{"description" => "Revised service"})
+
+    render_hook(view, "submit_invoice", %{})
+    refreshed = socket_assigns(view)
+    assert refreshed.selected_invoice.approval_status == :draft
+    assert [%{"description" => "Revised service"}] = refreshed.invoice_line_items
+    assert refreshed.flash["error"] =~ "Invoice changed"
+
+    render_hook(view, "submit_invoice", %{})
+    assert socket_assigns(view).selected_invoice.approval_status == :pending_approval
+    render_hook(view, "approve_invoice", %{})
+    assert socket_assigns(view).selected_invoice.approval_status == :approved
   end
 
   test "partial auto-post refreshes stale detail state and rotates into a usable approve command",
@@ -592,6 +685,37 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
       tenant: context.tenant.id,
       actor: context.conn.assigns.actor
     )
+  end
+
+  defp invoice_effects(invoice) do
+    %{
+      mutations: document_count(CanonicalMutation, invoice.tenant_id, invoice.id),
+      versions: document_count(CanonicalVersion, invoice.tenant_id, invoice.id),
+      policy_jobs: policy_job_count(invoice.tenant_id, invoice.id)
+    }
+  end
+
+  defp change_line!(context, invoice, changes) do
+    actor = context.conn.assigns.actor
+    latest = Payloads.fetch_latest_payload(invoice.id, context.tenant.id, actor)
+    [line] = latest["lines"]
+    updated = Map.merge(line, changes)
+    attrs = %{"total_amount" => updated["amount"], "lines" => [updated]}
+    payload = Params.normalize_update_payload(invoice, latest, attrs)
+    key = Ecto.UUID.generate()
+
+    assert {:ok, _} =
+             InvoiceWorkflow.process(context.tenant, payload,
+               actor: actor,
+               actor_provenance: [
+                 surface: :ui,
+                 action: :update,
+                 target_document_id: invoice.id,
+                 idempotency_key: key,
+                 correlation_id: key,
+                 executor_id: "InvoiceLiveProvenanceTest:update"
+               ]
+             )
   end
 
   defp lifecycle_provenance(action, command_key) do

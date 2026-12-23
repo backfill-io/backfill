@@ -19,7 +19,7 @@ defmodule BackfillWeb.Api.Payments.Controller do
   import Ash.Query
 
   alias Backfill.Contracts.Surface.Payment, as: Contract
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Resources.Finance.Payment
   alias BackfillWeb.Api.ControllerHelpers, as: H
@@ -211,6 +211,7 @@ defmodule BackfillWeb.Api.Payments.Controller do
     actor = conn.assigns.actor
 
     with {:ok, provenance} <- actor_provenance(conn, :create),
+         :ok <- check_receiving_account(tenant_id, params),
          params <-
            PaymentsControllerParams.put_command_identity(
              params,
@@ -295,6 +296,28 @@ defmodule BackfillWeb.Api.Payments.Controller do
 
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch payment"}}
+    end
+  end
+
+  # Receiving into receivables would debit and credit the same account. Unknown
+  # accounts are left for the workflow, and imports do not use this route.
+  defp check_receiving_account(tenant_id, params) do
+    receivable? =
+      params
+      |> Map.take(["deposit_to_account_id", "deposit_account_id"])
+      |> Map.values()
+      |> Enum.any?(fn id ->
+        match?(
+          {:ok, %{slot: "ar"}},
+          Ledger.get_canonical_account(id, tenant: tenant_id, authorize?: false)
+        )
+      end)
+
+    if receivable? do
+      message = "Choose the account that received the money, not Accounts Receivable."
+      {:error, {:invalid_payload, %{deposit_to_account_id: message}}}
+    else
+      :ok
     end
   end
 

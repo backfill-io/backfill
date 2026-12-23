@@ -146,6 +146,36 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
     assert Decimal.eq?(amount, "100")
   end
 
+  test "a payment cannot be received into Accounts Receivable", ctx do
+    account = fn slot ->
+      Repo.with_tenant(ctx.tenant.id, fn ->
+        Repo.one!(
+          from(a in Account,
+            where: a.tenant_id == ^ctx.tenant.id and a.slot == ^slot,
+            select: a.id
+          )
+        )
+      end)
+    end
+
+    receivable = account.("ar")
+    unnamed = Map.delete(ctx.payload, "deposit_to_account_id")
+
+    for payload <- [
+          Map.put(unnamed, "deposit_to_account_id", receivable),
+          Map.put(unnamed, "deposit_to_account_id", String.upcase(receivable)),
+          Map.put(unnamed, "deposit_account_id", receivable)
+        ] do
+      response = create_payment(ctx, payload, Ecto.UUID.generate())
+      assert %{"code" => "validation_error"} = json_response(response, 422)
+      assert response.resp_body =~ "Accounts Receivable"
+    end
+
+    assert Finance.list_canonical_payments!(tenant: ctx.tenant.id, authorize?: false) == []
+
+    assert create_payment(ctx, ctx.payload, Ecto.UUID.generate()) |> json_response(201)
+  end
+
   test "completed REST payment applies the invoice exactly once after response loss", ctx do
     key = Ecto.UUID.generate()
     first = create_payment(ctx, ctx.payload, key)

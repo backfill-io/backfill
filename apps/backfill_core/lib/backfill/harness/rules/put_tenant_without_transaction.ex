@@ -3,7 +3,7 @@
 defmodule Backfill.Harness.Rules.PutTenantWithoutTransaction do
   @moduledoc """
   BF009: Flags `Repo.put_tenant` followed by raw Ecto mutations without a
-  wrapping `Repo.transaction`.
+  wrapping `Repo.transaction` or `Repo.transact`.
 
   `Repo.put_tenant` uses transaction-local `set_config` which evaporates
   immediately without an enclosing transaction. Raw Ecto mutations
@@ -30,7 +30,7 @@ defmodule Backfill.Harness.Rules.PutTenantWithoutTransaction do
 
   @put_tenant_pattern ~r/Repo\.put_tenant\(/
   @mutation_patterns [~r/Repo\.insert/, ~r/Repo\.update/, ~r/Repo\.delete/]
-  @safe_patterns [~r/Repo\.transaction/]
+  @safe_patterns [~r/Repo\.transact(?:ion)?\b/]
 
   @impl true
   def check(file, contents) do

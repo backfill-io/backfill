@@ -320,6 +320,14 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
         assert result["data"]["status"] == "approved"
       end
 
+      # The key covers the reviewed timestamp, not only the invoice.
+      assert %{"code" => "idempotency_key_conflict"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> put_req_header("idempotency-key", key)
+               |> post(path <> "/post", %{"expected_updated_at" => "old"})
+               |> json_response(409)
+
       build_conn()
       |> bearer_auth(client)
       |> post(path <> "/post", %{"expected_updated_at" => ts})

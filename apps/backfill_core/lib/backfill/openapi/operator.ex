@@ -7,6 +7,7 @@ defmodule Backfill.OpenAPI.Operator do
 
   @uuid %{"type" => "string", "format" => "uuid"}
   @string %{"type" => "string"}
+  @title %{"type" => "string", "minLength" => 1, "maxLength" => 240}
   @revision %{"type" => "integer", "minimum" => 0}
   @digest %{"type" => "string", "pattern" => "^[a-f0-9]{64}$"}
   @amount %{"type" => "string", "pattern" => "^[0-9]{1,12}(?:[.][0-9]{1,2})?$"}
@@ -58,8 +59,7 @@ defmodule Backfill.OpenAPI.Operator do
         "post" =>
           operation("createProposalBatch", "Start a review batch",
             parameters: [key],
-            body:
-              object(%{"title" => %{"type" => "string", "minLength" => 1, "maxLength" => 240}}),
+            body: object(%{"title" => @title}),
             success: "201",
             response: @batch
           )
@@ -253,7 +253,8 @@ defmodule Backfill.OpenAPI.Operator do
       "oneOf" =>
         Enum.map(drafts, &put_in(&1, ["properties", "draft_key"], draft_key())) ++
           [
-            object(%{"action" => literal("rename"), "title" => @string}),
+            object(%{"action" => literal("rename"), "title" => @title})
+            |> Map.put("description", "Allowed only as the first change in a request."),
             object(%{"action" => literal("include"), "id" => @uuid}),
             object(%{"action" => literal("dismiss"), "id" => @uuid}),
             object(%{

@@ -126,8 +126,9 @@ defmodule BackfillWeb.Plugs.Idempotency do
 
   defp body_sensitive_write?(%{method: "PUT", path_info: ["v1", "credit_memos", _id]}), do: true
 
-  defp body_sensitive_write?(%{method: "POST", path_info: ["v1", "invoices", _id, "approve"]}),
-    do: true
+  defp body_sensitive_write?(%{method: "POST", path_info: ["v1", "invoices", _id, action]})
+       when action in ["approve", "post"],
+       do: true
 
   defp body_sensitive_write?(_conn), do: false
 

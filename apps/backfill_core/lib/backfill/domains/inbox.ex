@@ -13,6 +13,7 @@ defmodule Backfill.Domains.Inbox do
   ## Task Types
 
   - `:uncategorized_transaction` - Bank transaction needs categorization
+  - `:bank_amount_change` - Bank feed differs from a posted transaction
   - `:import_error` - Failed import/quarantine item
   - `:csv_review` - CSV import needs review/mapping
   - `:policy_failure` - Policy execution failed to create journal entry

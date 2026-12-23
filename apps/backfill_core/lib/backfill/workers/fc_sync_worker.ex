@@ -1,9 +1,5 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-# Duplicate suggestions remain a read-only, deliberately conservative decision tree.
-# credo:disable-for-this-file Credo.Check.Refactor.CyclomaticComplexity
-# credo:disable-for-this-file Credo.Check.Refactor.Nesting
-
 defmodule Backfill.Workers.FcSyncWorker do
   @moduledoc """
   Oban worker for syncing transactions from Stripe Financial Connections.
@@ -44,17 +40,17 @@ defmodule Backfill.Workers.FcSyncWorker do
     priority: 2,
     tags: ["bank_sync"]
 
-  require Ash.Query
   require Logger
 
   alias Backfill.Domains.Banking
   alias Backfill.Platform.CapabilityBroker
   alias Backfill.Repo
   alias Backfill.Resources.Finance.BankAccount
-  alias Backfill.Resources.Finance.BankTransaction
   alias Backfill.Stripe.Config, as: StripeConfig
   alias Backfill.Stripe.FinancialConnections.Client, as: StripeClient
+  alias Backfill.Stripe.FinancialConnections.RelinkDuplicates
   alias Backfill.Stripe.FinancialConnections.TransactionTransformer
+  alias Backfill.Stripe.FinancialConnections.TransactionWarning
   alias Backfill.Tenants
   alias Ecto.Adapters.SQL
 
@@ -340,6 +336,7 @@ defmodule Backfill.Workers.FcSyncWorker do
     Enum.reduce_while(Tenants.list_tenants(), {:ok, []}, fn tenant, {:ok, ids} ->
       result =
         Repo.with_tenant(tenant.id, fn ->
+          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           case SQL.query(
                  Repo,
                  """
@@ -680,27 +677,15 @@ defmodule Backfill.Workers.FcSyncWorker do
   end
 
   defp ingest_transactions(transactions, account, tenant) do
-    account_type = to_string(account.account_type)
-
-    opts = [account_type: account_type, currency: account.currency]
-
-    payloads = TransactionTransformer.to_bank_transactions(transactions, account.id, opts)
+    opts = [account_type: to_string(account.account_type), currency: account.currency]
 
     results =
-      Enum.map(payloads, fn payload ->
-        case find_content_duplicate_suggestion(payload, tenant.id) do
-          {:ok, existing} ->
-            Logger.warning("Heuristic FC source adoption is retired",
-              bank_transaction_id: existing.id,
-              fc_source_id: payload["source_id"]
-            )
-
-            {:error, {:heuristic_source_adoption_retired, existing.id}}
-
-          :none ->
-            do_ingest(payload, tenant)
-        end
+      Enum.map(transactions, fn transaction ->
+        payload = TransactionTransformer.to_bank_transaction(transaction, account.id, opts)
+        ingest_transaction(payload, tenant.id, transaction["amount"])
       end)
+
+    notify_inbox(results, tenant.id)
 
     stats = %{
       imported: Enum.count(results, &match?({:ok, _}, &1)),
@@ -715,111 +700,136 @@ defmodule Backfill.Workers.FcSyncWorker do
     end
   end
 
-  defp do_ingest(payload, tenant) do
-    ingest_args = %{
-      "tenant_id" => tenant.id,
-      "bank_account_id" => payload["bank_account_id"],
-      "canonical" => payload
-    }
+  defp notify_inbox(results, tenant_id) do
+    # Either notification refreshes the queue. A changed warning also
+    # refreshes its detail pane when a reviewer already has it open.
+    change =
+      cond do
+        {:skip, :warning_changed} in results -> :bank_amount_change
+        {:skip, :voided} in results -> :bank_transaction
+        true -> nil
+      end
 
-    case Banking.ingest_bank_transaction(ingest_args, tenant: tenant.id, authorize?: false) do
-      {:ok, txn} ->
-        {:ok, txn}
+    if change do
+      Phoenix.PubSub.broadcast(Backfill.PubSub, "inbox:#{tenant_id}", {:inbox_updated, change})
+    end
+  end
 
-      {:error, %Ash.Error.Invalid{} = err} ->
-        if identity_conflict?(err) do
-          {:skip, :duplicate}
-        else
-          Logger.warning("Failed to ingest FC transaction",
-            source_id: payload["source_id"],
-            error: inspect(err)
-          )
+  defp ingest_transaction(%{"source_id" => id} = payload, tenant_id, raw_amount)
+       when is_binary(id) and id != "" do
+    bank_id = payload["bank_account_id"]
+    identity = [source_system: payload["source_system"], source_id: id]
 
-          {:error, err}
+    Repo.with_tenant(tenant_id, fn ->
+      # Serialize first deliveries as well as retries. Once the row exists, lock
+      # it against concurrent posting or categorization until the upsert finishes.
+      Repo.advisory_xact_lock(tenant_id, "fc_transaction:#{bank_id}:#{id}")
+
+      with {:ok, rows} <-
+             Banking.list_bank_transactions_for_account(bank_id,
+               tenant: tenant_id,
+               authorize?: false,
+               query: [filter: identity, lock: :for_update]
+             ),
+           {:ok, prepared} <- prepare_transaction(rows, payload, tenant_id, raw_amount) do
+        Banking.ingest_bank_transaction(
+          %{"tenant_id" => tenant_id, "bank_account_id" => bank_id, "canonical" => prepared},
+          tenant: tenant_id,
+          authorize?: false
+        )
+      end
+    end)
+    |> case do
+      {:error, _reason} = error ->
+        # A failed nested write can return the entire bank transaction changeset.
+        Logger.warning("Failed to ingest FC transaction", source_id: id, bank_account_id: bank_id)
+        error
+
+      result ->
+        result
+    end
+  end
+
+  defp ingest_transaction(_payload, _tenant_id, _raw_amount),
+    do: {:error, :missing_transaction_id}
+
+  defp prepare_transaction([], payload, tenant_id, _raw_amount),
+    do: RelinkDuplicates.flag(payload, tenant_id)
+
+  defp prepare_transaction([%{status: :excluded}], %{"status" => "excluded"}, _, _),
+    do: {:skip, :already_excluded}
+
+  defp prepare_transaction([existing], payload, tenant_id, raw_amount) do
+    cond do
+      existing.status in [:posted, :reconciled] or posting_history?(existing) ->
+        review_protected(existing, payload, raw_amount)
+
+      existing.status == :pending and payload["status"] == "excluded" ->
+        # The shared upsert preserves local status. Apply a provider void
+        # explicitly, without replacing the original charge or its category.
+        with {:ok, _} <-
+               Banking.exclude_bank_transaction(existing, %{reason: "Voided by Stripe"},
+                 tenant: tenant_id,
+                 authorize?: false
+               ) do
+          {:skip, :voided}
         end
 
-      {:error, reason} ->
-        Logger.warning("Failed to ingest FC transaction",
-          source_id: payload["source_id"],
-          error: inspect(reason)
-        )
-
-        {:error, reason}
+      true ->
+        prepare_update(existing, payload, tenant_id)
     end
   end
 
-  # Read-only suggestion for an operator-led relink. Amount/date/description are
-  # never authority to mutate source identity, skip the item, or advance a cursor.
-  defp find_content_duplicate_suggestion(payload, tenant_id) do
-    source_id = payload["source_id"]
-    amount = payload["amount"]
-    posted_at = payload["posted_at"]
-    bank_account_id = payload["bank_account_id"]
+  defp posting_history?(transaction) do
+    markers = ~w(bank_mutation_attempt_id bank_unpost_attempt_id bank_successor_attempt_id)
+    Enum.any?(markers, &Map.has_key?(transaction.metadata || %{}, &1))
+  end
 
-    if posted_at && amount do
-      txn_date = DateTime.to_date(posted_at)
-      start_date = Date.add(txn_date, -1)
-      end_date = Date.add(txn_date, 1)
-      {:ok, start_dt} = DateTime.new(start_date, ~T[00:00:00], "Etc/UTC")
-      {:ok, end_dt} = DateTime.new(end_date, ~T[23:59:59], "Etc/UTC")
+  # Even a metadata-only write invalidates the saved state used for unposting,
+  # reconciliation or reposting after an authenticated unpost.
+  defp review_protected(%{status: :excluded}, _, _), do: {:skip, :already_excluded}
 
-      query =
-        BankTransaction
-        |> Ash.Query.filter(
-          bank_account_id == ^bank_account_id and
-            source_id != ^source_id and
-            posted_at >= ^start_dt and
-            posted_at <= ^end_dt
-        )
+  defp review_protected(transaction, payload, raw_amount) do
+    case TransactionWarning.sync(transaction, payload, raw_amount) do
+      :unchanged -> {:skip, :already_posted}
+      {:ok, _task} -> {:skip, :warning_changed}
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
 
-      case Ash.read(query, tenant: tenant_id, authorize?: false) do
-        {:ok, candidates} ->
-          match =
-            Enum.find(candidates, fn candidate ->
-              Decimal.equal?(candidate.amount, amount) and
-                descriptions_match?(
-                  payload["description"] || "",
-                  candidate.description || candidate.merchant_name || ""
-                )
-            end)
+  defp prepare_update(existing, payload, tenant_id) do
+    payload =
+      payload
+      |> Map.update!("metadata", &Map.merge(existing.metadata || %{}, &1))
+      |> preserve_categorization(existing)
 
-          if match, do: {:ok, match}, else: :none
+    if existing.status == :pending,
+      do: RelinkDuplicates.flag(payload, tenant_id, existing.inserted_at),
+      else: {:ok, payload}
+  end
 
-        _ ->
-          :none
-      end
+  defp preserve_categorization(payload, existing) do
+    # An API user can also edit just the type or label, before choosing an
+    # account. Compare with the last feed values to recognize those edits.
+    previous = existing.metadata || %{}
+
+    assigned =
+      existing.expense_account_id || existing.revenue_account_id || existing.transfer_account_id
+
+    edited? =
+      existing.category != previous["fc_category"] or
+        existing.transaction_type !=
+          Map.get(previous, "fc_transaction_type", existing.transaction_type)
+
+    if assigned || edited? do
+      Map.merge(payload, %{
+        "transaction_type" => existing.transaction_type,
+        "category" => existing.category
+      })
     else
-      :none
+      payload
     end
   end
-
-  defp descriptions_match?(desc1, desc2) when desc1 == "" or desc2 == "", do: true
-
-  defp descriptions_match?(desc1, desc2) do
-    n1 = normalize_desc(desc1)
-    n2 = normalize_desc(desc2)
-
-    n1 == n2 or String.contains?(n1, n2) or String.contains?(n2, n1)
-  end
-
-  defp normalize_desc(text) do
-    text |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "")
-  end
-
-  defp identity_conflict?(%Ash.Error.Invalid{errors: errors}) do
-    Enum.any?(errors, fn
-      %Ash.Error.Changes.InvalidChanges{message: msg} ->
-        String.contains?(msg || "", "unique")
-
-      %{class: :invalid, path: [:source_id]} ->
-        true
-
-      _ ->
-        false
-    end)
-  end
-
-  defp identity_conflict?(_), do: false
 
   defp broadcast_sync_complete(tenant_id, bank_account_id) do
     Phoenix.PubSub.broadcast(

@@ -8,6 +8,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Banking.ReconciliationReport
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Finance
+  alias Backfill.Domains.Inbox
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Inbound.Finance.{ExpenseWorkflow, InvoiceWorkflow, VendorBillWorkflow}
@@ -494,6 +495,73 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert html =~ "pending" or html =~ "posted" or html =~ "excluded"
     end
 
+    test "open amount changes and voids mark the register until reviewed", %{
+      conn: conn,
+      tenant: tenant,
+      bank_account: account
+    } do
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      {:ok, view, _html} = live_account(conn, account)
+
+      for {status, task_status, feed_status, marker} <- [
+            {:posted, :open, "posted", "Amount changed"},
+            {:reconciled, :in_progress, "void", "Voided by bank"}
+          ] do
+        transaction =
+          Banking.ingest_bank_transaction!(
+            %{
+              tenant_id: tenant.id,
+              bank_account_id: account.id,
+              canonical: %{
+                "source_system" => "stripe_financial_connections",
+                "source_id" => "fctxn_#{status}",
+                "status" => status,
+                "amount" => "-50.00",
+                "currency" => "USD",
+                "posted_at" => ~U[2026-05-01 12:00:00Z]
+              }
+            },
+            opts
+          )
+
+        task =
+          Inbox.create_task!(
+            %{
+              tenant_id: tenant.id,
+              task_type: :bank_amount_change,
+              source_type: "stripe_bank_transaction_amount",
+              source_id: transaction.id,
+              status: task_status,
+              title: "Bank transaction updated after posting",
+              description: "Check the original -50.00 USD entry against your statement.",
+              metadata: %{
+                "bank_account_id" => account.id,
+                "feed_status" => feed_status,
+                "transaction_status" => to_string(status)
+              }
+            },
+            opts
+          )
+
+        render_patch(
+          view,
+          ~p"/banking/#{account.id}/transactions/#{transaction.id}?status=#{status}"
+        )
+
+        row = "#transactions-table-row-#{transaction.id}"
+        warning = "#detail-pane #bank-transaction-amount-change"
+        assert has_element?(view, row, marker)
+        assert has_element?(view, warning, task.title)
+        assert has_element?(view, warning, task.description)
+        assert has_element?(view, "#{warning} a[href='/inbox/#{task.id}']", "Review in Inbox")
+
+        Inbox.resolve_task!(task, %{}, opts)
+        send(view.pid, {:bank_account_updated, account.id})
+        refute has_element?(view, row, marker)
+        refute has_element?(view, warning)
+      end
+    end
+
     test "sync failures show the error even when it could not be persisted", %{
       conn: conn,
       bank_account: bank_account
@@ -765,6 +833,76 @@ defmodule BackfillWeb.BankAccountsLiveTest do
 
   describe "with transactions" do
     setup [:create_gl_account, :create_bank_account, :create_bank_transaction]
+
+    @tag bank_transaction_attrs: %{source_system: "stripe_financial_connections"}
+    test "a void removes an open pending charge from the review queue and its posting controls",
+         %{
+           conn: conn,
+           tenant: tenant,
+           bank_account: account,
+           transaction: transaction
+         } do
+      {:ok, view, _} = live(conn, ~p"/banking/#{account.id}/transactions/#{transaction.id}")
+      row = "#transactions-table-row-#{transaction.id}"
+      assert has_element?(view, row)
+      assert has_element?(view, "#detail-pane button[phx-click='post_transaction']")
+
+      Banking.exclude_bank_transaction!(transaction, %{reason: "Voided by Stripe"},
+        tenant: tenant.id,
+        actor: conn.assigns.actor,
+        authorize?: true
+      )
+
+      send(view.pid, {:bank_account_updated, account.id})
+
+      refute has_element?(view, row)
+      refute has_element?(view, "#detail-pane button[phx-click='post_transaction']")
+      assert has_element?(view, "#detail-pane", "Voided by Stripe")
+    end
+
+    @tag bank_transaction_attrs: %{source_system: "stripe_financial_connections"}
+    test "a changed amount warns before reposting an unposted purchase", %{
+      conn: conn,
+      tenant: tenant,
+      bank_account: account,
+      transaction: transaction
+    } do
+      {:ok, view, _html} = live_account(conn, account)
+      assert render_hook(view, "quick_post", %{"id" => transaction.id}) =~ "Transaction posted"
+
+      assert render_hook(view, "unpost_transaction", %{"id" => transaction.id}) =~
+               "Transaction unposted"
+
+      task =
+        Inbox.create_task!(
+          %{
+            tenant_id: tenant.id,
+            task_type: :bank_amount_change,
+            source_type: "stripe_bank_transaction_amount",
+            source_id: transaction.id,
+            title: "Bank amount changed after unposting",
+            description: "The bank reports -60.00 USD. Reposting would use -50.00 USD.",
+            metadata: %{"bank_account_id" => account.id, "transaction_status" => "pending"}
+          },
+          tenant: tenant.id,
+          actor: conn.assigns.actor
+        )
+
+      render_patch(view, ~p"/banking/#{account.id}/transactions/#{transaction.id}?status=pending")
+      assert has_element?(view, "#transactions-table-row-#{transaction.id}", "Amount changed")
+      assert has_element?(view, "#bank-transaction-amount-change", task.description)
+
+      assert has_element?(
+               view,
+               "#bank-transaction-amount-change a[href='/inbox/#{task.id}']",
+               "before reposting"
+             )
+
+      assert has_element?(
+               view,
+               "#detail-pane button[phx-click='post_transaction'][data-confirm*='-60.00 USD']:not([disabled])"
+             )
+    end
 
     @tag sandbox_isolation: "REPEATABLE READ"
     test "view journal entry opens the posting for the transaction's document version", ctx do
@@ -1232,6 +1370,36 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       {:ok, _view, html} = live_account(conn, bank_account)
 
       assert html =~ transaction.merchant_name or html =~ "50.00" or html =~ "Test"
+    end
+
+    @tag bank_transaction_attrs: %{source_system: "stripe_financial_connections"}
+    test "only the flagged Stripe purchase warns about a possible duplicate after re-linking",
+         %{bank_account: account, transaction: earlier} = context do
+      {:ok, transaction: flagged} =
+        context
+        |> Map.put(:bank_transaction_attrs, %{
+          source_system: earlier.source_system,
+          posted_at: earlier.posted_at,
+          metadata: %{"possible_duplicate_of" => earlier.id}
+        })
+        |> create_bank_transaction()
+
+      {:ok, view, _html} = live_account(context.conn, account)
+      assert has_element?(view, "#transactions-table-row-#{flagged.id}", "Possible duplicate")
+      refute has_element?(view, "#transactions-table-row-#{earlier.id}", "Possible duplicate")
+
+      render_patch(view, ~p"/banking/#{account.id}/transactions/#{flagged.id}")
+      assert has_element?(view, "#detail-pane", "Possible duplicate")
+      assert has_element?(view, "#detail-pane", "previous bank connection")
+
+      assert has_element?(
+               view,
+               "#detail-pane button[phx-click='post_transaction']:not([disabled])"
+             )
+
+      view |> element("#detail-pane a", "Review earlier transaction") |> render_click()
+      assert_patch(view, ~p"/banking/#{account.id}/transactions/#{earlier.id}")
+      refute has_element?(view, "#detail-pane", "Possible duplicate")
     end
 
     test "selects transaction via select_record", %{

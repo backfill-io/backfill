@@ -667,8 +667,8 @@ export interface Components {
       tax_exempt: string | null;
       tax_exempt_reason: string | null;
       tax_exempt_status: "none" | "exempt" | "pending" | "reverse_charge";
-      tax_exemption_certificate: string | null;
-      tax_ids: string | null;
+      tax_exemption_certificate: null;
+      tax_ids: null;
       updated_at: string;
     };
     CustomerUpdateInput: {
@@ -1002,6 +1002,8 @@ export interface Components {
       expense_account_code?: string;
       expense_account_id?: string;
       expense_date?: string;
+      form_1099_type?: string;
+      is_1099_eligible?: boolean;
       metadata?: Record<string, unknown>;
       payment_account_id?: string;
       payment_method?: string;
@@ -2894,7 +2896,7 @@ export interface Components {
       metadata: string | null;
       name: string;
       phone: string | null;
-      tax_ids: string | null;
+      tax_ids: null;
       updated_at: string;
       vendor_id: string;
     };

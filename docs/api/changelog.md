@@ -1,5 +1,48 @@
 # API changelog
 
+## Unreleased
+
+Customer and vendor responses now return `null` for `data.tax_ids`, including
+on retries. Customer responses also return `null` for
+`data.tax_exemption_certificate`.
+Clients with `finance:read` receive metadata with tax identifier fields
+removed. Write-only clients receive `null` for `data.metadata`. Omit
+these fields when syncing other changes to avoid replacing stored values.
+
+Customer and vendor updates replace public metadata while preserving omitted
+top-level tax identifier keys, including `tax_id_last4`. Sending `metadata: {}`
+clears public keys and keeps those hidden values. An explicitly supplied key
+replaces its saved value. Nested objects and arrays are replaced as a whole.
+
+The same metadata rules apply when syncing an existing vendor with
+`POST /v1/vendors`. Omitting `tax_ids` or `metadata` preserves the stored
+field. A supplied `tax_ids` list replaces the previous list. Send `[]` to
+clear it.
+
+Both bill payments and expenses accept `is_1099_eligible` and `form_1099_type`
+on POST and PUT. Omitting the flag on creation uses the vendor setting.
+Responses omit `is_1099_eligible` when the transaction inherits that setting.
+Preserve the omission on PUT to keep inheritance. Sending `false` explicitly
+sets `form_1099_type` to `excluded`, overriding the vendor setting. To restore
+eligibility, send `true` and the desired category. Omitting both fields on
+update keeps the existing choice.
+
+Bill payment responses omit `allocations` when there are none. A PUT that
+includes `allocations` must supply at least one allocation.
+
+Use `1099-NEC` for nonemployee compensation and `1099-MISC` for general
+miscellaneous income. The report also recognizes specific MISC boxes, including
+`1099-MISC-1` for rent, `1099-MISC-2` for royalties, `1099-MISC-3` for other
+income, `1099-MISC-6` for medical and health care payments, `1099-MISC-8` for
+substitute payments, `1099-MISC-9` for crop insurance proceeds and
+`1099-MISC-10` for attorney gross proceeds.
+
+For payments settled under the 1099-K rules, set `metadata["1099_k"]` to
+`true` if the payment method does not already identify a card or third-party
+network transaction. Set `metadata["backup_withholding"]` to `true` when
+federal backup withholding applies. This flags the category for reporting even
+below its threshold. These flags affect the report only.
+
 ## Initial public API (v1)
 
 Use `/v1` for the supported REST API. Each installation serves its endpoint
@@ -43,8 +86,8 @@ outbound webhook registration.
 - `POST /v1/customers` now passes the generated customer identifier to
   persistence. Creation accepts a name without a caller-provided ID. Reuse
   the same `Idempotency-Key` when retrying the request.
-- Customer and vendor records serialize nested values such as `category_ids`,
-  `tax_ids` and `metadata` as JSON strings. Write requests still use arrays
+- Customer and vendor records serialize nested values such as `category_ids`
+  and `metadata` as JSON strings. Write requests still use arrays
   and objects. [Account responses](./pagination.md#accounts) also distinguish
   create and update fields.
 - Report requests and exports require `as_of_date` for a trial balance or

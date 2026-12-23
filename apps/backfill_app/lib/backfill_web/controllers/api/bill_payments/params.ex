@@ -6,6 +6,7 @@ defmodule BackfillWeb.Api.BillPayments.Params do
   import Backfill.MapUtils, only: [maybe_put: 3]
 
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.PaymentReportingParams
 
   def normalize_create_payload(params, source_system) do
     params
@@ -13,6 +14,7 @@ defmodule BackfillWeb.Api.BillPayments.Params do
     |> Map.put("source_system", source_system)
     |> Map.put_new("payment_id", Ash.UUID.generate())
     |> Map.put_new("status", "completed")
+    |> PaymentReportingParams.normalize_1099(params)
   end
 
   # The workflow infers a single allocation from bill_id when given an empty list.
@@ -33,7 +35,9 @@ defmodule BackfillWeb.Api.BillPayments.Params do
     |> H.put_payload_default("status", record.status || :completed)
     |> H.put_payload_default("approval_status", record.approval_status || :approved)
     |> H.put_payload_default("payment_date", record.payment_date)
+    |> PaymentReportingParams.reset_method_type(params)
     |> H.merge_string_attrs(normalize_update_params(params))
+    |> PaymentReportingParams.normalize_1099(params)
   end
 
   def normalize_update_params(params) do

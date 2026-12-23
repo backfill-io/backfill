@@ -6,12 +6,14 @@ defmodule BackfillWeb.Api.Vendors.Controller do
   """
   use BackfillWeb, :controller
 
+  alias BackfillWeb.Api.PartyResponse
+
   plug(
     BackfillWeb.Plugs.RequireScope,
     [scope: "finance:write"] when action in [:create, :update, :delete]
   )
 
-  plug(BackfillWeb.Plugs.Idempotency)
+  plug(BackfillWeb.Plugs.Idempotency, replay_filter: &PartyResponse.replay/2)
 
   import Ash.Query
   import Backfill.MapUtils, only: [maybe_put: 3]
@@ -46,9 +48,11 @@ defmodule BackfillWeb.Api.Vendors.Controller do
       {records, pagination} =
         H.read_page!(query, pagination_params, actor: actor, tenant: tenant_id)
 
+      public = Enum.map(records, &PartyResponse.public_vendor(&1, actor))
+
       conn
       |> put_status(:ok)
-      |> json(H.serialize_list(records, Contract, pagination))
+      |> json(H.serialize_list(public, Contract, pagination))
     end
   end
 
@@ -63,9 +67,7 @@ defmodule BackfillWeb.Api.Vendors.Controller do
         {:error, {:not_found, "Vendor not found"}}
 
       {:ok, record} ->
-        conn
-        |> put_status(:ok)
-        |> json(H.serialize_record(record, Contract))
+        render_vendor(conn, :ok, record)
 
       {:error, _} ->
         {:error, {:server_error, "Failed to fetch vendor"}}
@@ -76,19 +78,13 @@ defmodule BackfillWeb.Api.Vendors.Controller do
     tenant_id = conn.assigns.current_tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
-      case Ledger.create_canonical_vendor(ingest_params,
-             tenant: tenant_id,
-             actor: actor
-           ) do
-        {:ok, record} ->
-          conn
-          |> put_status(:created)
-          |> json(H.serialize_record(record, Contract))
-
-        {:error, error} ->
-          {:error, {:invalid_payload, H.format_ash_error(error)}}
-      end
+    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id),
+         {:ok, record} <-
+           Ledger.create_canonical_vendor(ingest_params, tenant: tenant_id, actor: actor) do
+      render_vendor(conn, :created, record)
+    else
+      {:error, {:invalid_payload, errors}} -> invalid_vendor(errors)
+      {:error, error} -> invalid_vendor(H.format_ash_error(error))
     end
   end
 
@@ -118,12 +114,10 @@ defmodule BackfillWeb.Api.Vendors.Controller do
 
         case Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
           {:ok, updated} ->
-            conn
-            |> put_status(:ok)
-            |> json(H.serialize_record(updated, Contract))
+            render_vendor(conn, :ok, updated)
 
           {:error, error} ->
-            {:error, {:invalid_payload, H.format_ash_error(error)}}
+            invalid_vendor(H.format_ash_error(error))
         end
 
       {:error, _} ->
@@ -156,6 +150,14 @@ defmodule BackfillWeb.Api.Vendors.Controller do
         {:error, {:server_error, "Failed to fetch vendor"}}
     end
   end
+
+  defp render_vendor(conn, status, vendor) do
+    public = PartyResponse.public_vendor(vendor, conn.assigns.actor)
+    conn |> put_status(status) |> json(H.serialize_record(public, Contract))
+  end
+
+  defp invalid_vendor(errors),
+    do: {:error, {:invalid_payload, PartyResponse.field_errors(errors)}}
 
   defp maybe_filter_name(query, nil), do: query
   defp maybe_filter_name(query, name), do: filter(query, contains(name, ^name))

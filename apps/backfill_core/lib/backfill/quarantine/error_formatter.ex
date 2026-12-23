@@ -4,6 +4,7 @@ defmodule Backfill.Quarantine.ErrorFormatter do
   @moduledoc false
 
   alias Backfill.Errors.UserMessage
+  alias Backfill.TaxIdPrivacy
 
   @max_messages 5
 
@@ -40,9 +41,20 @@ defmodule Backfill.Quarantine.ErrorFormatter do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp validation_errors(%{"errors" => errors}) when is_map(errors), do: errors
-  defp validation_errors(%{errors: errors}) when is_map(errors), do: errors
+  defp validation_errors(%{"errors" => errors}) when is_map(errors), do: public_errors(errors)
+  defp validation_errors(%{errors: errors}) when is_map(errors), do: public_errors(errors)
   defp validation_errors(_details), do: %{}
+
+  # Retry messages also reach flash notices, logs and the stored retry history.
+  defp public_errors(errors) do
+    safe = TaxIdPrivacy.without_identifiers(errors)
+
+    if safe == errors do
+      safe
+    else
+      Map.put(safe, "protected_fields", ["must be corrected at the source"])
+    end
+  end
 
   defp field_message(field, message) when is_binary(message) do
     "#{humanize_field(field)} #{message}"

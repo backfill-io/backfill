@@ -143,7 +143,6 @@ defmodule Backfill.Ledger.Reports.ExportTest do
 
   describe "export_balance_sheet/2" do
     test "generates CSV file and returns export_id and download_url", %{tenant: tenant} do
-      # Create a balanced balance sheet entry
       create_posted_entry(tenant.id, ~D[2025-01-25], [
         %{account_code: "1000", debit_amount: Decimal.new("50.00")},
         %{account_code: "2000", credit_amount: Decimal.new("50.00")}
@@ -362,13 +361,59 @@ defmodule Backfill.Ledger.Reports.ExportTest do
 
       file_path = Export.file_path_for_export(tenant.id, export_id)
       assert file_path != nil
+      assert Bitwise.band(File.stat!(file_path).mode, 0o777) == 0o600
 
       content = File.read!(file_path)
       assert String.contains?(content, "Form 1099")
       assert String.contains?(content, "Contractor LLC")
-      assert String.contains?(content, "123456789")
+      assert content =~ "Contractor LLC,,EIN"
+      refute content =~ "6789"
       assert String.contains?(content, "Missing W-9")
       assert String.contains?(content, "Filable Vendors")
+    end
+
+    test "exports category decisions and warnings without treating last four as a TIN", %{
+      tenant: tenant
+    } do
+      report = form_1099_report(tenant.id)
+
+      row =
+        hd(report.rows)
+        |> Map.merge(%{
+          tax_id_number: nil,
+          tin_type: nil,
+          exceptions: [:missing_tin],
+          backup_withholding?: true,
+          category_totals: [
+            %{
+              label: "Nonemployee compensation",
+              amount: Decimal.new("700.00"),
+              threshold: Decimal.new("2100.00"),
+              backup_withholding?: true,
+              meets_threshold?: true
+            }
+          ]
+        })
+
+      report =
+        Map.merge(report, %{
+          year: 2099,
+          threshold: Decimal.new("2100.00"),
+          threshold_summary: "General $2,100 · Royalties $10",
+          threshold_warning: "The threshold is unverified.",
+          rows: [row],
+          exceptions: [row]
+        })
+
+      assert {:ok, export_id, _} = Export.export_form_1099(tenant, report)
+      csv = File.read!(Export.file_path_for_export(tenant.id, export_id))
+      assert csv =~ "Contractor LLC,,,700.00,0,700.00,Yes,No,Missing TIN"
+      refute csv =~ "6789"
+      assert csv =~ report.threshold_summary
+      assert csv =~ report.threshold_warning
+      assert csv =~ "Contractor LLC,Nonemployee compensation,700.00,2100.00,Yes,Yes"
+
+      assert {:ok, _, _, _} = Export.export_form_1099_pdf(tenant, report)
     end
 
     test "generates PDF summary file", %{tenant: tenant} do

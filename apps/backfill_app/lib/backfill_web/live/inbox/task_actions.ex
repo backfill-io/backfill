@@ -25,6 +25,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   alias Backfill.Quarantine
   alias Backfill.Quarantine.ErrorFormatter
   alias Backfill.Resources.Finance.BankTransaction
+  alias Backfill.TaxIdPrivacy
   alias BackfillWeb.InboxKeyboard
   alias BackfillWeb.InboxLive.CategorizationHandlers
   alias BackfillWeb.InboxLive.DocumentReviewHandlers
@@ -109,7 +110,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     selected_retry_blocked_ids =
       socket.assigns.tasks
-      |> Enum.filter(&Map.get(&1, :gl_replay_retired?, false))
+      |> Enum.filter(&retry_blocked?/1)
       |> Enum.map(& &1.id)
       |> MapSet.new()
       |> MapSet.intersection(selected_ids)
@@ -366,34 +367,54 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     {:noreply, reset_resubmit_state(socket)}
   end
 
-  def handle_resubmit_import_payload(%{"resubmit" => %{"payload" => payload_json}}, socket) do
-    actor = socket.assigns[:actor]
+  def handle_resubmit_import_payload(%{"resubmit" => %{"payload" => json}}, socket)
+      when is_binary(json) do
+    with {:ok, record} <- selected_quarantine_record(socket),
+         {:ok, edited} when is_map(edited) <- Jason.decode(json) do
+      resubmit_edited_payload(socket, record, edited)
+    else
+      {:error, reason} when is_atom(reason) ->
+        {:noreply, put_flash(socket, :error, "Could not load quarantine record")}
 
-    with {:ok, quarantine_record} <- selected_quarantine_record(socket),
-         {:ok, edited_payload} <- Jason.decode(payload_json),
-         {:ok, _result} <- Quarantine.resubmit!(quarantine_record, edited_payload, actor: actor) do
+      _ ->
+        resubmit_editor_error(socket, "Enter a valid JSON object")
+    end
+  end
+
+  def handle_resubmit_import_payload(_params, socket) do
+    resubmit_editor_error(socket, "Payload JSON is required")
+  end
+
+  defp resubmit_edited_payload(socket, record, edited) do
+    {_visible, protected} = split_payload(record.payload)
+
+    # Only the server can restore protected fields, and only for the original source.
+    with true <- TaxIdPrivacy.without_identifiers(edited) == edited,
+         true <- Map.take(edited, Map.keys(protected)) == %{},
+         true <- protected == %{} or same_source?(record.payload, edited),
+         {:ok, _result} <-
+           Quarantine.resubmit!(record, Map.merge(edited, protected),
+             actor: socket.assigns[:actor]
+           ) do
       {:noreply,
        socket
        |> put_flash(:success, "Resubmitted edited payload")
        |> TaskFiltering.load_tasks()
        |> select_next_or_clear()}
     else
-      {:error, %Jason.DecodeError{} = error} ->
-        {:noreply,
-         socket
-         |> assign(:resubmit_editor_open, true)
-         |> assign(:resubmit_parse_error, "Enter valid JSON: #{Exception.message(error)}")
-         |> assign(:resubmit_errors, [])
-         |> assign(:resubmit_form, resubmit_form(payload_json))}
+      false ->
+        resubmit_editor_error(socket, "Protected fields and their source cannot be changed here")
 
       {:error, {:invalid_payload, errors}} ->
+        messages = ErrorFormatter.validation_messages(%{"errors" => errors})
+
         {:noreply,
          socket
          |> refresh_detail_quarantine()
          |> assign(:resubmit_editor_open, true)
          |> assign(:resubmit_parse_error, nil)
-         |> assign(:resubmit_errors, ErrorFormatter.validation_messages(%{"errors" => errors}))
-         |> assign(:resubmit_form, resubmit_form(payload_json))}
+         |> assign(:resubmit_errors, messages)
+         |> assign(:resubmit_form, resubmit_form(edited))}
 
       {:error, reason} ->
         {:noreply,
@@ -402,17 +423,16 @@ defmodule BackfillWeb.InboxLive.TaskActions do
          |> assign(:resubmit_editor_open, true)
          |> assign(:resubmit_parse_error, nil)
          |> assign(:resubmit_errors, [Quarantine.retry_error_message(reason)])
-         |> assign(:resubmit_form, resubmit_form(payload_json))}
+         |> assign(:resubmit_form, resubmit_form(edited))}
     end
   end
 
-  def handle_resubmit_import_payload(_params, socket) do
+  defp resubmit_editor_error(socket, message) do
     {:noreply,
      socket
      |> assign(:resubmit_editor_open, true)
-     |> assign(:resubmit_parse_error, "Payload JSON is required")
-     |> assign(:resubmit_errors, [])
-     |> assign(:resubmit_form, resubmit_form(""))}
+     |> assign(:resubmit_parse_error, message)
+     |> assign(:resubmit_errors, [])}
   end
 
   def handle_answer_ai_question(_params, socket) do
@@ -811,16 +831,24 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     |> assign(:resubmit_form, resubmit_form(%{}))
   end
 
-  defp resubmit_form(payload) when is_binary(payload) do
-    to_form(%{"payload" => payload}, as: :resubmit)
+  # Keep the entire containing field server-side, including lists whose elements
+  # could otherwise be moved or deleted while their identifiers are hidden.
+  defp split_payload(payload) do
+    Map.split_with(payload, fn {key, value} ->
+      not TaxIdPrivacy.identifier_key?(key) and TaxIdPrivacy.without_identifiers(value) == value
+    end)
+  end
+
+  defp same_source?(original, edited) do
+    # The importer can derive a missing source_id from a party ID. Adding one
+    # here would let hidden values be applied to an unrelated existing record.
+    keys = ~w(source_system source_id connection_id id customer_id vendor_id)
+    Map.take(original, keys) == Map.take(edited, keys)
   end
 
   defp resubmit_form(payload) do
-    payload_json =
-      (payload || %{})
-      |> Jason.encode!(pretty: true)
-
-    to_form(%{"payload" => payload_json}, as: :resubmit)
+    {visible, _protected} = split_payload(payload)
+    to_form(%{"payload" => Jason.encode!(visible, pretty: true)}, as: :resubmit)
   end
 
   defp maybe_load_detail_quarantine(socket, task, tenant_id, actor) do
@@ -959,10 +987,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     do: "Could not authenticate every selected retry item"
 
   defp selected_retry_blocked_on_page?(tasks, id) do
-    Enum.any?(tasks, fn item ->
-      item.id == id and Map.get(item, :gl_replay_retired?, false)
-    end)
+    Enum.any?(tasks, fn item -> item.id == id and retry_blocked?(item) end)
   end
+
+  defp retry_blocked?(%{task_type: :bank_amount_change}), do: true
+  defp retry_blocked?(item), do: Map.get(item, :gl_replay_retired?, false)
 
   defp non_retryable_message(%{workflow: "import." <> _workflow}) do
     Quarantine.retry_error_message(:legacy_import_retry_retired)

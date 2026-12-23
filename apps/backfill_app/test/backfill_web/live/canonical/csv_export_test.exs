@@ -7,12 +7,20 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Accounts.Authentication
+  alias Backfill.AccountsFixtures
   alias Backfill.Connectors.Csv.Parser
-  alias Backfill.Contracts.Surface.{InvoiceProjectionMetadata, PaymentProjectionMetadata}
+
+  alias Backfill.Contracts.Surface.{
+    CustomerProjectionMetadata,
+    InvoiceProjectionMetadata,
+    PaymentProjectionMetadata,
+    VendorProjectionMetadata
+  }
+
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.{Finance, Platform}
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{PurchaseOrder, Quote}
+  alias Backfill.Resources.Finance.{Customer, PurchaseOrder, Quote, Vendor}
   alias Backfill.SavedViews.DatasetExecutor
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.CsvExportWorker
@@ -41,7 +49,7 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
       seed_orders(tenant.id, unquote(resource), {party, party_id}, job_id, numbers)
       {:ok, view, _} = live(conn, unquote(path) <> "?" <> URI.encode_query(params))
       render_click(element(view, "[phx-click=export_csv]"))
-      finish_order_export(unquote(mode), params)
+      finish_export(unquote(mode), params)
       assert_push_event(view, "download_url", %{url: url})
       export_path(tenant.id, unquote(scope), Path.basename(URI.parse(url).path))
 
@@ -59,6 +67,45 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
                  DatasetExecutor.execute(saved, tenant.id, limit: count)
 
         assert Enum.sort(Enum.map(rows, & &1["document_number"])) == Enum.sort(numbers)
+      end
+    end
+  end
+
+  for {party, resource, projection} <- [
+        {"customer", Customer, CustomerProjectionMetadata},
+        {"vendor", Vendor, VendorProjectionMetadata}
+      ],
+      {mode, count} <- [immediate: 1, queued: ExportFile.batch_size() + 1] do
+    test "#{mode} #{party} directory download excludes tax IDs and raw metadata for a viewer", %{
+      tenant: tenant
+    } do
+      party = unquote(party)
+      count = unquote(count)
+      seed_directory(tenant.id, unquote(resource), count)
+
+      {user, _, membership} =
+        AccountsFixtures.user_with_tenant_fixture(%{tenant: tenant, role: :viewer})
+
+      conn = log_in_user(build_conn(), user, tenant, membership, native_session: true)
+      {:ok, view, _} = live(conn, "/#{party}s?source=api")
+      render_click(element(view, "[phx-click=export_csv]"))
+      finish_export(unquote(mode), %{"source" => "api"})
+      assert_push_event(view, "download_url", %{url: url})
+      export_path(tenant.id, "#{party}s", Path.basename(URI.parse(url).path))
+
+      csv = conn |> get(url) |> response(200)
+      {headers, rows} = Parser.preview(csv, limit: count + 1)
+      refute String.contains?(csv, ~w(000000001 000000002 000000003 private-note))
+      assert headers == unquote(projection).csv_headers()
+      private_fields = ~w(tax_ids tax_id_number tax_id_last4 tax_exemption_certificate metadata)
+      refute Enum.any?(headers, &(&1 in private_fields))
+      assert length(rows) == count
+
+      for row <- rows do
+        entry = Map.new(Enum.zip(headers, row))
+        assert "api-" <> number = entry["#{party}_id"]
+        assert entry["name"] == "Example #{number}"
+        assert entry["category_ids"] == ~s(["preferred"])
       end
     end
   end
@@ -218,9 +265,9 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
     path
   end
 
-  defp finish_order_export(:immediate, _params), do: refute_enqueued(worker: CsvExportWorker)
+  defp finish_export(:immediate, _params), do: refute_enqueued(worker: CsvExportWorker)
 
-  defp finish_order_export(:queued, params) do
+  defp finish_export(:queued, params) do
     assert [job] = all_enqueued(worker: CsvExportWorker)
     assert Map.take(job.args["filters"], Map.keys(params)) == params
     assert :ok = perform_job(CsvExportWorker, job.args)
@@ -263,6 +310,34 @@ defmodule BackfillWeb.Canonical.CsvExportTest do
       },
       tenant: tenant.id
     )
+  end
+
+  defp seed_directory(tenant_id, resource, count) do
+    now = DateTime.utc_now()
+
+    private_fields =
+      case resource do
+        Customer -> %{tax_exemption_certificate: %{"tax_id_number" => "000000002"}}
+        Vendor -> %{tax_id_number: "000000002"}
+      end
+
+    rows =
+      for n <- 1..count do
+        %{
+          tenant_id: tenant_id,
+          source_system: "api",
+          source_id: "api-#{n}",
+          name: "Example #{n}",
+          category_ids: ["preferred"],
+          tax_ids: [%{"value" => "000000001"}],
+          metadata: %{"nested" => %{"tax_id" => "000000003"}, "note" => "private-note"},
+          inserted_at: now,
+          updated_at: now
+        }
+        |> Map.merge(private_fields)
+      end
+
+    TenantRecords.insert_all(tenant_id, resource, rows)
   end
 
   defp seed_customers(tenant_id) do

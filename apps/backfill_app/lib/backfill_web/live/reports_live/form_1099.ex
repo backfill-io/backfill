@@ -14,6 +14,8 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
   alias Backfill.Ledger.Reports.Form1099, as: Form1099Report
   alias Backfill.Ledger.Reports.ReportPeriod
   alias Backfill.Ledger.Reports.UnsupportedCurrencyError
+  alias Backfill.Permissions
+  alias BackfillWeb.BrowserApi
   alias BackfillWeb.Components.FilterPanel
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
@@ -120,45 +122,54 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
   end
 
   @impl true
-  def handle_event("export_form_1099_csv", _, socket) do
-    report = socket.assigns.report
+  def handle_event(event, _, socket)
+      when event in ["export_form_1099_csv", "export_form_1099_pdf"] do
+    tenant = socket.assigns.tenant
 
-    if is_nil(report) do
-      {:noreply, put_flash(socket, :error, "No report to export")}
+    with {:ok, actor} <-
+           BrowserApi.refresh_actor(
+             socket.assigns[:actor],
+             socket.assigns[:user_token],
+             socket.assigns[:impersonation_token]
+           ),
+         true <- Permissions.permitted_in_tenant?(actor, tenant.id, "reports:read"),
+         %{year: _} = report <- socket.assigns.report do
+      export(event, assign(socket, :actor, actor), tenant, report)
     else
-      tenant = socket.assigns.tenant
-      {:ok, export_id, file_name} = ReportExport.export_form_1099(tenant, report)
-      download_url = ExportDownloads.download_url(tenant.id, export_id, file_name)
+      nil ->
+        {:noreply, put_flash(socket, :error, "No report to export")}
 
-      {:noreply,
-       socket
-       |> push_event("download_url", %{url: download_url})
-       |> put_flash(:success, "CSV exported")}
+      _ ->
+        {:noreply,
+         socket
+         |> assign(:report, nil)
+         |> put_flash(:error, "Report access expired. Reload to continue.")}
     end
   end
 
-  @impl true
-  def handle_event("export_form_1099_pdf", _, socket) do
-    report = socket.assigns.report
+  defp export("export_form_1099_csv", socket, tenant, report) do
+    {:ok, export_id, file_name} = ReportExport.export_form_1099(tenant, report)
+    download_url = ExportDownloads.download_url(tenant.id, export_id, file_name)
 
-    if is_nil(report) do
-      {:noreply, put_flash(socket, :error, "No report to export")}
-    else
-      tenant = socket.assigns.tenant
+    {:noreply,
+     socket
+     |> push_event("download_url", %{url: download_url})
+     |> put_flash(:success, "CSV exported")}
+  end
 
-      case ReportExport.export_form_1099_pdf(tenant, report, company_name: tenant.name || "") do
-        {:ok, export_id, file_name, download_name} ->
-          download_url =
-            ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
+  defp export("export_form_1099_pdf", socket, tenant, report) do
+    case ReportExport.export_form_1099_pdf(tenant, report, company_name: tenant.name || "") do
+      {:ok, export_id, file_name, download_name} ->
+        download_url =
+          ExportDownloads.pdf_download_url(tenant.id, export_id, file_name, download_name)
 
-          {:noreply,
-           socket
-           |> push_event("download_url", %{url: download_url})
-           |> put_flash(:success, "PDF exported")}
+        {:noreply,
+         socket
+         |> push_event("download_url", %{url: download_url})
+         |> put_flash(:success, "PDF exported")}
 
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "PDF export failed: #{inspect(reason)}")}
-      end
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "PDF export failed: #{inspect(reason)}")}
     end
   end
 
@@ -168,20 +179,17 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
     {:noreply, push_patch(socket, to: ~p"/reports/form-1099?#{params}")}
   end
 
-  defp load_report(socket) do
-    if connected?(socket) do
-      report =
-        Form1099Report.generate(
-          socket.assigns.tenant.id,
-          socket.assigns.year,
-          sort_by: socket.assigns.sort_by,
-          sort_dir: socket.assigns.sort_dir
-        )
+  defp generate_report(socket) do
+    Form1099Report.generate(
+      socket.assigns.tenant.id,
+      socket.assigns.year,
+      sort_by: socket.assigns.sort_by,
+      sort_dir: socket.assigns.sort_dir
+    )
+  end
 
-      assign(socket, :report, report)
-    else
-      assign(socket, :report, nil)
-    end
+  defp load_report(socket) do
+    assign(socket, :report, if(connected?(socket), do: generate_report(socket)))
   rescue
     error in UnsupportedCurrencyError ->
       socket
@@ -328,24 +336,43 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
               {@company_name} - Tax year {@year}
             </p>
           </div>
-          <div class="flex items-center gap-2">
-            <button
-              id="form-1099-export-csv"
-              phx-click="export_form_1099_csv"
-              class="px-3 py-1.5 text-sm font-medium text-base-content bg-base-200 hover:bg-base-300 rounded-full transition-colors flex items-center gap-2"
-            >
-              <.icon name="hero-document-arrow-down" class="size-4" />
-              Export CSV
-            </button>
-            <button
-              id="form-1099-export-pdf"
-              phx-click="export_form_1099_pdf"
-              class="px-3 py-1.5 text-sm font-medium text-base-content bg-base-200 hover:bg-base-300 rounded-full transition-colors flex items-center gap-2"
-            >
-              <.icon name="hero-document-text" class="size-4" />
-              Export PDF
-            </button>
+          <div class="flex flex-col items-end gap-1">
+            <div class="flex items-center gap-2">
+              <button
+                id="form-1099-export-csv"
+                aria-describedby="form-1099-csv-notice"
+                phx-click="export_form_1099_csv"
+                class="px-3 py-1.5 text-sm font-medium text-base-content bg-base-200 hover:bg-base-300 rounded-full transition-colors flex items-center gap-2"
+              >
+                <.icon name="hero-document-arrow-down" class="size-4" />
+                Export CSV
+              </button>
+              <button
+                id="form-1099-export-pdf"
+                phx-click="export_form_1099_pdf"
+                class="px-3 py-1.5 text-sm font-medium text-base-content bg-base-200 hover:bg-base-300 rounded-full transition-colors flex items-center gap-2"
+              >
+                <.icon name="hero-document-text" class="size-4" />
+                Export PDF
+              </button>
+            </div>
+            <p id="form-1099-csv-notice" class="text-xs text-base-content/70">
+              CSV omits tax ID numbers.
+            </p>
           </div>
+        </div>
+
+        <div id="form-1099-thresholds" class="px-6 py-3 border-b border-neutral text-sm">
+          <span class="font-medium mr-2">Reporting thresholds</span>
+          {Map.get(@report, :threshold_summary) || format_currency(@report.threshold)}
+          <p
+            :if={Map.get(@report, :threshold_warning)}
+            id="form-1099-threshold-warning"
+            class="mt-1 text-warning font-medium"
+            role="status"
+          >
+            {@report.threshold_warning}
+          </p>
         </div>
 
         <table class="w-full text-sm">
@@ -369,7 +396,8 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
               </tr>
             <% else %>
               <%= for row <- @report.rows do %>
-                <.vendor_row row={row} expanded={MapSet.member?(@expanded_vendors, row.vendor_id)} />
+                <% key = vendor_row_key(row) %>
+                <.vendor_row row={row} row_key={key} expanded={MapSet.member?(@expanded_vendors, key)} />
               <% end %>
             <% end %>
           </tbody>
@@ -440,16 +468,25 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
     """
   end
 
+  # Unmatched references can recur across connections. Use a payment UUID
+  # from the group so expanding one vendor never opens another group's rows.
+  defp vendor_row_key(%{vendor_record_id: nil, payments: [%{id: _} | _] = payments}) do
+    "unmatched-" <> Enum.min_by(payments, & &1.id).id
+  end
+
+  defp vendor_row_key(row), do: row.vendor_id
+
   attr(:row, :map, required: true)
+  attr(:row_key, :string, required: true)
   attr(:expanded, :boolean, required: true)
 
   defp vendor_row(assigns) do
     ~H"""
     <tr
-      id={"form-1099-vendor-#{@row.vendor_id}"}
+      id={"form-1099-vendor-#{@row_key}"}
       class="border-b border-neutral/30 cursor-pointer hover:bg-base-200"
       phx-click="toggle_vendor"
-      phx-value-vendor-id={@row.vendor_id}
+      phx-value-vendor-id={@row_key}
     >
       <td class="px-6 py-2 text-left text-base-content font-medium">
         <span class="inline-flex items-center gap-2">
@@ -473,7 +510,7 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
           @row.meets_threshold? && "bg-success/15 text-success",
           not @row.meets_threshold? && "bg-base-200 text-base-content/60"
         ]}>
-          {if @row.meets_threshold?, do: "Meets threshold", else: "Below threshold"}
+          {reporting_status(@row)}
         </span>
       </td>
       <td class="px-6 py-2 text-left text-xs text-base-content/70">
@@ -481,6 +518,22 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
       </td>
     </tr>
     <%= if @expanded do %>
+      <tr
+        :if={Map.get(@row, :category_totals, []) != []}
+        id={"form-1099-categories-#{@row_key}"}
+        class="border-b border-neutral/20 bg-base-200/50"
+      >
+        <td colspan="7" class="px-6 py-2 pl-14 text-xs">
+          <ul class="space-y-1">
+            <li :for={category <- @row.category_totals} class="flex flex-wrap items-center gap-x-4">
+              <span class="font-medium">{category.label}</span>
+              <span class="tabular-nums">Paid ${format_currency(category.amount)}</span>
+              <span class="tabular-nums">Threshold ${format_currency(category.threshold)}</span>
+              <span class="font-medium">{reporting_status(category)}</span>
+            </li>
+          </ul>
+        </td>
+      </tr>
       <%= for payment <- @row.payments do %>
         <tr class="border-b border-neutral/20 bg-base-200/30">
           <td class="px-6 py-1.5 pl-14 text-base-content/80 text-xs">
@@ -489,7 +542,10 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
               {payment.document_number || payment.source_id || "-"} - {format_date(payment.date)}
             </span>
           </td>
-          <td class="px-6 py-1.5 text-xs text-base-content/50">{payment.form_type}</td>
+          <td class="px-6 py-1.5 text-xs text-base-content/70">
+            {payment.form_type}
+            <span class="block">{Map.get(payment, :category_label)}</span>
+          </td>
           <td class="px-6 py-1.5 text-right font-mono text-xs text-base-content/70">
             {if payment.form_type == "1099-NEC", do: format_currency(payment.amount), else: "-"}
           </td>
@@ -497,7 +553,9 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
             {if payment.form_type == "1099-MISC", do: format_currency(payment.amount), else: "-"}
           </td>
           <td class="px-6 py-1.5 text-right font-mono text-xs text-base-content/70">{format_currency(payment.amount)}</td>
-          <td></td>
+          <td class="px-6 py-1.5 text-xs text-base-content/70">
+            <span :if={Map.get(payment, :backup_withholding?)}>Backup withholding</span>
+          </td>
           <td></td>
         </tr>
       <% end %>
@@ -562,17 +620,22 @@ defmodule BackfillWeb.ReportsLive.Form1099 do
   defp format_date(nil), do: "-"
   defp format_date(%Date{} = d), do: Calendar.strftime(d, "%b %d, %Y")
 
+  defp reporting_status(%{backup_withholding?: true}), do: "Backup withholding"
+  defp reporting_status(%{meets_threshold?: true}), do: "Meets threshold"
+  defp reporting_status(_), do: "Below threshold"
+
   defp format_tin(row) do
-    case {row.tin, row.tin_type} do
-      {nil, _} -> "Missing"
-      {tin, nil} -> tin <> " - Type?"
-      {tin, type} -> tin <> " - " <> format_tin_type(type)
+    case Form1099Report.masked_tin(row) do
+      nil -> "Missing"
+      tin when row.tax_id_source == :metadata -> tin <> " - Last four only"
+      tin when is_nil(row.tin_type) -> tin <> " - Type?"
+      tin -> tin <> " - " <> format_tin_type(row.tin_type)
     end
   end
 
   defp format_tin_type(:ssn), do: "SSN"
   defp format_tin_type(:ein), do: "EIN"
-  defp format_tin_type(type) when is_binary(type), do: String.upcase(type)
+  defp format_tin_type(:itin), do: "ITIN"
   defp format_tin_type(_), do: ""
 
   defp exception_summary([]), do: "-"

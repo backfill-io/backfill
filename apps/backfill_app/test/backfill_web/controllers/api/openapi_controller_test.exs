@@ -828,6 +828,9 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       conn = get(conn, "/openapi.json")
       %{"paths" => paths, "components" => %{"schemas" => schemas}} = json_response(conn, 200)
 
+      assert %{"data" => %{"tax_ids" => nil}} =
+               get_in(paths, ~w(/v1/vendors post responses 201 content application/json example))
+
       invoice_create_example =
         get_in(paths, [
           "/v1/invoices",
@@ -1021,6 +1024,19 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       end
 
       assert schemas["CustomerUpdateInput"]["properties"]["tax_exempt"]["type"] == "boolean"
+      assert schemas["CustomerInput"]["properties"]["tax_ids"]["type"] == "array"
+
+      assert schemas["CustomerInput"]["properties"]["tax_exemption_certificate"]["type"] ==
+               "object"
+
+      for field <- ~w(tax_ids tax_exemption_certificate) do
+        assert schemas["CustomerRecord"]["properties"][field]["type"] == "null"
+        assert field in schemas["CustomerRecord"]["required"]
+      end
+
+      assert schemas["VendorInput"]["properties"]["tax_ids"]["type"] == "array"
+      assert schemas["VendorRecord"]["properties"]["tax_ids"]["type"] == "null"
+      assert "tax_ids" in schemas["VendorRecord"]["required"]
     end
 
     test "CreditMemo write schemas expose only root correction authority", %{conn: conn} do

@@ -7,6 +7,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.EditorForm do
   alias BackfillWeb.Components.DocumentLineForm
   alias BackfillWeb.Components.LineItemsColumns
   alias BackfillWeb.Components.SearchableSelect
+  alias BackfillWeb.Live.Canonical.Form1099Field
 
   # ============================================================================
   # Expense Form
@@ -172,6 +173,12 @@ defmodule BackfillWeb.Canonical.ExpenseLive.EditorForm do
                   prompt="Select method..."
                 />
               </div>
+
+              <Form1099Field.select
+                id="expense-form-1099-type"
+                name="expense[form_1099_type]"
+                value={@form[:form_1099_type].value}
+              />
 
               <div class="col-span-2">
                 <label class="block text-sm font-medium text-base-content/70 mb-1">

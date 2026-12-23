@@ -16,6 +16,7 @@ defmodule Backfill.Resources.Finance.Customer do
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
   alias Backfill.Canonical.Attributes
+  alias Backfill.TaxIdPrivacy
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
 
@@ -56,7 +57,7 @@ defmodule Backfill.Resources.Finance.Customer do
     attribute(:phone, :string)
     attribute(:currency, :string)
     # Storing as map[] for now, should be list of maps
-    attribute(:tax_ids, {:array, :map}, default: [])
+    attribute(:tax_ids, {:array, :map}, default: [], sensitive?: true)
     attribute(:metadata, :map, default: %{})
 
     # Enhanced customer fields (9.6.8)
@@ -69,7 +70,7 @@ defmodule Backfill.Resources.Finance.Customer do
     end
 
     attribute(:tax_exempt_reason, :string)
-    attribute(:tax_exemption_certificate, :map, default: %{})
+    attribute(:tax_exemption_certificate, :map, default: %{}, sensitive?: true)
     attribute(:source_metadata, :map, default: %{})
     attribute(:company_name, :string)
     attribute(:description, :string)
@@ -126,6 +127,8 @@ defmodule Backfill.Resources.Finance.Customer do
         :category_ids,
         :metadata
       ])
+
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         address_args = %{

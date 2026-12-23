@@ -30,6 +30,8 @@ defmodule Backfill.Resources.AuditLog do
   use Backfill.ResourceRls
   use Backfill.ResourcePolicy
 
+  alias Backfill.Audit.Redaction
+
   postgres do
     table("audit_logs")
     repo(Backfill.Repo)
@@ -87,6 +89,16 @@ defmodule Backfill.Resources.AuditLog do
     create_timestamp(:inserted_at, type: :utc_datetime_usec)
   end
 
+  # Historical events are immutable. Apply the same protection to all read
+  # actions, including the activity timeline and the tenant audit log.
+  preparations do
+    prepare(fn query, _context ->
+      Ash.Query.after_action(query, fn _query, logs ->
+        {:ok, Enum.map(logs, &Redaction.event/1)}
+      end)
+    end)
+  end
+
   actions do
     defaults([:read])
 
@@ -105,6 +117,11 @@ defmodule Backfill.Resources.AuditLog do
         :metadata,
         :ip_address
       ])
+
+      # Cover direct writes and jobs enqueued by earlier notifier versions.
+      change(fn changeset, _context ->
+        Ash.Changeset.update_change(changeset, :metadata, &Redaction.metadata/1)
+      end)
     end
 
     read :list_for_tenant do

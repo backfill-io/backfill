@@ -6,12 +6,14 @@ defmodule BackfillWeb.Api.Customers.Controller do
   """
   use BackfillWeb, :controller
 
+  alias BackfillWeb.Api.PartyResponse
+
   plug(
     BackfillWeb.Plugs.RequireScope,
     [scope: "finance:write"] when action in [:create, :update, :delete]
   )
 
-  plug(BackfillWeb.Plugs.Idempotency)
+  plug(BackfillWeb.Plugs.Idempotency, replay_filter: &PartyResponse.replay/2)
 
   import Ash.Query
   import Backfill.MapUtils, only: [maybe_put: 3]
@@ -46,9 +48,8 @@ defmodule BackfillWeb.Api.Customers.Controller do
       {records, pagination} =
         H.read_page!(query, pagination_params, actor: actor, tenant: tenant_id)
 
-      conn
-      |> put_status(:ok)
-      |> json(H.serialize_list(records, Contract, pagination))
+      public = Enum.map(records, &PartyResponse.public_customer(&1, actor))
+      json(conn, H.serialize_list(public, Contract, pagination))
     end
   end
 
@@ -57,9 +58,7 @@ defmodule BackfillWeb.Api.Customers.Controller do
     actor = conn.assigns.actor
 
     with {:ok, record} <- fetch_customer(id, tenant_id, actor) do
-      conn
-      |> put_status(:ok)
-      |> json(H.serialize_record(record, Contract))
+      render_customer(conn, :ok, record)
     end
   end
 
@@ -71,22 +70,15 @@ defmodule BackfillWeb.Api.Customers.Controller do
     # upsert key, so keep that identity under server control on create.
     params = Map.drop(params, ["customer_id", "source_id"])
 
-    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id) do
-      source_id = Map.fetch!(ingest_params.canonical, "customer_id")
-      ingest_params = put_in(ingest_params, [:canonical, "source_id"], source_id)
-
-      case Finance.create_canonical_customer(ingest_params,
-             tenant: tenant_id,
-             actor: actor
-           ) do
-        {:ok, record} ->
-          conn
-          |> put_status(:created)
-          |> json(H.serialize_record(record, Contract))
-
-        {:error, error} ->
-          {:error, {:invalid_payload, H.format_ash_error(error)}}
-      end
+    with {:ok, ingest_params} <- H.build_ingest_params(params, Contract, tenant_id),
+         source_id = Map.fetch!(ingest_params.canonical, "customer_id"),
+         attrs = put_in(ingest_params, [:canonical, "source_id"], source_id),
+         {:ok, record} <-
+           Finance.create_canonical_customer(attrs, tenant: tenant_id, actor: actor) do
+      render_customer(conn, :created, record)
+    else
+      {:error, {:invalid_payload, errors}} -> invalid_customer(errors)
+      {:error, error} -> invalid_customer(H.format_ash_error(error))
     end
   end
 
@@ -115,12 +107,10 @@ defmodule BackfillWeb.Api.Customers.Controller do
 
       case Ash.update(record, update_attrs, action: :update, actor: actor, tenant: tenant_id) do
         {:ok, updated} ->
-          conn
-          |> put_status(:ok)
-          |> json(H.serialize_record(updated, Contract))
+          render_customer(conn, :ok, updated)
 
         {:error, error} ->
-          {:error, {:invalid_payload, H.format_ash_error(error)}}
+          invalid_customer(H.format_ash_error(error))
       end
     end
   end
@@ -141,6 +131,14 @@ defmodule BackfillWeb.Api.Customers.Controller do
       end
     end
   end
+
+  defp render_customer(conn, status, customer) do
+    public = PartyResponse.public_customer(customer, conn.assigns.actor)
+    conn |> put_status(status) |> json(H.serialize_record(public, Contract))
+  end
+
+  defp invalid_customer(errors),
+    do: {:error, {:invalid_payload, PartyResponse.field_errors(errors)}}
 
   defp put_tax_exempt(attrs, value) when is_boolean(value) do
     attrs

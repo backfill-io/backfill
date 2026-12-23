@@ -150,6 +150,8 @@ defmodule BackfillWeb.Canonical.BillPaymentFormLiveTest do
       send(view.pid, {"bill_selected", %{id: to_string(bill.id)}})
       _html = render(view)
 
+      assert has_element?(view, "#payment-form-1099-type option[value=''][selected]")
+
       view
       |> form("#bill-payment-form", %{
         "payment" => %{
@@ -158,6 +160,7 @@ defmodule BackfillWeb.Canonical.BillPaymentFormLiveTest do
           "amount" => "400",
           "currency" => "USD",
           "payment_date" => "2026-07-30",
+          "form_1099_type" => "1099-MISC-10",
           "payment_method" => "ach"
         }
       })
@@ -170,11 +173,48 @@ defmodule BackfillWeb.Canonical.BillPaymentFormLiveTest do
 
       assert payment.vendor_id == vendor.id
       assert payment.bill_id == bill.id
+      assert payment.is_1099_eligible
+      assert payment.form_1099_type == "1099-MISC-10"
       assert Decimal.eq?(payment.amount, Decimal.new("400"))
     end
 
+    @tag skip: @mutation_skip
+    test "marking a vendor includes a previously recorded ACH payment in the correct tax year",
+         %{conn: conn, vendor: vendor, bill: bill} do
+      {:ok, payment, _} = live(conn, ~p"/bill-payments/new")
+      send(payment.pid, {"bill_selected", %{id: bill.id}})
+      render(payment)
+
+      payment
+      |> form("#bill-payment-form", %{
+        "payment" => %{
+          "vendor_id" => vendor.id,
+          "bill_id" => bill.id,
+          "amount" => "700",
+          "currency" => "USD",
+          "payment_date" => "2026-07-30",
+          "payment_method" => "ach"
+        }
+      })
+      |> render_submit()
+
+      assert_redirect(payment)
+      report_path = ~p"/reports/form-1099?preset=custom&year=2026"
+      {:ok, before_edit, _} = live(conn, report_path)
+      refute has_element?(before_edit, "#form-1099-vendor-#{vendor.id}")
+
+      {:ok, editor, _} = live(conn, ~p"/vendors/#{vendor.id}/edit")
+      editor |> form("#vendor-form", %{"vendor" => %{"is_1099" => "true"}}) |> render_submit()
+      assert_redirect(editor)
+
+      {:ok, report, _} = live(conn, report_path)
+      row = "#form-1099-vendor-#{vendor.id}"
+      assert has_element?(report, row, vendor.name)
+      assert has_element?(report, row, "700.00")
+      assert has_element?(report, row, "Below threshold")
+    end
+
     test "excludes paid bills from the bill list", %{conn: conn, tenant: tenant, vendor: vendor} do
-      # Create a paid bill for the same vendor
       {:ok, _paid_bill} =
         create_canonical_vendor_bill(
           %{

@@ -763,6 +763,15 @@ defmodule BackfillWeb.InboxLive do
     do: DocumentReviewHandlers.handle_task_updated(task_id, fields, socket)
 
   @impl true
+  def handle_info({:inbox_updated, :bank_amount_change}, socket) do
+    socket = TaskFiltering.load_tasks(socket)
+
+    case socket.assigns.detail do
+      %{task_type: :bank_amount_change, id: id} -> {:noreply, TaskActions.select_task(socket, id)}
+      _ -> {:noreply, socket}
+    end
+  end
+
   def handle_info({:inbox_updated, _task}, socket) do
     {:noreply, TaskFiltering.load_tasks(socket)}
   end

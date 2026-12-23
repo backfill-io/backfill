@@ -14,7 +14,7 @@ defmodule Backfill.Inbox.Query do
   alias Backfill.{Permissions, Repo}
 
   @categories %{
-    transactions: [:uncategorized_transaction, :needs_account],
+    transactions: [:uncategorized_transaction, :needs_account, :bank_amount_change],
     document_review: [:document_review],
     drafts: [:journal_entry_review, :payment_review, :invoice_import_review],
     errors: [:import_error, :policy_failure]

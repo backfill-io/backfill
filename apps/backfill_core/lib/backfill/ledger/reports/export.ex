@@ -1012,7 +1012,7 @@ defmodule Backfill.Ledger.Reports.Export do
       "1099-NEC",
       "1099-MISC",
       "Total",
-      "Meets Threshold?",
+      "Reportable?",
       "W-9 On File?",
       "Exceptions"
     ]
@@ -1021,7 +1021,8 @@ defmodule Backfill.Ledger.Reports.Export do
       Enum.map(report.rows, fn row ->
         [
           row.vendor_name,
-          tin_for_export(row),
+          # Preserve the TIN column for compatibility without exporting any digits.
+          "",
           tin_type_for_export(row.tin_type),
           decimal_to_string(row.nec_total),
           decimal_to_string(row.misc_total),
@@ -1049,11 +1050,17 @@ defmodule Backfill.Ledger.Reports.Export do
       ["Report Type", "Form 1099"],
       ["Reporting Currency", report.reporting_currency],
       ["Year", to_string(report.year)],
-      ["Threshold", decimal_to_string(report.threshold)],
+      ["Thresholds", Map.get(report, :threshold_summary) || decimal_to_string(report.threshold)],
       ["Filable Vendors", to_string(report.totals.filable_vendor_count)],
       ["Below Threshold Vendors", to_string(report.totals.below_threshold_count)],
       ["Exception Vendors", to_string(report.totals.exception_count)]
     ]
+
+    warning_rows =
+      case Map.get(report, :threshold_warning) do
+        nil -> []
+        warning -> [["Threshold warning", warning]]
+      end
 
     exception_rows =
       if report.exceptions == [] do
@@ -1072,20 +1079,47 @@ defmodule Backfill.Ledger.Reports.Export do
       end
 
     build_csv(
-      [header | rows] ++ [totals_row] ++ metadata_rows ++ [[], ["Exceptions"]] ++ exception_rows
+      [header | rows] ++
+        [totals_row] ++
+        metadata_rows ++
+        warning_rows ++
+        form_1099_category_rows(report.rows) ++ [[], ["Exceptions"]] ++ exception_rows
     )
   end
 
-  defp tin_for_export(row) do
-    case row.tax_id_number do
-      value when is_binary(value) and value != "" -> value
-      _ -> row.tin || ""
+  defp form_1099_category_rows(rows) do
+    categories =
+      for row <- rows, category <- Map.get(row, :category_totals, []) do
+        [
+          row.vendor_name,
+          category.label,
+          decimal_to_string(category.amount),
+          decimal_to_string(category.threshold),
+          yes_no(Map.get(category, :backup_withholding?, false)),
+          yes_no(category.meets_threshold?)
+        ]
+      end
+
+    case categories do
+      [] ->
+        []
+
+      _ ->
+        [
+          [],
+          ["Vendor", "Category", "Amount", "Threshold", "Backup withholding?", "Reportable?"]
+          | categories
+        ]
     end
   end
 
   defp tin_type_for_export(:ssn), do: "SSN"
   defp tin_type_for_export(:ein), do: "EIN"
-  defp tin_type_for_export(type) when is_binary(type), do: String.upcase(type)
+  defp tin_type_for_export(:itin), do: "ITIN"
+
+  defp tin_type_for_export(type) when type in ~w(ssn ein itin SSN EIN ITIN),
+    do: String.upcase(type)
+
   defp tin_type_for_export(_), do: ""
 
   defp yes_no(true), do: "Yes"
@@ -1151,7 +1185,19 @@ defmodule Backfill.Ledger.Reports.Export do
     export_id = Ecto.UUID.generate()
     file_name = "#{report_name}_#{export_id}.#{extension}"
     path = Path.join([get_base_dir(), resolve_tenant_id(tenant), file_name])
-    write_export_file!(path, content)
+
+    if report_name == "form_1099" and extension == "csv" do
+      # Restrict access to the vendor summary before writing the first byte.
+      File.mkdir_p!(Path.dirname(path))
+
+      File.open!(path, [:write, :binary, :exclusive], fn file ->
+        File.chmod!(path, 0o600)
+        :ok = IO.binwrite(file, content)
+      end)
+    else
+      write_export_file!(path, content)
+    end
+
     {:ok, export_id, file_name}
   end
 

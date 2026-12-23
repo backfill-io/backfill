@@ -69,6 +69,25 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentityTest do
     assert bills_for(context.tenant.id, lookalike) == []
   end
 
+  test "UUID and 16-byte source IDs resolve within their original source", context do
+    for ref <- [Ecto.UUID.generate(), "0123456789abcdef"] do
+      vendor = vendor!(context, ref, "api", nil)
+      bill = bill!(context, ref, "api", nil)
+      bill!(context, ref, "different-source", nil)
+      report = ApAging.generate(context.tenant.id, ~D[2026-01-31])
+      assert %{bills: [%{id: ^bill}]} = Enum.find(report.rows, &(&1.vendor_id == vendor))
+      assert [%{id: ^bill}] = bills_for(context.tenant.id, vendor)
+    end
+  end
+
+  test "16-byte text cannot be mistaken for another vendor's raw UUID" do
+    ref = "0123456789abcdef"
+    vendor = %{id: Ecto.UUID.generate(), source_id: ref, source_system: "api", connection_id: nil}
+    other = %{vendor | id: Ecto.UUID.load!(ref), source_id: "another"}
+    lookup = VendorBillIdentity.lookup([vendor, other])
+    assert lookup.(%{vendor_id: ref, source_system: "api", connection_id: nil}) == vendor
+  end
+
   test "a vendor from another tenant cannot claim current-tenant bills", context do
     other = TenantsFixtures.tenant_fixture()
     other_vendor = vendor!(%{context | tenant: other}, "shared", "provider-a", nil)

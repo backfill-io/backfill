@@ -164,7 +164,10 @@ defmodule BackfillWeb.Api.Proposals.ControllerTest do
       refute response.resp_body =~ "issued.pdf"
     end
 
-    assert Phoenix.Logger.filter_values(ctx.invoice)["evidence"] == "[FILTERED]"
+    logged = inspect(Phoenix.Logger.filter_values(ctx.invoice))
+    [%{"base64_content" => encoded}] = ctx.invoice["evidence"]
+    refute logged =~ "issued.pdf"
+    refute logged =~ encoded
     assert [] == Finance.list_proposals!(ctx.opts)
     assert [] == Inbox.list_tasks_by_type!(:invoice_import_review, ctx.opts)
   end

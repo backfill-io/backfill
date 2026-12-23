@@ -22,6 +22,7 @@ defmodule Backfill.Inbox.TaskGenerator do
   alias Backfill.Quarantine.ErrorFormatter
   alias Backfill.Quarantine.Guidance
   alias Backfill.Resources.PolicyRun
+  alias Backfill.TaxIdPrivacy
 
   require Logger
 
@@ -52,12 +53,13 @@ defmodule Backfill.Inbox.TaskGenerator do
   end
 
   defp create_quarantine_task(record, tenant_id, priority) do
+    details = TaxIdPrivacy.without_identifiers(record.details)
     category = Guidance.category(record.workflow, record.reason)
-    workflow_label = humanize_quarantine_subject(record.workflow, record.details)
+    workflow_label = humanize_quarantine_subject(record.workflow, details)
     title = "#{category}: #{workflow_label}"
 
-    summary = ErrorFormatter.summary(record.reason, record.details)
-    explanation = Guidance.explanation(record.reason, record.details)
+    summary = ErrorFormatter.summary(record.reason, details)
+    explanation = Guidance.explanation(record.reason, details)
     description = quarantine_description(record.reason, summary, explanation)
 
     suggested_action =
@@ -69,8 +71,8 @@ defmodule Backfill.Inbox.TaskGenerator do
       "reason" => record.reason,
       "category" => category,
       "suggested_action" => suggested_action,
-      "details" => record.details,
-      "payload" => record.payload,
+      "details" => details,
+      "payload" => TaxIdPrivacy.without_identifiers(record.payload),
       "quarantine_status" => to_string(record.status),
       "import_job_id" => record.import_job_id
     }

@@ -29,6 +29,7 @@ defmodule Backfill.Notifiers.AuditNotifier do
   use Ash.Notifier
 
   alias Backfill.Documents.RecordDisplay
+  alias Backfill.TaxIdPrivacy
 
   require Logger
 
@@ -267,7 +268,9 @@ defmodule Backfill.Notifiers.AuditNotifier do
   defp inspect_value(v) when is_number(v), do: v
   defp inspect_value(v) when is_boolean(v), do: v
   defp inspect_value(v) when is_atom(v), do: Atom.to_string(v)
-  defp inspect_value(v), do: inspect(v)
+  # Remove identifiers while we still have the original map keys. inspect/1
+  # turns nested metadata into opaque strings and can truncate long values.
+  defp inspect_value(v), do: inspect(TaxIdPrivacy.without_identifiers(v))
 
   defp safe_map_from_struct(%{__struct__: _} = struct) do
     try do

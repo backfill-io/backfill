@@ -35,6 +35,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
   alias BackfillWeb.Live.Canonical.DocumentFormHelpers
   alias BackfillWeb.Live.Canonical.DocumentFormTotals
   alias BackfillWeb.Live.Canonical.DocumentLineItems
+  alias BackfillWeb.Live.Canonical.Form1099Field
 
   import BackfillWeb.Helpers.ListPage.Parsing, only: [presence: 1]
 
@@ -103,7 +104,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
             selected_vendor_id,
             vendor_name,
             account_options,
-            dimensions
+            socket.assigns.expense_transaction_type
           )
       end
 
@@ -422,6 +423,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
       "currency" => currency,
       "tax_amount" => "",
       "category" => "",
+      "form_1099_type" => "",
       "description" => "",
       "payment_method" => ""
     }
@@ -464,6 +466,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
       "currency" => expense.currency,
       "tax_amount" => expense.tax_amount && Decimal.to_string(expense.tax_amount),
       "category" => expense.category,
+      "form_1099_type" => Form1099Field.value(expense),
       "description" => expense.description
     }
   end
@@ -484,13 +487,18 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
             "payment_method" => expense.payment_method
           })
 
-        line_items = load_line_items_for_edit(expense, actor)
+        detail =
+          Document.load_document_detail!(expense.id, %{include_related?: false},
+            tenant: tenant.id,
+            actor: actor
+          )
 
         socket
         |> DocumentEditor.edit_form(:selected_expense, expense, form_data)
         |> assign(:selected_vendor_id, expense.vendor_id)
         |> assign(:payment_account_id, expense.payment_account_id)
-        |> assign(:line_items, line_items)
+        |> assign(:expense_transaction_type, transaction_type(detail.payload))
+        |> assign(:line_items, line_items_for_edit(expense, detail.lines))
 
       {:error, _} ->
         socket
@@ -508,16 +516,15 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
   # Private Helpers
   # ============================================================================
 
+  # Transaction direction belongs to the saved version, outside the editable fields.
+  # Older credits use the same journal direction as a refund.
+  defp transaction_type(%{"transaction_type" => "credit_card_credit"}), do: "refund"
+  defp transaction_type(payload), do: payload["transaction_type"]
+
   # Existing line normalization handles persisted and legacy fallback shapes in one boundary.
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
-  defp load_line_items_for_edit(expense, actor) do
-    detail =
-      Document.load_document_detail!(expense.id, %{include_related?: false},
-        tenant: expense.tenant_id,
-        actor: actor
-      )
-
-    case detail.lines do
+  defp line_items_for_edit(expense, lines) do
+    case lines do
       [_ | _] = doc_lines ->
         Enum.map(doc_lines, fn dl ->
           dims = dl.dimensions || %{}
@@ -591,6 +598,8 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
       "status" => "draft"
     }
 
+    payload = Map.merge(payload, Form1099Field.attributes(params))
+
     case process_expense(tenant, payload, actor, params, :create) do
       {:ok, %{document_id: id}} ->
         expense = Finance.get_expense!(id, tenant: tenant.id, actor: actor)
@@ -618,7 +627,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
          vendor_id,
          vendor_name,
          account_options,
-         _dimensions
+         transaction_type
        ) do
     tax_amount = CanonicalUtils.to_decimal(params["tax_amount"])
     expense_date = Parsing.parse_date(params["expense_date"])
@@ -635,6 +644,7 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
       "expense_id" => expense.source_id || to_string(expense.id),
       "source_system" => expense.source_system || "manual",
       "connection_id" => expense.connection_id,
+      "transaction_type" => transaction_type,
       "document_date" => if(expense_date, do: Date.to_iso8601(expense_date)),
       "effective_date" => if(expense_date, do: Date.to_iso8601(expense_date)),
       "expense_date" => if(expense_date, do: Date.to_iso8601(expense_date)),
@@ -650,8 +660,14 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
       "expense_account_code" => first_line_account_code,
       "payment_account_id" => presence(payment_account_id),
       "line_items" => lines,
+      "metadata" => expense.metadata,
       "status" => to_string(expense.approval_status || :draft)
     }
+
+    payload =
+      payload
+      |> preserve_payment_method(expense)
+      |> Map.merge(Form1099Field.attributes(params, expense))
 
     case process_expense(tenant, payload, actor, params, :update, expense.id) do
       {:ok, %{document_id: id}} ->
@@ -662,6 +678,17 @@ defmodule BackfillWeb.Canonical.ExpenseLive.Form do
         error
     end
   end
+
+  defp preserve_payment_method(
+         %{"payment_method" => method} = payload,
+         %{payment_method: method} = expense
+       ) do
+    payload
+    |> Map.put("payment_method_type", expense.payment_method_type)
+    |> Map.put("payment_method_details", expense.payment_method_details)
+  end
+
+  defp preserve_payment_method(payload, _expense), do: payload
 
   defp build_expense_lines(line_items) do
     line_items

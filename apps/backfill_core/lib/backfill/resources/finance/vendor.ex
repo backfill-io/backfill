@@ -16,6 +16,7 @@ defmodule Backfill.Resources.Finance.Vendor do
   alias Ash.Changeset
   alias Backfill.Addresses.CountryCode
   alias Backfill.Canonical.Attributes
+  alias Backfill.TaxIdPrivacy
 
   import Backfill.Resources.Finance.Lookups, only: [address_present?: 1]
 
@@ -48,7 +49,7 @@ defmodule Backfill.Resources.Finance.Vendor do
     attribute(:default_expense_account_id, :uuid)
     attribute(:accounts_payable_account_id, :uuid)
     attribute(:category_ids, {:array, :string}, default: [])
-    attribute(:tax_ids, {:array, :map}, default: [])
+    attribute(:tax_ids, {:array, :map}, default: [], sensitive?: true)
     attribute(:tax_id_number, :string, sensitive?: true)
 
     attribute :tax_id_type, :atom do
@@ -108,6 +109,7 @@ defmodule Backfill.Resources.Finance.Vendor do
       ])
 
       change(fn changeset, _ctx -> normalize_tax_id_fields(changeset) end)
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         addr = Changeset.get_argument(changeset, :address)
@@ -155,12 +157,9 @@ defmodule Backfill.Resources.Finance.Vendor do
                 connection_id: Map.get(canonical, "connection_id"),
                 source_system: Map.get(canonical, "source_system") || "api",
                 source_id: Map.get(canonical, "source_id") || Map.get(canonical, "vendor_id"),
-                category_ids: Map.get(canonical, "category_ids") || [],
-                tax_ids: Map.get(canonical, "tax_ids") || [],
-                tax_id_number: normalize_tax_id_number(Map.get(canonical, "tax_id_number")),
-                tax_id_type: normalize_tax_id_type(Map.get(canonical, "tax_id_type")),
-                metadata: Map.get(canonical, "metadata") || %{}
+                category_ids: Map.get(canonical, "category_ids") || []
               })
+              |> Map.merge(optional_vendor_fields(canonical))
 
             Changeset.force_change_attributes(changeset, attrs)
 
@@ -170,6 +169,7 @@ defmodule Backfill.Resources.Finance.Vendor do
       end)
 
       change(fn changeset, _ctx -> normalize_tax_id_fields(changeset) end)
+      change(&TaxIdPrivacy.preserve_api_metadata/2)
 
       change(fn changeset, _ctx ->
         canonical = Changeset.get_argument(changeset, :canonical) || %{}
@@ -233,16 +233,23 @@ defmodule Backfill.Resources.Finance.Vendor do
 
   defp fetch(_, _), do: nil
 
+  # Ash upserts explicitly changed attributes. An omitted field must stay out
+  # of the change set so a sync preserves tax details and 1099 settings.
+  defp optional_vendor_fields(canonical) do
+    canonical
+    |> Map.take(~w(tax_ids tax_id_number tax_id_type metadata))
+    |> Map.new(fn
+      {"metadata", value} -> {:metadata, value || %{}}
+      {"tax_ids", value} -> {:tax_ids, value || []}
+      {"tax_id_number", value} -> {:tax_id_number, value}
+      {"tax_id_type", value} -> {:tax_id_type, normalize_tax_id_type(value)}
+    end)
+  end
+
   defp normalize_tax_id_fields(changeset) do
     changeset
-    |> Changeset.force_change_attribute(
-      :tax_id_number,
-      normalize_tax_id_number(Changeset.get_attribute(changeset, :tax_id_number))
-    )
-    |> Changeset.force_change_attribute(
-      :tax_id_type,
-      normalize_tax_id_type(Changeset.get_attribute(changeset, :tax_id_type))
-    )
+    |> Changeset.update_change(:tax_id_number, &normalize_tax_id_number/1)
+    |> Changeset.update_change(:tax_id_type, &normalize_tax_id_type/1)
   end
 
   defp normalize_tax_id_number(nil), do: nil

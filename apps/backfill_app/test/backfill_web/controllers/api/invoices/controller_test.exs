@@ -259,6 +259,40 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
                build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
     end
 
+    test "does not post a draft dated in a closed period" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+      read = fn -> build_conn() |> bearer_auth(client) |> get(path) |> json_response(200) end
+      %{"data" => %{"updated_at" => ts} = draft} = read.()
+
+      submit = fn ->
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", Ecto.UUID.generate())
+        |> post(path <> "/post", %{"expected_updated_at" => ts})
+      end
+
+      close = fn date ->
+        %{num_rows: 1} =
+          Repo.with_tenant(tenant.id, fn ->
+            Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+              date,
+              Ecto.UUID.dump!(tenant.id)
+            ])
+          end)
+      end
+
+      close.(~D[2026-07-23])
+      assert %{"code" => "period_closed"} = json_response(submit.(), 422)
+      # The approval revision covers the closing date, so only that may differ.
+      assert Map.delete(read.()["data"], "approval_revision") ==
+               Map.delete(draft, "approval_revision")
+
+      close.(~D[2026-07-22])
+      assert %{"data" => %{"status" => "approved"}} = json_response(submit.(), 200)
+    end
+
     test "posts only the reviewed draft and replays the command" do
       tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
       client = api_client_fixture(%{tenant: tenant})

@@ -8,11 +8,14 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   use BackfillWeb, :controller
 
   import Ash.Query, only: [filter: 2]
+  import Ecto.Query, only: [from: 2]
 
   alias Backfill.BookkeepingAccess
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Matching.InvoiceMatcher
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Invoice}
+  alias Backfill.Resources.Tenant
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.ResponseHelpers
   alias BackfillWeb.Plugs.RequireScope
@@ -128,6 +131,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
     Repo.with_tenant(tenant.id, fn ->
       with {:ok, txn} <- locked(BankTransaction, id, read),
            :ok <- check_deposit(txn, body, amount),
+           :ok <- check_period(tenant.id, txn),
            {:ok, bank} <- locked(BankAccount, txn.bank_account_id, read),
            {:ok, gl} <- locked(Account, body["deposit_to_account_id"], read),
            :ok <- check_bank(bank, gl),
@@ -145,6 +149,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
       {:ok, result} -> {:ok, result}
       {:error, {:not_found, _} = reason} -> {:error, reason}
       {:error, {:conflict, _} = reason} -> {:error, reason}
+      {:error, %PeriodLock.PeriodClosedError{} = reason} -> {:error, reason}
       {:error, _} -> conflict("Could not apply the reviewed deposit. Refresh both records.")
     end
   end
@@ -175,6 +180,13 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
     else
       conflict("The deposit changed or is no longer pending and uncategorized")
     end
+  end
+
+  # Ledger posting runs after this commits. Hold the company settings so its
+  # books cannot close between the check and the settled invoice.
+  defp check_period(tenant_id, txn) do
+    Repo.one!(from(t in Tenant, where: t.id == ^tenant_id, select: t.id, lock: "FOR SHARE"))
+    PeriodLock.require_open(tenant_id, DateTime.to_date(txn.posted_at))
   end
 
   defp check_bank(bank, gl) do

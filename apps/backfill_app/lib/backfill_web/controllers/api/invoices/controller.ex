@@ -37,6 +37,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   alias Backfill.Finance.SalesList
   alias Backfill.Inbound.Finance.{InvoiceApproval, InvoiceWorkflow}
   alias Backfill.Inbound.Payloads.Invoice, as: InvoicePayload
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Platform.TransactionCalculator
   alias Backfill.Resources.Finance.Invoice
   alias BackfillWeb.Api.ControllerHelpers, as: H
@@ -329,6 +330,9 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       {:error, {:conflict, _} = error} ->
         {:error, error}
 
+      {:error, %PeriodLock.PeriodClosedError{} = error} ->
+        {:error, error}
+
       {:error, {:invalid_idempotency_key, _} = error} ->
         {:error, error}
 
@@ -359,7 +363,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
         {:error, {:conflict, "The reviewed draft has changed. Fetch the current invoice."}}
 
       true ->
-        :ok
+        # Ledger posting runs later and cannot undo an approval, so refuse here.
+        PeriodLock.require_open(tenant.id, invoice.effective_date || invoice.document_date)
     end
   end
 

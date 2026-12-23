@@ -143,6 +143,23 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
     assert count_payments(ctx) == 0
   end
 
+  test "a deposit dated in a closed period leaves the invoice and bank row untouched", ctx do
+    close_books(ctx.tenant, ~D[2026-01-20])
+    refused = submit(ctx, ctx.payload) |> json_response(422)
+    assert refused["code"] == "period_closed"
+    assert refused["message"] =~ "2026-01-20"
+    assert count_payments(ctx) == 0
+    assert read!(ctx.client, "/v1/bank/transactions/#{ctx.txn.id}")["status"] == "pending"
+
+    settlement = read!(ctx.client, "/v1/invoices/#{ctx.payload["invoice_id"]}/settlement")
+    assert settlement["payment_status"] == "unpaid"
+    assert settlement["updated_at"] == ctx.payload["expected_invoice_updated_at"]
+
+    close_books(ctx.tenant, ~D[2026-01-19])
+    submit(ctx, ctx.payload) |> json_response(200)
+    assert count_payments(ctx) == 1
+  end
+
   test "malformed commands and missing request identity have no effect", ctx do
     submit(ctx, ctx.payload, nil) |> json_response(400)
 
@@ -266,6 +283,16 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
 
     conn = if key, do: put_req_header(conn, "idempotency-key", key), else: conn
     post(conn, "/v1/bank/transactions/#{ctx.txn.id}/apply_payment", Jason.encode!(body))
+  end
+
+  defp close_books(tenant, date) do
+    %{num_rows: 1} =
+      Repo.with_tenant(tenant.id, fn ->
+        Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+          date,
+          Ecto.UUID.dump!(tenant.id)
+        ])
+      end)
   end
 
   defp count_payments(ctx) do

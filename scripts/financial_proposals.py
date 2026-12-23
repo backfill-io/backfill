@@ -235,10 +235,10 @@ def receipt(response, expected_id=None):
         data = response["data"]
         require(expected_id is None or uid == expected_id, "Unexpected proposal ID.")
         require(data["status"] in ("pending_review", "applied", "dismissed"), "Invalid status.")
-        document = data["document_id"]
-        return {"proposal_id": uid, "status": data["status"],
-                "inbox_task_id": identifier(data["inbox_task_id"]),
-                "document_id": identifier(document) if document is not None else None}
+        # Submission-only and private agent keys receive null for these links.
+        links = {key: identifier(data[key]) if data[key] is not None else None
+                 for key in ("inbox_task_id", "document_id")}
+        return {"proposal_id": uid, "status": data["status"], **links}
     except (KeyError, TypeError):
         raise Invalid("Invalid proposal receipt.") from None
 

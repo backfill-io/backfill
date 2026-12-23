@@ -98,6 +98,23 @@ class ManifestTests(unittest.TestCase):
         self.assertNotEqual(keys[0], keys[4])
         self.assertNotEqual(keys[1], keys[7])
 
+    def test_restricted_keys_that_hide_record_links_can_submit_and_refresh(self):
+        def hidden(status):
+            return {"status": status, "inbox_task_id": None, "document_id": None, "batch_id": None}
+
+        self.request.side_effect = [response({"id": uid, "data": hidden("pending_review")})
+                                    for uid in (INVOICE, PAYMENT)]
+        self.manifest = self.run_cli("--submit")
+        self.assertEqual(self.manifest["mode"], "submitted")
+        self.assertEqual(self.manifest["invoices"][0]["proposal_id"], INVOICE)
+        self.assertIsNone(self.manifest["payments"][0]["inbox_task_id"])
+
+        self.request.side_effect = [response({"id": uid, "data": hidden("applied")})
+                                    for uid in (INVOICE, PAYMENT)]
+        current = self.run_cli("--status")
+        self.assertEqual([current[kind][0]["status"] for kind in ("invoices", "payments")],
+                         ["applied", "applied"])
+
     def test_payment_can_target_an_existing_invoice_without_an_import(self):
         self.manifest.pop("invoices")
         payment = self.manifest["payments"][0]

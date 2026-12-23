@@ -10,6 +10,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
   alias Backfill.Provenance.StoredIntegrity
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalMutation
+  alias Backfill.Resources.Finance.Invoice
   alias Backfill.Resources.LedgerMutationGroup
   alias Backfill.TenantContext
 
@@ -104,6 +105,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
            ),
          {:ok, head_locator} <- invoice_target_locator(head.payload),
          ^locator <- head_locator,
+         :ok <- validate_reviewed(tenant_id, invoice, route_action),
          :ok <- validate_action_state(head.payload, action, route_action) do
       payload =
         head.payload
@@ -117,11 +119,28 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
     else
       {:error, :stored_history_missing} -> {:error, :resource_head_missing}
       {:error, :invoice_action_state_invalid} = error -> error
+      {:error, :stale_expected_base} = error -> error
       {:error, :resource_update_target_mismatch} = error -> error
       {:error, _integrity_reason} -> {:error, :resource_head_integrity_invalid}
       _locator_mismatch -> {:error, :resource_update_target_mismatch}
     end
   end
+
+  # A combined post approves what its caller read. The head is already chosen,
+  # so an edit after this check fails its base comparison instead.
+  defp validate_reviewed(tenant_id, invoice, :post) do
+    current =
+      Repo.one(
+        from(i in Invoice,
+          where: i.tenant_id == ^tenant_id and i.id == ^invoice.id,
+          select: i.updated_at
+        )
+      )
+
+    if current == invoice.updated_at, do: :ok, else: {:error, :stale_expected_base}
+  end
+
+  defp validate_reviewed(_tenant_id, _invoice, _route_action), do: :ok
 
   defp invoice_target_locator(payload) do
     {:ok, payload |> InvoiceCodec.normalize_payload() |> InvoiceCodec.target_locator!()}

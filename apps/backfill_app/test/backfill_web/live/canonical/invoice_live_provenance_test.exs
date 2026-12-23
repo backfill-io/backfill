@@ -124,6 +124,38 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
     assert group_mutations(context.tenant.id, group.id) == mutations
   end
 
+  test "a post refuses a draft that changed after its caller read it", context do
+    reviewed = create_invoice!(context, "draft")
+
+    # An edit commits between the caller's read and the command.
+    %{num_rows: 1} =
+      Repo.with_tenant(context.tenant.id, fn ->
+        Repo.query!(
+          "UPDATE finance_invoices SET updated_at = updated_at + interval '1 second' WHERE id = $1",
+          [Ecto.UUID.dump!(reviewed.id)]
+        )
+      end)
+
+    post = fn invoice ->
+      InvoiceWorkflow.post(context.tenant, invoice,
+        actor: context.conn.assigns.actor,
+        actor_provenance: lifecycle_provenance(:post, Ecto.UUID.generate())
+      )
+    end
+
+    read = fn ->
+      Finance.get_canonical_invoice!(reviewed.id,
+        tenant: context.tenant.id,
+        actor: context.conn.assigns.actor
+      )
+    end
+
+    assert {:error, :stale_expected_base} = post.(reviewed)
+
+    assert read.().approval_status == :draft
+    assert {:ok, %{approval_status: :approved}} = post.(read.())
+  end
+
   test "the invoice page explains a closed period and leaves the invoice unapproved", context do
     invoice = create_invoice!(context, "draft")
     date = invoice.effective_date || invoice.document_date

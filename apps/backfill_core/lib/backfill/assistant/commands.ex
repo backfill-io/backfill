@@ -427,7 +427,8 @@ defmodule Backfill.Assistant.Commands do
              input["invoice_id"],
              Keyword.put(Assistant.opts(actor), :load, [:customer])
            ),
-         {:ok, %{active: true, type: "asset"}} <-
+         # Settling into receivables would debit and credit the same account.
+         {:ok, %{active: true, type: "asset", slot: slot}} when slot != "ar" <-
            Ledger.get_canonical_account(input["deposit_account_id"], Assistant.opts(actor)),
          {:ok, _} <- Date.from_iso8601(input["payment_date"]),
          {amount, ""} <- Decimal.parse(input["amount"]),

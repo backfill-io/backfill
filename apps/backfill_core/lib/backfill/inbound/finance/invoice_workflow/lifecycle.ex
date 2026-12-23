@@ -10,6 +10,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
   alias Backfill.Provenance.StoredIntegrity
   alias Backfill.Repo
   alias Backfill.Resources.CanonicalMutation
+  alias Backfill.Resources.Finance.Invoice
   alias Backfill.Resources.LedgerMutationGroup
   alias Backfill.TenantContext
 
@@ -104,6 +105,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
            ),
          {:ok, head_locator} <- invoice_target_locator(head.payload),
          ^locator <- head_locator,
+         :ok <- validate_reviewed_invoice(tenant_id, invoice, route_action, head.id),
          :ok <- validate_action_state(head.payload, action, route_action) do
       payload =
         head.payload
@@ -117,11 +119,33 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle do
     else
       {:error, :stored_history_missing} -> {:error, :resource_head_missing}
       {:error, :invoice_action_state_invalid} = error -> error
+      {:error, :stale_expected_base} = error -> error
       {:error, :resource_update_target_mismatch} = error -> error
       {:error, _integrity_reason} -> {:error, :resource_head_integrity_invalid}
       _locator_mismatch -> {:error, :resource_update_target_mismatch}
     end
   end
+
+  # Check the reviewed record after choosing the head. A later edit fails the
+  # writer's base check, and a replay uses the original mutation above.
+  defp validate_reviewed_invoice(tenant_id, invoice, action, version_id)
+       when action in [:post, :submit, :approve] do
+    reviewed_id = Map.get(invoice.__metadata__, :reviewed_version_id, version_id)
+
+    updated_at =
+      Repo.one(
+        from(i in Invoice,
+          where: i.tenant_id == ^tenant_id and i.id == ^invoice.id,
+          select: i.updated_at
+        )
+      )
+
+    if reviewed_id == version_id and updated_at == invoice.updated_at,
+      do: :ok,
+      else: {:error, :stale_expected_base}
+  end
+
+  defp validate_reviewed_invoice(_tenant_id, _invoice, _action, _version_id), do: :ok
 
   defp invoice_target_locator(payload) do
     {:ok, payload |> InvoiceCodec.normalize_payload() |> InvoiceCodec.target_locator!()}

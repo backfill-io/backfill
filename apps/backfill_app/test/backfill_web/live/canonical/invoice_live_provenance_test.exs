@@ -124,6 +124,49 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
     assert group_mutations(context.tenant.id, group.id) == mutations
   end
 
+  test "the invoice page explains a closed period and leaves the invoice unapproved", context do
+    invoice = create_invoice!(context, "draft")
+    date = invoice.effective_date || invoice.document_date
+
+    close = fn cutoff ->
+      %{num_rows: 1} =
+        Repo.with_tenant(context.tenant.id, fn ->
+          Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+            cutoff,
+            Ecto.UUID.dump!(context.tenant.id)
+          ])
+        end)
+    end
+
+    status = fn ->
+      Finance.get_canonical_invoice!(invoice.id,
+        tenant: context.tenant.id,
+        actor: context.conn.assigns.actor
+      ).approval_status
+    end
+
+    {:ok, view, _html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+    close.(date)
+    assert render_hook(view, "submit_invoice", %{}) =~ "is closed through"
+    assert status.() == :draft
+
+    # Submitting separately stays available. Only approval reaches the ledger.
+    assert {:ok, pending} =
+             InvoiceWorkflow.perform_action(context.tenant, invoice, :submit,
+               actor: context.conn.assigns.actor,
+               actor_provenance: lifecycle_provenance(:submit, Ecto.UUID.generate())
+             )
+
+    assert pending.approval_status == :pending_approval
+    {:ok, view, _html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+    assert render_hook(view, "approve_invoice", %{}) =~ "is closed through"
+    assert status.() == :pending_approval
+
+    close.(Date.add(date, -1))
+    render_hook(view, "approve_invoice", %{})
+    assert status.() == :approved
+  end
+
   test "partial auto-post refreshes stale detail state and rotates into a usable approve command",
        context do
     invoice = create_invoice!(context, "draft")

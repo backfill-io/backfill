@@ -3,6 +3,8 @@
 defmodule BackfillWeb.SettlementErrors do
   @moduledoc "Stable API and browser messages for settlement invariant failures."
 
+  alias Backfill.Ledger.PeriodLock.PeriodClosedError
+
   @errors %{
     invoice_busy: {:conflict, "Invoice is being updated. Please retry."},
     vendor_credit_bill_changed:
@@ -66,6 +68,8 @@ defmodule BackfillWeb.SettlementErrors do
   def fetch(_reason), do: :error
 
   @doc "Returns a safe browser message, falling back for unrelated failures."
+  def message(%PeriodClosedError{reason: reason}, _fallback), do: reason
+
   def message(reason, fallback) do
     case fetch(reason) do
       {:ok, {:conflict, message}} -> message

@@ -37,7 +37,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   alias Backfill.Finance.SalesList
   alias Backfill.Inbound.Finance.{InvoiceApproval, InvoiceWorkflow}
   alias Backfill.Inbound.Payloads.Invoice, as: InvoicePayload
-  alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.PeriodLock.PeriodClosedError
   alias Backfill.Platform.TransactionCalculator
   alias Backfill.Resources.Finance.Invoice
   alias BackfillWeb.Api.ControllerHelpers, as: H
@@ -330,9 +330,6 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       {:error, {:conflict, _} = error} ->
         {:error, error}
 
-      {:error, %PeriodLock.PeriodClosedError{} = error} ->
-        {:error, error}
-
       {:error, {:invalid_idempotency_key, _} = error} ->
         {:error, error}
 
@@ -363,8 +360,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
         {:error, {:conflict, "The reviewed draft has changed. Fetch the current invoice."}}
 
       true ->
-        # Ledger posting runs later and cannot undo an approval, so refuse here.
-        PeriodLock.require_open(tenant.id, invoice.effective_date || invoice.document_date)
+        :ok
     end
   end
 
@@ -566,6 +562,9 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       :error -> unclassified_semantic_action_error(reason, action)
     end
   end
+
+  defp unclassified_semantic_action_error(%PeriodClosedError{} = error, _action),
+    do: {:error, error}
 
   defp unclassified_semantic_action_error(:invoice_action_state_invalid, action),
     do: {:error, {:conflict, "Invoice cannot #{action} from its current lifecycle state"}}

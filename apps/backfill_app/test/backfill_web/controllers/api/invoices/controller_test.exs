@@ -293,6 +293,47 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
       assert %{"data" => %{"status" => "approved"}} = json_response(submit.(), 200)
     end
 
+    test "does not approve a pending invoice dated in a closed period" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+
+      send_action = fn action, key ->
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", key)
+        |> post(path <> action, %{})
+      end
+
+      close = fn date ->
+        %{num_rows: 1} =
+          Repo.with_tenant(tenant.id, fn ->
+            Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+              date,
+              Ecto.UUID.dump!(tenant.id)
+            ])
+          end)
+      end
+
+      status = fn ->
+        json = build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+        json["data"]["status"]
+      end
+
+      assert json_response(send_action.("/submit", "submit"), 200)
+      close.(~D[2026-07-23])
+      assert %{"code" => "period_closed"} = json_response(send_action.("/approve", "one"), 422)
+      assert status.() == "pending_approval"
+
+      close.(~D[2026-07-22])
+      assert json_response(send_action.("/approve", "two"), 200)
+      assert status.() == "approved"
+
+      # Closing the period later does not turn a completed command into a failure.
+      close.(~D[2026-07-23])
+      assert json_response(send_action.("/approve", "two"), 200)
+    end
+
     test "posts only the reviewed draft and replays the command" do
       tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
       client = api_client_fixture(%{tenant: tenant})

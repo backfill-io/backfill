@@ -8,6 +8,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
   alias Backfill.Inbound.Finance.InvoiceWorkflow.Lifecycle
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Provenance.BulkResult
   alias Backfill.Provenance.Codecs.Invoice, as: InvoiceCodec
@@ -164,6 +165,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
             Keyword.has_key?(opts, :mutation_context) or
               Keyword.has_key?(opts, :mutation_event)},
          {:tenant_match, true} <- {:tenant_match, invoice.tenant_id == tenant.id},
+         :ok <- check_period(tenant, invoice, action),
          {:ok, provenance} <- Keyword.fetch(opts, :actor_provenance),
          {:ok, command_key} <- Keyword.fetch(provenance, :idempotency_key),
          {:ok, route_action, mutation_context} <-
@@ -212,6 +214,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
 
   def post(tenant, %Invoice{} = invoice, opts) do
     with {:tenant_match, true} <- {:tenant_match, invoice.tenant_id == tenant.id},
+         :ok <- check_period(tenant, invoice, :post),
          {:ok, provenance} <- Keyword.fetch(opts, :actor_provenance),
          {:ok, command_key} <- Keyword.fetch(provenance, :idempotency_key),
          {:ok, route_action, mutation_context} <-
@@ -227,6 +230,14 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
   end
 
   def post(_tenant, _invoice, _opts), do: {:error, :invoice_action_invalid}
+
+  # Ledger posting runs later and cannot undo an approval, so refuse here. An
+  # approved invoice is a repeated command, which keeps its recorded result.
+  defp check_period(tenant, %{approval_status: status} = invoice, action)
+       when action in [:approve, :post] and status in [:draft, :pending_approval],
+       do: PeriodLock.require_open(tenant.id, invoice.effective_date || invoice.document_date)
+
+  defp check_period(_tenant, _invoice, _action), do: :ok
 
   @doc """
   Runs one enabled Invoice list command as a single authenticated actor group.

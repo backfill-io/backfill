@@ -94,7 +94,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
         message =
           case error do
             %Ash.Error.Invalid{} -> Exception.message(error)
-            _reason -> "Failed to post invoice"
+            _reason -> SettlementErrors.message(error, "Failed to post invoice")
           end
 
         socket = refresh_failed_action(socket, invoice, load_fn)

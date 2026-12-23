@@ -37,8 +37,9 @@ defmodule Backfill.FinancialProposals.Journal do
   end
 
   def revise(actor, proposal, payload) do
-    id = proposal.id
-    payload = journal_line_refs(payload, actor, id <> ":edit:" <> digest(payload))
+    # Include the saved revision, so returning to an earlier edit is a new command.
+    edit = ":edit:" <> digest({payload, proposal.result["entry_digest"]})
+    payload = journal_line_refs(payload, actor, proposal.id <> edit)
 
     with {:ok, entry} <- locked_journal(actor, proposal),
          true <- digest(journal_snapshot(entry)) == proposal.result["entry_digest"],
@@ -50,7 +51,7 @@ defmodule Backfill.FinancialProposals.Journal do
              workflow_opts(
                actor,
                :update_draft,
-               proposal.command_key <> ":edit:" <> digest(payload),
+               proposal.command_key <> edit,
                entry.id
              )
            ),

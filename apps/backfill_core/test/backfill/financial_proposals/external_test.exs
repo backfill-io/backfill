@@ -671,6 +671,8 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     invoice = stage!(ctx, request(ctx, :invoice))
     assert {:ok, [available]} = Workspace.inbox(actor)
     assert available.id == invoice.id
+    assert available.customer_id == ctx.customer
+    assert available.customer_name == "Studio"
     assert {:ok, batch} = Workspace.create(actor, %{"title" => "Studio"}, "batch")
 
     receipt = %{
@@ -692,6 +694,12 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     }
 
     assert {:ok, batch} = Workspace.changes(actor, batch.id, changes, "items")
+
+    for item <- batch.items do
+      assert item.customer_id == ctx.customer
+      assert item.customer_name == "Studio"
+    end
+
     assert {:ok, []} = Workspace.inbox(actor)
     assert {:ok, source} = Workspace.evidence(actor, batch.id, invoice.id)
     assert source["base64_content"] == hd(request(ctx, :invoice)["evidence"])["base64_content"]
@@ -716,6 +724,12 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert_pending(ctx, invoice)
     assert {:ok, result} = Workspace.execute(actor, batch.id, execute, "approve")
     assert Enum.all?(result.items, &(&1.status == "applied"))
+
+    assert Enum.all?(
+             result.items,
+             &(&1.customer_id == ctx.customer and &1.customer_name == "Studio")
+           )
+
     assert [%{payment_status: :paid}] = Finance.list_canonical_invoices!(ctx.opts)
     assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
     assert Inbox.get_task!(invoice.result["task_id"], ctx.opts).status == :resolved
@@ -727,6 +741,8 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     refute Map.has_key?(remote, "payload")
     refute Map.has_key?(remote, "evidence")
+    refute Map.has_key?(remote, "customer_id")
+    refute Map.has_key?(remote, "customer_name")
   end
 
   defp second_invoice!(ctx) do

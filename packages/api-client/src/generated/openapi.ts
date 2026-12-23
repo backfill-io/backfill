@@ -1864,6 +1864,8 @@ export interface Components {
     };
     ProposalBatchItem: {
       action: "import_invoice" | "record_payment" | "create_journal" | "apply_deposit" | "categorize";
+      customer_id?: string | null;
+      customer_name?: string | null;
       document_id?: string | null;
       draft_key?: string | null;
       evidence?: {

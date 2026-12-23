@@ -213,12 +213,13 @@ defmodule Backfill.FinancialProposals.External do
         where:
           p.tenant_id == ^tenant_id and p.origin in [:api, :operator] and p.kind == ^kind and
             p.status in [:draft, :complete],
-        where: ^match
+        where: ^match,
+        select: {p.origin, p.status, p.proposed_by_id}
       )
 
     query = if ignored_id, do: from(p in query, where: p.id != ^ignored_id), else: query
 
-    if Repo.exists?(query) do
+    if query |> Repo.all() |> Enum.any?(&reserved?(tenant_id, kind, &1)) do
       if kind == :invoice_import,
         do: {:error, :duplicate_invoice},
         else: {:error, :duplicate_payment}
@@ -226,6 +227,14 @@ defmodule Backfill.FinancialProposals.External do
       :ok
     end
   end
+
+  # Nobody else can see or dismiss a private operator draft. Once its owner
+  # loses access it must not block the same document from being submitted again.
+  # The import and payment commands repeat their duplicate checks at approval.
+  defp reserved?(tenant_id, kind, {:operator, :draft, owner_id}),
+    do: FinancialProposals.reviewer?(tenant_id, owner_id, kind)
+
+  defp reserved?(_, _, _), do: true
 
   defp task_attrs(proposal) do
     metadata = %{

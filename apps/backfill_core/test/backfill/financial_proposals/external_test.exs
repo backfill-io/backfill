@@ -4,7 +4,17 @@ defmodule Backfill.FinancialProposals.ExternalTest do
   use Backfill.DataCase, async: false
   use Oban.Testing, repo: Backfill.Repo
 
-  alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Storage, TenantsFixtures}
+  alias Backfill.Accounts.User
+
+  alias Backfill.{
+    AccountsFixtures,
+    Actor,
+    FinancialProposals,
+    Storage,
+    TenantsFixtures,
+    UserManagement
+  }
+
   alias Backfill.Domains.{Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
@@ -302,6 +312,93 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert Inbox.get_task!(task.id, ctx.opts).status == :dismissed
   end
 
+  for reason <- [:removed, :deactivated, :demoted] do
+    test "a claimed submission returns to reviewers when its owner is #{reason}", ctx do
+      owner = ctx.reviewer
+      {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+      draft = stage!(ctx, request(ctx, :invoice))
+      include = [%{"action" => "include", "id" => draft.id}]
+      claim!(owner, include)
+      assert {:ok, []} = Workspace.inbox(other)
+
+      end_access(unquote(reason), ctx.tenant, owner)
+      assert {:ok, [%{id: id}]} = Workspace.inbox(other)
+      assert id == draft.id
+
+      # The next claim is exclusive again.
+      {batch, claimed} = claim!(other, include)
+      {_, _, _, third} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+      assert {:ok, []} = Workspace.inbox(third)
+
+      assert {:error, :workspace_required} =
+               FinancialProposals.approve(third, id, draft.digest)
+
+      selected = %{"revision" => claimed.revision, "ids" => [id]}
+      assert {:ok, %{ready: true} = preview} = Workspace.preview(other, batch.id, selected)
+      execute = Map.put(selected, "fingerprint", preview.fingerprint)
+
+      assert {:ok, %{items: [%{status: "applied"}]}} =
+               Workspace.execute(other, batch.id, execute, "x")
+
+      assert [_] = Finance.list_canonical_invoices!(FinancialProposals.opts(other))
+    end
+  end
+
+  test "the Inbox can approve or dismiss a submission after its owner leaves", ctx do
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    first = stage!(ctx, request(ctx, :invoice))
+
+    second =
+      stage!(
+        ctx,
+        ctx
+        |> request(:invoice)
+        |> rescan()
+        |> put_in(["payload", "document_number"], "STUDIO-18")
+      )
+
+    claim!(ctx.reviewer, for(p <- [first, second], do: %{"action" => "include", "id" => p.id}))
+    end_access(:deactivated, ctx.tenant, ctx.reviewer)
+
+    assert {:ok, %{status: :complete}} =
+             FinancialProposals.approve(other, first.id, first.digest)
+
+    assert {:ok, %{status: :dismissed}} = FinancialProposals.dismiss(other, second.id)
+  end
+
+  test "an owner who returns cannot approve what another reviewer already posted", ctx do
+    owner = ctx.reviewer
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    draft = stage!(ctx, request(ctx, :invoice))
+    {batch, claimed} = claim!(owner, [%{"action" => "include", "id" => draft.id}])
+    selected = %{"revision" => claimed.revision, "ids" => [draft.id]}
+    {:ok, preview} = Workspace.preview(owner, batch.id, selected)
+    execute = Map.put(selected, "fingerprint", preview.fingerprint)
+
+    # Access ends after the approval is recorded, before the item is applied.
+    assert {:error, :unauthorized} =
+             Workspace.execute(owner, batch.id, execute, "x", fn -> {:error, :unauthorized} end)
+
+    user = end_access(:deactivated, ctx.tenant, owner)
+    assert {:ok, _} = FinancialProposals.approve(other, draft.id, draft.digest)
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    assert {:ok, resumed} = Workspace.execute(owner, batch.id, execute, "x")
+    assert [%{status: "applied"}] = resumed.items
+    refute Map.has_key?(resumed, :resume)
+    assert [_] = Finance.list_canonical_invoices!(FinancialProposals.opts(other))
+  end
+
+  test "a private draft stops reserving its document after its owner leaves", ctx do
+    claim!(ctx.reviewer, [Map.delete(request(ctx, :invoice), "batch_id")])
+    assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
+    end_access(:removed, ctx.tenant, ctx.reviewer)
+    assert {:ok, %{"id" => id}} = submit(ctx.client, request(ctx, :invoice))
+    {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    assert {:ok, [%{id: ^id}]} = Workspace.inbox(other)
+    assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
+  end
+
   test "a later invalid edit rolls back only that edit's uploaded evidence", ctx do
     {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Files"}, "files")
     invoice = Map.delete(request(ctx, :invoice), "batch_id")
@@ -406,6 +503,33 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     refute Map.has_key?(remote, "payload")
     refute Map.has_key?(remote, "evidence")
+  end
+
+  defp claim!(actor, changes) do
+    {:ok, batch} = Workspace.create(actor, %{"title" => "Review"}, Ecto.UUID.generate())
+    edit = %{"revision" => batch.revision, "changes" => changes}
+    {:ok, claimed} = Workspace.changes(actor, batch.id, edit, Ecto.UUID.generate())
+    {batch, claimed}
+  end
+
+  defp end_access(:removed, tenant, actor),
+    do: :ok = UserManagement.remove_user(tenant, actor.tenant_user, actor: admin(tenant))
+
+  defp end_access(:deactivated, _tenant, actor) do
+    User
+    |> Repo.get!(actor.user.id)
+    |> Ecto.Changeset.change(deactivated_at: DateTime.utc_now())
+    |> Repo.update!()
+  end
+
+  defp end_access(:demoted, tenant, actor) do
+    {:ok, _} =
+      UserManagement.update_user_role(actor.tenant_user, :accountant, actor: admin(tenant))
+  end
+
+  defp admin(tenant) do
+    {_, _, _, actor} = AccountsFixtures.user_with_role_fixture(:admin, %{tenant: tenant})
+    actor
   end
 
   defp client(tenant) do

@@ -78,6 +78,13 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   def inbox(actor) do
     kinds = Enum.filter([:invoice_import, :payment], &ReviewAccess.allowed?(actor, &1))
+    batches = from(b in Batch, where: b.tenant_id == ^actor.tenant.id)
+
+    # Both submitted kinds need the same grant, so one check covers each person.
+    owners =
+      from(b in batches, distinct: true, select: b.owner_id)
+      |> Repo.all()
+      |> Enum.filter(&FinancialProposals.reviewer?(actor.tenant.id, &1, :invoice_import))
 
     Repo.all(
       from(p in Proposal,
@@ -86,8 +93,8 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
         where: p.kind in ^kinds,
         where:
           not exists(
-            from(b in Batch,
-              where: b.tenant_id == ^actor.tenant.id and parent_as(:item).id in b.item_ids
+            from(b in batches,
+              where: b.owner_id in ^owners and parent_as(:item).id in b.item_ids
             )
           ),
         order_by: [asc: p.inserted_at, asc: p.id]
@@ -97,8 +104,16 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   # Call under the proposal row lock. The submitted batch_id is a label, and
   # checking only this owner's batches would let two reviewers claim one item.
-  def claimed?(actor, id) do
-    Repo.exists?(from(b in Batch, where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids))
+  # A claim lapses if its owner can no longer review the item. Should they
+  # return, the row lock, status and digest still allow only one approval.
+  def claimed?(actor, %{id: id, kind: kind}) do
+    from(b in Batch,
+      where: b.tenant_id == ^actor.tenant.id and ^id in b.item_ids,
+      distinct: true,
+      select: b.owner_id
+    )
+    |> Repo.all()
+    |> Enum.any?(&FinancialProposals.reviewer?(actor.tenant.id, &1, kind))
   end
 
   def editable_item?(actor, id) do

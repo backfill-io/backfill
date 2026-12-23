@@ -203,7 +203,7 @@ defmodule Backfill.FinancialProposals do
   end
 
   # Existing Inbox retries may read the completed result. A draft claimed by
-  # any reviewer can change only through the owning batch, even for its owner.
+  # a current reviewer can change only through the owning batch, even for its owner.
   defp review_path(_, %{status: :complete}, :inbox), do: :ok
 
   defp review_path(actor, proposal, :workspace) do
@@ -212,8 +212,8 @@ defmodule Backfill.FinancialProposals do
       else: {:error, :stale_proposal}
   end
 
-  defp review_path(actor, %{origin: :api, id: id}, :inbox) do
-    if Store.claimed?(actor, id), do: {:error, :workspace_required}, else: :ok
+  defp review_path(actor, %{origin: :api} = proposal, :inbox) do
+    if Store.claimed?(actor, proposal), do: {:error, :workspace_required}, else: :ok
   end
 
   defp review_path(_, %{origin: :operator}, :inbox), do: {:error, :workspace_required}
@@ -375,6 +375,18 @@ defmodule Backfill.FinancialProposals do
   end
 
   def refresh_actor(_), do: {:error, :forbidden}
+
+  @doc """
+  Check whether a person can still review this kind of proposal in the company.
+  Private drafts and batch claims lapse with this access, so that submissions
+  never wait on someone who has left or changed roles.
+  """
+  def reviewer?(tenant_id, user_id, kind) do
+    case refresh_actor(Actor.new(%{id: user_id}, %{id: tenant_id}, nil)) do
+      {:ok, actor} -> ReviewAccess.allowed?(actor, kind)
+      _ -> false
+    end
+  end
 
   @doc "Check finance write access and honor the assistant write switch for chat proposals."
   def can_write(%Actor{user: %{id: _}} = actor, origin) do

@@ -21,6 +21,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Canonical.Payment, as: CanonicalPayment
   alias Backfill.Domains.Document
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
+  alias Backfill.Ledger.PeriodLock
 
   alias Backfill.Provenance.{
     Digest,
@@ -37,7 +38,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Provenance.Codecs.Payment, as: PaymentCodec
   alias Backfill.Provenance.Specs.Payment, as: PaymentSpec
   alias Backfill.Repo
-  alias Backfill.Resources.DocumentEdge
+  alias Backfill.Resources.{DocumentEdge, Tenant}
   alias Backfill.Resources.Finance.{Invoice, Payment}
 
   @behaviour ResourceAtomicCompanion
@@ -103,13 +104,16 @@ defmodule Backfill.Provenance.PaymentApplication do
         }
       ) do
     with :ok <- validate_context(companion, context, payload, opts),
+         settings <- lock_period_settings(context),
          :ok <- lock_payment_target(context.tenant_id, locator),
          {:ok, payment} <- payment_target(companion, context.tenant_id, locator),
-         :ok <- lock_payment_head(context.tenant_id, payment) do
+         :ok <- lock_payment_head(context.tenant_id, payment),
+         :ok <- check_posting_period(settings, payment) do
       {:ok,
        %{
          actor: Keyword.get(opts, :actor),
          context: context,
+         settings: settings,
          payment: payment
        }}
     end
@@ -121,7 +125,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   @impl ResourceAtomicCompanion
   def complete_atomic(
         %__MODULE__{} = companion,
-        %{context: context, payment: prepared_payment, actor: actor},
+        %{context: context, payment: prepared_payment, actor: actor, settings: settings},
         %{mutation: root_mutation} = effect
       ) do
     with :ok <- maybe_inject_fault(companion, :after_payment),
@@ -129,6 +133,7 @@ defmodule Backfill.Provenance.PaymentApplication do
            effective_application(companion, root_mutation),
          {:ok, payment} <-
            effective_payment(effect, prepared_payment, context.tenant_id, root_mutation),
+         :ok <- check_posting_period(settings, payment),
          {:ok, desired} <- desired_allocations(payload, companion.action),
          {:ok, payment_amount} <- payment_amount(payload),
          :ok <- validate_payment_capacity(desired, payment_amount),
@@ -169,6 +174,44 @@ defmodule Backfill.Provenance.PaymentApplication do
 
   def complete_atomic(_companion, _state, _effect),
     do: {:error, :payment_application_companion_invalid}
+
+  # New actor commands serialize with a close. Retries return the accepted
+  # effect before this companion runs. Payment-link webhooks use the same
+  # companion to record external events and retain their ingestion rules.
+  defp lock_period_settings(%{group_kind: kind, tenant_id: tenant_id})
+       when kind in [:api, :ui, :mcp] do
+    Repo.one!(
+      from(t in Tenant,
+        where: t.id == ^tenant_id,
+        select: struct(t, [:books_closed_through]),
+        lock: "FOR SHARE"
+      )
+    )
+  end
+
+  defp lock_period_settings(_context), do: nil
+
+  # Both the previous and effective completed payment can affect the ledger.
+  # Match the canonical version's posting date, including on confirmation.
+  defp check_posting_period(%Tenant{}, %Payment{status: :completed, occurred_at: nil}),
+    do: {:error, :payment_occurred_at_missing}
+
+  defp check_posting_period(%Tenant{} = settings, %Payment{status: :completed} = payment) do
+    date = DateTime.to_date(payment.occurred_at)
+
+    case PeriodLock.status(settings, date) do
+      :open ->
+        :ok
+
+      {:locked, cutoff} ->
+        {:error, {:period_closed, PeriodLock.period_closed_error(date, cutoff)}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp check_posting_period(_settings, _payment), do: :ok
 
   defp reconcile_plans(plans, companion, evidence, context, actor, root_mutation) do
     Enum.reduce_while(plans, {:ok, [], []}, fn plan, {:ok, notifications, children} ->

@@ -3,6 +3,7 @@
 defmodule Backfill.Policies.PaymentLifecycleConcurrencyTest do
   use ExUnit.Case, async: false
 
+  import Backfill.Test.LockContention, only: [blocked_task: 1]
   import Ecto.Query
 
   alias Backfill.Actor
@@ -20,6 +21,44 @@ defmodule Backfill.Policies.PaymentLifecycleConcurrencyTest do
   setup do
     :ok = Sandbox.checkout(Repo, sandbox: false)
     on_exit(fn -> Sandbox.checkin(Repo) end)
+  end
+
+  @tag :production_shaped
+  test "a payment waits for a concurrent close and respects the committed cutoff" do
+    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+
+    on_exit(fn ->
+      Sandbox.unboxed_run(Repo, fn -> TenantsFixtures.delete_committed_tenant!(tenant.id) end)
+    end)
+
+    {payload, actor} = payment_context(tenant, :payment)
+    cutoff = ~D[2026-10-01]
+
+    {:ok, payment} =
+      Repo.transaction(fn ->
+        assert {:ok, _} = Tenants.set_closing_date(tenant, %{books_closed_through: cutoff})
+
+        blocked_task(fn ->
+          PaymentWorkflow.process(tenant, payload,
+            actor: actor,
+            actor_provenance: [
+              surface: :api,
+              action: :create,
+              idempotency_key: Ecto.UUID.generate(),
+              executor_id: "payment-period-close"
+            ],
+            reactor_async?: false
+          )
+        end)
+      end)
+
+    assert {:error,
+            {:processing_failed, %{detail: %{type: :period_closed, closed_through: ^cutoff}}}} =
+             Task.await(payment, 10_000)
+
+    Repo.with_tenant(tenant.id, fn ->
+      refute Repo.exists?(from(p in Payment, where: p.tenant_id == ^tenant.id))
+    end)
   end
 
   for {kind, resource, workflow} <- [

@@ -20,6 +20,7 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
   alias Backfill.Resources.DocumentEdge
   alias Backfill.Resources.Finance.{Account, Invoice, Payment}
   alias Backfill.TenantContext
+  alias Backfill.Tenants
   alias Backfill.TenantsFixtures
   alias Backfill.Workers.RunPoliciesWorker
 
@@ -273,6 +274,26 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
 
     assert retried_delete.id == payment.id
     assert tenant_count(CanonicalMutation, context.tenant.id) == before_retry
+  end
+
+  test "voiding a completed payment checks its original period even without allocations",
+       context do
+    payment = create_unallocated_payment!(context, "closed-payment")
+    date = DateTime.to_date(payment.occurred_at)
+    versions = tenant_count(CanonicalVersion, context.tenant.id)
+    jobs = length(all_enqueued(worker: RunPoliciesWorker))
+    assert {:ok, _} = Tenants.set_closing_date(context.tenant, %{books_closed_through: date})
+
+    assert {:error, {:processing_failed, %{detail: %{type: :period_closed, entry_date: ^date}}}} =
+             PaymentWorkflow.perform_action(context.tenant, payment, :void,
+               actor: context.actor,
+               actor_provenance:
+                 provenance(:ui, :void, Ecto.UUID.generate(), target_document_id: payment.id)
+             )
+
+    assert tenant_get!(context.tenant.id, Payment, payment.id).status == :completed
+    assert tenant_count(CanonicalVersion, context.tenant.id) == versions
+    assert length(all_enqueued(worker: RunPoliciesWorker)) == jobs
   end
 
   test "amountless legacy settlement edges count as zero for apply and void", context do

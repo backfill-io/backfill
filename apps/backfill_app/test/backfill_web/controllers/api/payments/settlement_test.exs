@@ -12,6 +12,7 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalVersion, DocumentEdge}
   alias Backfill.Resources.Finance.{Account, Invoice, Payment}
+  alias Backfill.Tenants
   alias Backfill.TenantsFixtures
 
   setup %{conn: conn} do
@@ -123,6 +124,42 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
     {:ok, conn: conn, client: client, tenant: tenant, payload: payload, invoice_id: invoice_id}
   end
 
+  test "a payment on the closing date cannot settle an invoice", ctx do
+    close_books(ctx)
+
+    response = create_payment(ctx, ctx.payload, Ecto.UUID.generate())
+    assert %{"code" => "period_closed"} = json_response(response, 422)
+    assert_invoice_balance(ctx, "0", "100", :unpaid)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      refute Repo.exists?(from(p in Payment, where: p.tenant_id == ^ctx.tenant.id))
+      refute Repo.exists?(from(e in DocumentEdge, where: e.tenant_id == ^ctx.tenant.id))
+    end)
+  end
+
+  test "a payment on the first open day can settle an older invoice", ctx do
+    close_books(ctx, ~D[2026-01-19])
+
+    response = create_payment(ctx, ctx.payload, Ecto.UUID.generate())
+    assert %{"data" => %{"status" => "completed"}} = json_response(response, 201)
+    assert_invoice_balance(ctx, "100", "0", :paid)
+  end
+
+  test "a pending payment cannot be confirmed after its period closes", ctx do
+    created = create_payment(ctx, Map.put(ctx.payload, "status", "pending"), Ecto.UUID.generate())
+    %{"id" => id} = json_response(created, 201)
+    close_books(ctx)
+
+    response = confirm_payment(ctx, id, Ecto.UUID.generate())
+    assert %{"code" => "period_closed"} = json_response(response, 422)
+    assert_invoice_balance(ctx, "0", "100", :unpaid)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      assert Repo.get!(Payment, id).status == :pending
+      refute Repo.exists?(from(e in DocumentEdge, where: e.tenant_id == ^ctx.tenant.id))
+    end)
+  end
+
   test "completed REST payment applies the invoice exactly once after response loss", ctx do
     key = Ecto.UUID.generate()
     first = create_payment(ctx, ctx.payload, key)
@@ -150,6 +187,7 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
       )
     end)
 
+    close_books(ctx)
     retry = create_payment(ctx, ctx.payload, key)
     assert json_response(retry, 201) == response
     assert_invoice_balance(ctx, "100", "0", :paid)
@@ -173,14 +211,7 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
     assert_invoice_balance(ctx, "0", "100", :unpaid)
     key = Ecto.UUID.generate()
 
-    confirm = fn ->
-      build_conn()
-      |> put_req_header("authorization", "Bearer #{ctx.client.token}")
-      |> put_req_header("idempotency-key", key)
-      |> post("/v1/payments/#{response["id"]}/confirm")
-    end
-
-    confirmed = json_response(confirm.(), 200)
+    confirmed = json_response(confirm_payment(ctx, response["id"], key), 200)
     assert confirmed["data"]["status"] == "completed"
     assert_invoice_balance(ctx, "100", "0", :paid)
 
@@ -190,7 +221,8 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
       )
     end)
 
-    assert json_response(confirm.(), 200) == confirmed
+    close_books(ctx)
+    assert json_response(confirm_payment(ctx, response["id"], key), 200) == confirmed
     assert_invoice_balance(ctx, "100", "0", :paid)
 
     Repo.with_tenant(ctx.tenant.id, fn ->
@@ -250,6 +282,17 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
                :count
              ) == 0
     end)
+  end
+
+  defp close_books(ctx, date \\ ~D[2026-01-20]) do
+    assert {:ok, _} = Tenants.set_closing_date(ctx.tenant, %{books_closed_through: date})
+  end
+
+  defp confirm_payment(ctx, id, key) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer #{ctx.client.token}")
+    |> put_req_header("idempotency-key", key)
+    |> post("/v1/payments/#{id}/confirm")
   end
 
   defp create_payment(ctx, payload, key) do

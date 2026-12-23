@@ -52,6 +52,7 @@ defmodule BackfillWeb.Canonical.CustomerLive do
         totals_by_currency: %{},
         balance_due: Decimal.new(0),
         unapplied_credits: Decimal.new(0),
+        unapplied_payments: Decimal.new(0),
         net_balance: Decimal.new(0),
         total_invoiced: Decimal.new(0),
         total_paid: Decimal.new(0)

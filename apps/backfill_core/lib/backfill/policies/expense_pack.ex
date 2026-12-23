@@ -38,6 +38,7 @@ defmodule Backfill.Policies.ExpensePack do
   alias Backfill.Policies.AccountResolver
   alias Backfill.Policies.DimensionExtractor
   alias Backfill.Policies.Error.{ConfigError, ValidationError}
+  alias Backfill.Policies.JournalParty
   alias Backfill.Policies.RuleMatcher
   alias Decimal, as: D
 
@@ -49,7 +50,7 @@ defmodule Backfill.Policies.ExpensePack do
            resolve_expense_account(canonical_version, account_codes, config),
          :ok <- validate_expense_account(resolved_codes),
          :ok <- validate_payment_account(canonical_version, resolved_codes.account_map),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines} <- build_journal_lines(canonical_version, resolved_codes, config),
          :ok <- validate_balance(lines) do
       {:ok,
@@ -168,7 +169,7 @@ defmodule Backfill.Policies.ExpensePack do
 
   defp target_account_id(_config), do: :no_match
 
-  defp build_journal_entry(canonical_version) do
+  defp build_journal_entry(canonical_version, config) do
     # Prefer expense_date from payload (the actual transaction date), then document_date
     entry_date =
       case parse_date(get_in(canonical_version.payload, ["expense_date"])) do
@@ -179,9 +180,7 @@ defmodule Backfill.Policies.ExpensePack do
           entry_date(canonical_version)
       end
 
-    vendor_name =
-      get_in(canonical_version.payload, ["vendor_name"]) ||
-        "Unknown Vendor"
+    vendor_name = JournalParty.vendor_name(canonical_version.payload, config)
 
     category = get_in(canonical_version.payload, ["category"]) || "Expense"
     description = get_in(canonical_version.payload, ["description"])

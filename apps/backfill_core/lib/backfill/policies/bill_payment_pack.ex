@@ -14,6 +14,7 @@ defmodule Backfill.Policies.BillPaymentPack do
   @behaviour Backfill.Policies.Registry
 
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.JournalParty
   alias Backfill.Policies.SettlementPolicyLines
 
   import Backfill.Policies.PackHelpers
@@ -26,7 +27,7 @@ defmodule Backfill.Policies.BillPaymentPack do
   def execute(canonical_version, config) do
     with :ok <- validate_canonical(canonical_version),
          {:ok, account_map} <- resolve_account_codes(config),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version, account_map),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines, mode} <- build_journal_lines(canonical_version, account_map, config),
          :ok <- validate_policy_balance(lines, mode) do
       {:ok, %{entry: entry_attrs, lines: declare_valuation_basis(lines)}}
@@ -40,13 +41,10 @@ defmodule Backfill.Policies.BillPaymentPack do
     validate_required_slots(map, ["ap", "cash"])
   end
 
-  defp build_journal_entry(canonical_version, _account_map) do
+  defp build_journal_entry(canonical_version, config) do
     entry_date = entry_date(canonical_version)
 
-    vendor_name =
-      get_in(canonical_version.payload, ["vendor", "name"]) ||
-        get_in(canonical_version.payload, ["vendor_name"]) ||
-        "Unknown Vendor"
+    vendor_name = JournalParty.vendor_name(canonical_version.payload, config)
 
     payment_method =
       get_in(canonical_version.payload, ["payment_method"]) ||

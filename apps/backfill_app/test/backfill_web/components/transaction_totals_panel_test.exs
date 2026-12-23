@@ -23,6 +23,65 @@ defmodule BackfillWeb.Components.TransactionTotalsPanelTest do
       assert html =~ "$0.00"
     end
 
+    test "uses line subtotal when a zero rollup conflicts with the document total" do
+      for {line_amount, discount, tax, total} <- [
+            {"80.00", "0", "0", "80.00"},
+            {"100.00", "10", "5", "95.00"}
+          ] do
+        html =
+          render_component(&TransactionTotalsPanel.transaction_totals_panel/1,
+            id: "detail",
+            variant: :details,
+            currency: "USD",
+            line_items: [%{"amount" => line_amount}],
+            fallback_totals: %{
+              "subtotal" => "0.00",
+              "discount" => discount,
+              "tax" => tax,
+              "total" => total
+            }
+          )
+          |> LazyHTML.from_fragment()
+
+        assert LazyHTML.text(LazyHTML.query_by_id(html, "detail-subtotal")) =~ "$#{line_amount}"
+        assert LazyHTML.text(LazyHTML.query_by_id(html, "detail-total")) =~ "$#{total}"
+      end
+    end
+
+    test "excludes shipping-only lines from a zero merchandise subtotal" do
+      html =
+        render_component(&TransactionTotalsPanel.transaction_totals_panel/1,
+          id: "detail",
+          variant: :details,
+          currency: "USD",
+          line_items: [%{"line_type" => "shipping", "amount" => "10"}],
+          fallback_totals: %{"subtotal" => "0", "total" => "10"}
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.text(LazyHTML.query_by_id(html, "detail-subtotal")) =~ "$0.00"
+    end
+
+    test "keeps legitimate zero subtotals and authoritative calculation totals" do
+      for {totals, calculation} <- [
+            {%{"subtotal" => "0", "tax" => "5", "total" => "5"}, nil},
+            {%{}, %{"totals" => %{"subtotal" => "0", "shipping" => "10", "total" => "10"}}}
+          ] do
+        html =
+          render_component(&TransactionTotalsPanel.transaction_totals_panel/1,
+            id: "detail",
+            variant: :details,
+            currency: "USD",
+            line_items: [%{"amount" => "10.00"}],
+            fallback_totals: totals,
+            calculation: calculation
+          )
+          |> LazyHTML.from_fragment()
+
+        assert LazyHTML.text(LazyHTML.query_by_id(html, "detail-subtotal")) =~ "$0.00"
+      end
+    end
+
     test "does not label totals as USD when currency is missing" do
       html =
         render_component(&TransactionTotalsPanel.transaction_totals_panel/1,

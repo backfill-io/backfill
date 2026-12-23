@@ -425,7 +425,11 @@ defmodule Backfill.Accounts do
       if sole_admin_of_tenant?(user.id, tenant.id) do
         Backfill.Tenants.delete_tenant(tenant)
       else
-        Platform.destroy_tenant_user(tenant_user, tenant: tenant.id)
+        # This runs inside the account transaction, where an atomic Ash destroy
+        # does not set the tenant that RLS needs to see the membership.
+        Repo.with_tenant(tenant.id, fn ->
+          Platform.destroy_tenant_user(tenant_user, tenant: tenant.id)
+        end)
       end
 
     case result do

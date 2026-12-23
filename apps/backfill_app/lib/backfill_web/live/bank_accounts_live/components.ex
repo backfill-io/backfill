@@ -44,6 +44,35 @@ defmodule BackfillWeb.BankAccountsLive.Components do
     end)
   end
 
+  @doc "Displays bank observations and book balances with independent dates and currencies."
+  attr(:bank, :map, default: nil)
+  attr(:book, :map, default: nil)
+
+  def account_balances(assigns) do
+    ~H"""
+    <div class="space-y-1 tabular-nums">
+      <div :if={@bank} class="flex flex-wrap items-baseline gap-x-2">
+        <p class="text-xs text-base-content/60">
+          Bank balance {balance_date(@bank.balance_as_of)}
+        </p>
+        <p class="ml-auto text-sm font-semibold text-base-content">
+          {format_currency(@bank.current_balance, @bank.currency)}
+        </p>
+      </div>
+      <div :if={@book} class="flex flex-wrap items-baseline gap-x-2">
+        <p class="text-xs text-base-content/60">Book balance {balance_date(@book.as_of)}</p>
+        <p class="ml-auto text-sm font-semibold text-base-content">
+          {if @book.unresolved?, do: "Currency unresolved", else: format_currency(@book.amount, @book.currency)}
+        </p>
+      </div>
+      <span :if={is_nil(@bank) and is_nil(@book)} class="text-base-content/40">—</span>
+    </div>
+    """
+  end
+
+  defp balance_date(nil), do: "· Date unavailable"
+  defp balance_date(date), do: "as of #{format_date(date)}"
+
   # ===========================================================================
   # Status Pills Component
   # ===========================================================================
@@ -564,6 +593,7 @@ defmodule BackfillWeb.BankAccountsLive.Components do
   attr(:amount_change, :map, default: nil)
   attr(:tenant, :map, required: true)
   attr(:actor, :map, default: nil)
+  attr(:register_id, :string, default: nil)
   attr(:form, :map, required: true)
   attr(:active_tab, :string, default: "overview")
   attr(:detail_expanded, :boolean, default: false)
@@ -654,6 +684,15 @@ defmodule BackfillWeb.BankAccountsLive.Components do
       </div>
     </div>
     """
+  end
+
+  # Keep the register's normal 90-day span, centred on this bank observation.
+  defp comparison_path(account_id, posted_at) do
+    date = DateTime.to_date(posted_at)
+
+    first = Date.to_iso8601(Date.add(date, -45))
+    last = Date.to_iso8601(Date.add(date, 45))
+    ~p"/ledger/accounts/#{account_id}?from=banking&start_date=#{first}&end_date=#{last}"
   end
 
   # ---------------------------------------------------------------------------

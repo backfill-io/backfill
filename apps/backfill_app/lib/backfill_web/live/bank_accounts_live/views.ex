@@ -114,12 +114,8 @@ defmodule BackfillWeb.BankAccountsLive.Views do
                       <span class="ml-2 badge badge-xs badge-ghost">Disconnected</span>
                     <% end %>
                   </td>
-                  <td class="px-4 py-3 text-right font-mono text-sm">
-                    <%= if account.current_balance do %>
-                      {format_currency(account.current_balance, account.currency)}
-                    <% else %>
-                      <span class="text-base-content/40">—</span>
-                    <% end %>
+                  <td class="px-4 py-3">
+                    <Components.account_balances bank={account} book={@book_balances[account.gl_account_id]} />
                   </td>
                   <td class="px-4 py-3 text-center">
                     <span class={[
@@ -175,8 +171,8 @@ defmodule BackfillWeb.BankAccountsLive.Views do
                   <td class="px-4 py-3">
                     <span class="text-sm">{format_sub_type(account_kind)}</span>
                   </td>
-                  <td class="px-4 py-3 text-right font-mono text-sm">
-                    <span class="text-base-content/40">—</span>
+                  <td class="px-4 py-3">
+                    <Components.account_balances book={@book_balances[gl_account.id]} />
                   </td>
                   <td class="px-4 py-3 text-center">
                     <span class="px-2 py-1 rounded text-xs font-medium bg-success/20 text-success">
@@ -355,6 +351,7 @@ defmodule BackfillWeb.BankAccountsLive.Views do
           <Components.transaction_detail_pane
             transaction={@selected_transaction}
             amount_change={@amount_change_tasks[@selected_transaction.id]}
+            register_id={@selected_account.gl_account_id}
             tenant={@tenant}
             actor={@actor}
             form={@categorize_form}

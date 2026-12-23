@@ -271,15 +271,47 @@ defmodule BackfillWeb.Components.TransactionTotalsPanel do
   defp resolve_totals(calculation, fallback_totals, line_items, currency, false) do
     fallback_subtotal = subtotal_from_lines(line_items)
     fallback_tax = tax_from_lines(line_items)
-    fallback = normalize_totals(fallback_totals, currency, fallback_subtotal, fallback_tax)
 
     case calculation do
       %{"totals" => totals} when is_map(totals) and totals != %{} ->
         normalize_totals(totals, currency, fallback_subtotal, fallback_tax)
 
       _ ->
-        fallback
+        fallback_totals
+        |> normalize_totals(currency, fallback_subtotal, fallback_tax)
+        |> reconcile_subtotal(line_items)
     end
+  end
+
+  # Some canonical documents normalize an omitted subtotal to zero. Only use
+  # the lines when they reconcile exactly with the recorded total and charges.
+  defp reconcile_subtotal(totals, line_items) do
+    with true <- Decimal.eq?(totals["subtotal"], 0),
+         line_subtotal = recorded_subtotal(line_items),
+         false <- Decimal.eq?(line_subtotal, 0),
+         true <- Decimal.eq?(adjusted_total(line_subtotal, totals), totals["total"]) do
+      Map.put(totals, "subtotal", decimal_to_string(line_subtotal))
+    else
+      _ -> totals
+    end
+  end
+
+  defp recorded_subtotal(line_items) do
+    Enum.reduce(line_items, Decimal.new(0), fn line, sum ->
+      if fetch_value(line, ["line_type"]) in [nil, "line_item", "product", "service"] do
+        Decimal.add(sum, fetch_decimal(line, ["amount"]) || 0)
+      else
+        sum
+      end
+    end)
+  end
+
+  defp adjusted_total(subtotal, totals) do
+    Enum.reduce(@row_specs, subtotal, fn
+      %{key: key}, amount when key in ["subtotal", "total"] -> amount
+      %{key: key, sign: :subtract}, amount -> Decimal.sub(amount, totals[key])
+      %{key: key}, amount -> Decimal.add(amount, totals[key])
+    end)
   end
 
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity

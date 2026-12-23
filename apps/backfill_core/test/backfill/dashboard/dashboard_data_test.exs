@@ -931,6 +931,29 @@ defmodule Backfill.Dashboard.DashboardDataTest do
       assert days_overdue == Date.diff(Date.utc_today(), due_date)
     end
 
+    test "overdue rows use remaining balances from the aging summary", %{tenant: tenant} do
+      due = Date.add(Date.utc_today(), -2)
+
+      create_dashboard_invoice!(tenant, %{
+        document_number: "INV-PARTIAL",
+        effective_date: due,
+        payment_status: :partially_paid,
+        total_amount: Decimal.new("90"),
+        amount_paid: Decimal.new("15"),
+        balance_due: Decimal.new("75")
+      })
+
+      insert_bill!(tenant.id, "supplier", "80", due,
+        payment_status: "partially_paid",
+        amount_paid: Decimal.new("25")
+      )
+
+      assert [invoice] = dashboard(tenant, &DashboardData.overdue_invoices/1)
+      assert Decimal.equal?(invoice.balance_due, "75")
+      assert [bill] = dashboard(tenant, &DashboardData.overdue_bills/1)
+      assert Decimal.equal?(bill.balance_due, "55")
+    end
+
     test "does not combine open invoices across currencies", %{tenant: tenant} do
       create_dashboard_invoice!(tenant, %{
         document_number: "INV-USD",
@@ -1003,7 +1026,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
   end
 
-  describe "inbox_summary/1" do
+  describe "inbox_summary/2" do
     setup do
       tenant =
         TenantsFixtures.tenant_fixture(%{
@@ -1016,7 +1039,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
     end
 
     test "returns zero counts when no tasks", %{tenant: tenant} do
-      summary = dashboard(tenant, &DashboardData.inbox_summary/1)
+      summary = banking_dashboard(tenant, &DashboardData.inbox_summary/2)
       assert summary.open_count == 0
       assert summary.recent_tasks == []
     end
@@ -1125,6 +1148,22 @@ defmodule Backfill.Dashboard.DashboardDataTest do
       assert Decimal.equal?(row.total, Decimal.new("350.00"))
       assert row.count == 3
       assert_in_delta row.share, 1.0, 0.001
+    end
+
+    test "combines canonical and source vendor references without losing linked bill names", %{
+      tenant: tenant
+    } do
+      {id, source_id} = insert_vendor!(tenant.id, "Sample Vendor")
+      insert_bill!(tenant.id, id, "75.00", Date.utc_today())
+      insert_expense!(tenant.id, vendor_id: source_id, amount: "25.00")
+
+      assert [%{vendor_name: "Sample Vendor"}] =
+               dashboard(tenant, &DashboardData.recent_bills/1)
+
+      assert [%{vendor_uuid: ^id, vendor_name: "Sample Vendor", count: 2, total: total}] =
+               dashboard(tenant, &DashboardData.top_vendors/1)
+
+      assert Decimal.equal?(total, "100.00")
     end
 
     test "falls back to expense vendor_name and Unassigned", %{tenant: tenant} do
@@ -1534,6 +1573,7 @@ defmodule Backfill.Dashboard.DashboardDataTest do
         payment_status: Keyword.get(opts, :payment_status, "unpaid"),
         currency: Keyword.get(opts, :currency, "USD"),
         total_amount: Decimal.new(total_amount),
+        amount_paid: Keyword.get(opts, :amount_paid, Decimal.new(0)),
         document_date: document_date,
         bill_date: Keyword.get(opts, :bill_date, document_date),
         due_date: Keyword.get(opts, :due_date, document_date),

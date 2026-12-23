@@ -161,20 +161,21 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
   def handle_event("submit_invoice", _params, socket) do
     tenant = socket.assigns.tenant
 
-    with {:ok, invoice} <- Actions.selected_invoice(socket) do
-      if Backfill.ApprovalSettings.requires_approval?(tenant, "finance.invoice") do
-        Actions.perform(
-          socket,
-          invoice,
-          :submit,
-          "Invoice submitted for approval",
-          "Failed to submit invoice",
-          &load_invoices/1
-        )
-      else
-        Actions.post(socket, invoice, &load_invoices/1)
-      end
-    else
+    case Actions.selected_invoice(socket) do
+      {:ok, invoice} ->
+        if Backfill.ApprovalSettings.requires_approval?(tenant, "finance.invoice") do
+          Actions.perform(
+            socket,
+            invoice,
+            :submit,
+            "Invoice submitted for approval",
+            "Failed to submit invoice",
+            &reload_review/1
+          )
+        else
+          Actions.post(socket, invoice, &reload_review/1)
+        end
+
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Invoice not found")}
     end
@@ -190,7 +191,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
           :approve,
           "Invoice approved",
           "Failed to approve invoice",
-          &load_invoices/1,
+          &reload_review/1,
           show_invalid?: true
         )
 
@@ -209,7 +210,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
           :reject,
           "Invoice rejected",
           "Failed to reject invoice",
-          &load_invoices/1
+          &reload_review/1
         )
 
       {:error, _reason} ->
@@ -227,7 +228,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
           :void,
           "Invoice voided",
           "Failed to void invoice",
-          &load_invoices/1
+          &reload_review/1
         )
 
       {:error, _} ->
@@ -245,7 +246,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
           :delete,
           "Invoice voided",
           "Failed to void invoice",
-          &load_invoices/1,
+          &reload_review/1,
           clear_selection: &clear_selection/1
         )
 
@@ -538,6 +539,15 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
 
   defp group_invoices(invoices, _, _customers), do: %{"All" => invoices}
 
+  defp reload_review(socket) do
+    socket = load_invoices(socket)
+
+    case socket.assigns.selected_invoice do
+      nil -> socket
+      invoice -> load_invoice_detail(socket, invoice.id)
+    end
+  end
+
   defp load_invoice_detail(socket, invoice_id) do
     tenant = socket.assigns.tenant
 
@@ -565,6 +575,10 @@ defmodule BackfillWeb.Canonical.InvoiceLive do
       items_map = load_line_item_products(line_items, tenant.id, socket.assigns[:actor])
 
       dimensions = detail.payload["dimensions"] || %{}
+
+      # Lines can change without changing any projected invoice fields.
+      version_id = detail.latest_version && detail.latest_version.id
+      invoice = Ash.Resource.put_metadata(invoice, :reviewed_version_id, version_id)
 
       socket
       |> DocumentDetail.assign_detail(detail, :selected_invoice, invoice)

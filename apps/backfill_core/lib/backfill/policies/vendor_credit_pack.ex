@@ -17,6 +17,7 @@ defmodule Backfill.Policies.VendorCreditPack do
   alias Backfill.Policies.AccountResolver
   alias Backfill.Policies.CreditApplicationGuard
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.JournalParty
 
   import Backfill.Policies.PackHelpers
 
@@ -30,7 +31,7 @@ defmodule Backfill.Policies.VendorCreditPack do
              "applied_document_currency"
            ),
          {:ok, account_map} <- resolve_account_codes(config),
-         {:ok, entry_attrs} <- build_journal_entry(canonical_version, account_map),
+         {:ok, entry_attrs} <- build_journal_entry(canonical_version, config),
          {:ok, lines} <- build_journal_lines(canonical_version, account_map, config),
          :ok <- validate_balance(lines) do
       {:ok,
@@ -46,11 +47,8 @@ defmodule Backfill.Policies.VendorCreditPack do
     validate_required_slots(map, ["ap"])
   end
 
-  defp build_journal_entry(canonical_version, _account_map) do
-    vendor_name =
-      get_in(canonical_version.payload, ["vendor", "name"]) ||
-        get_in(canonical_version.payload, ["vendor_name"]) ||
-        "Unknown Vendor"
+  defp build_journal_entry(canonical_version, config) do
+    vendor_name = JournalParty.vendor_name(canonical_version.payload, config)
 
     {:ok,
      %{

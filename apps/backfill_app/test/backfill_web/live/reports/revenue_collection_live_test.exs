@@ -13,6 +13,12 @@ defmodule BackfillWeb.ReportsLive.RevenueCollectionLiveTest do
   end
 
   describe "revenue collection report" do
+    test "labels the period difference separately from customer balances", %{conn: conn} do
+      {:ok, view, _} = live(conn, ~p"/reports/revenue-collection")
+      assert has_element?(view, "[phx-value-column=outstanding]", "Invoiced less receipts")
+      assert has_element?(view, "#revenue-collection-basis", "including unapplied payments")
+    end
+
     test "renders page", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/reports/revenue-collection")
       assert html =~ "Financial Reports" or html =~ "Revenue Collection"

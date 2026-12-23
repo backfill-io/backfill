@@ -115,7 +115,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
   defp cell_content(%{column: "balance_due"} = assigns) do
     ~H"""
     <span class="tabular-nums">
-      {Formatting.format_currency(@invoice.balance_due, @invoice.currency)}
+      {Formatting.format_currency(invoice_balance(@invoice), @invoice.currency)}
     </span>
     """
   end
@@ -300,7 +300,25 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
     """
   end
 
+  defp invoice_balance(%{balance_due: %Decimal{} = balance}), do: balance
+  defp invoice_balance(%{approval_status: :approved, payment_status: :paid}), do: Decimal.new(0)
+
+  defp invoice_balance(%{approval_status: :approved, payment_status: status} = invoice)
+       when status in [nil, :unpaid, :partially_paid] do
+    invoice.total_amount |> Decimal.sub(invoice.amount_paid || 0) |> Decimal.max(0)
+  end
+
+  defp invoice_balance(_invoice), do: nil
+
   defp invoice_summary_panel(assigns) do
+    invoice = assigns.invoice
+
+    assigns =
+      assign(assigns,
+        show_paid: invoice.amount_paid && Decimal.positive?(invoice.amount_paid),
+        balance_due: if(invoice.approval_status == :approved, do: invoice_balance(invoice))
+      )
+
     ~H"""
     <div
       id="invoice-summary-panel"
@@ -334,16 +352,16 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Views do
           <span class="text-base-content/60">Updated</span>
           <span>{format_datetime(@invoice.updated_at)}</span>
         </div>
-        <%= if @invoice.amount_paid && Decimal.gt?(@invoice.amount_paid, 0) do %>
+        <%= if @show_paid || @balance_due do %>
           <div class="border-t border-neutral pt-2 space-y-2">
-            <div id="invoice-summary-paid-row" class="flex justify-between">
+            <div :if={@show_paid} id="invoice-summary-paid-row" class="flex justify-between">
               <span class="text-base-content/60">Paid</span>
               <span>{Formatting.format_currency(@invoice.amount_paid, @invoice.currency)}</span>
             </div>
-            <div id="invoice-summary-balance-due-row" class="flex justify-between font-medium">
+            <div :if={@balance_due} id="invoice-summary-balance-due-row" class="flex justify-between font-medium">
               <span class="text-base-content/60">Balance Due</span>
               <span class="text-primary">
-                {Formatting.format_currency(@invoice.balance_due, @invoice.currency)}
+                {Formatting.format_currency(@balance_due, @invoice.currency)}
               </span>
             </div>
           </div>

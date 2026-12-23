@@ -350,7 +350,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
       {:ok, submitted_result} ->
         run_post_approval(
           tenant,
-          submitted_result.document_id,
+          submitted_result,
           mutation_context,
           command_key,
           opts
@@ -363,7 +363,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
 
   defp run_post_approval(
          tenant,
-         document_id,
+         %{document_id: document_id, document_version_id: submitted_version_id},
          mutation_context,
          command_key,
          opts
@@ -383,6 +383,7 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
                command_key,
                approve_key
              ),
+           :ok <- validate_submitted_version(actor_event.accepted_base, submitted_version_id),
            {:ok, approved_result} <-
              bind_and_run_actor_event(
                tenant,
@@ -407,6 +408,10 @@ defmodule Backfill.Inbound.Finance.InvoiceWorkflow do
         finalize_command_error(mutation_context, :partial, reason)
     end
   end
+
+  # The reload can see a later edit. Only the submit event's own version may be approved.
+  defp validate_submitted_version(%{version_id: id}, id) when is_binary(id), do: :ok
+  defp validate_submitted_version(_, _), do: {:error, :stale_expected_base}
 
   defp finalize_command_error(context, status, reason) do
     case InvoiceSpec.writer().finalize_group(context, status) do

@@ -16,6 +16,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Backfill.Documents.ListPage
   alias Backfill.Domains.{Document, Finance}
   alias Backfill.Finance.CashList
+  alias Backfill.Finance.PaymentApplications
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias BackfillWeb.Helpers.AccountOptions
   alias BackfillWeb.Helpers.DocumentDetail
@@ -111,11 +112,31 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
 
   def group_payments(payments, _), do: %{"All" => payments}
 
+  defp project_payment_rows([], _tenant_id, _actor), do: %{}
+
   defp project_payment_rows(payments, tenant_id, actor) do
     payloads = latest_payment_payloads(payments, tenant_id, actor)
+    ids = Enum.map(payments, & &1.id)
+
+    settlements =
+      Document.get_edges_by_type!(:settles,
+        tenant: tenant_id,
+        actor: actor,
+        query: [filter: [source_document_id: [in: ids], target_document_type: "invoice"]]
+      )
+      |> Enum.group_by(& &1.source_document_id)
 
     Map.new(payments, fn payment ->
-      {payment.id, project_payment_row(payment, tenant_id, actor, payloads)}
+      row = project_payment_row(payment, tenant_id, actor, payloads)
+
+      refs =
+        PaymentApplications.references(
+          payment,
+          payloads[payment.id] || %{},
+          settlements[payment.id] || []
+        )
+
+      {payment.id, Map.put(row, "unapplied_amount", PaymentApplications.unapplied(payment, refs))}
     end)
   end
 

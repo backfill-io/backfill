@@ -135,6 +135,33 @@ defmodule Backfill.Ledger.Reports.AgingHistoryTest do
     assert Enum.sum(Enum.map(report.rows, & &1.invoice_count)) == 2
   end
 
+  test "unassigned imported invoices retain their invoice number in AR aging", context do
+    number = "INV-#{System.unique_integer([:positive])}"
+
+    input = %{
+      "invoice_id" => number,
+      "connection_id" => context.connection.id,
+      "issued_at" => "2026-01-01T00:00:00Z",
+      "currency" => "USD",
+      "total_amount" => "120",
+      "lines" => [%{"amount" => "120", "description" => "Consulting"}]
+    }
+
+    assert {:ok, result} =
+             InvoiceWorkflow.process(
+               context.tenant,
+               %{"document_type" => "invoice", "payload" => input},
+               default_connection?: false,
+               reactor_async?: false
+             )
+
+    assert load(context, :invoice, result.document_id).document_number == number
+    report = report(context, :invoice, ~D[2026-01-31])
+    assert [%{customer_name: "Unassigned", invoices: [invoice]}] = report.rows
+    assert invoice.document_number == number
+    assert Decimal.eq?(invoice.balance_due, "120")
+  end
+
   test "minimal imported approved bills retain their unpaid remaining balance", context do
     input =
       payload(context, :vendor_bill)

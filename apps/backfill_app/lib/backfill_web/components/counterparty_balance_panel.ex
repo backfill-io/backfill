@@ -38,12 +38,19 @@ defmodule BackfillWeb.Components.CounterpartyBalancePanel do
             <span class="text-base-content/60">Unapplied Credits</span>
             <span data-balance="credits" class="font-medium">{format_currency(amounts.unapplied_credits, currency)}</span>
           </div>
+          <div :if={Map.has_key?(amounts, :unapplied_payments)} class="flex justify-between">
+            <span class="text-base-content/60">Unapplied Payments</span>
+            <span data-balance="payments" class="font-medium">{format_currency(amounts.unapplied_payments, currency)}</span>
+          </div>
           <div class="border-t border-neutral pt-2 flex justify-between font-medium">
             <span class="text-base-content/60">Net Balance</span>
-            <span data-balance="net" class={if Decimal.positive?(amounts.net_balance), do: "text-warning", else: "text-success"}>
+            <span data-balance="net" class={net_class(amounts.net_balance)}>
               {format_currency(amounts.net_balance, currency)}
             </span>
           </div>
+          <p :if={is_nil(amounts.net_balance)} class="text-warning">
+            Review incomplete payment allocations to determine the net balance.
+          </p>
         </div>
         <div class="flex justify-between text-base-content/60">
           <span>{@open_label}</span>
@@ -53,4 +60,9 @@ defmodule BackfillWeb.Components.CounterpartyBalancePanel do
     </div>
     """
   end
+
+  defp net_class(nil), do: "text-base-content/60"
+
+  defp net_class(balance),
+    do: if(Decimal.positive?(balance), do: "text-warning", else: "text-success")
 end

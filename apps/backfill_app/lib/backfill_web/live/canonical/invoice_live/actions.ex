@@ -24,7 +24,8 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
              actor: socket.assigns[:actor]
            ),
          true <- locator(selected) == locator(authorized) do
-      {:ok, authorized}
+      # Reauthorize the target without replacing the record the operator reviewed.
+      {:ok, selected}
     else
       _missing_or_mismatched -> {:error, :invoice_action_target_invalid}
     end
@@ -55,6 +56,9 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
       {:error, error} ->
         message =
           case {error, Keyword.get(opts, :show_invalid?, false)} do
+            {:stale_expected_base, _} ->
+              "Invoice changed. Review the updated details before trying again."
+
             {%Ash.Error.Invalid{}, true} ->
               Exception.message(error)
 
@@ -64,7 +68,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
 
         {:noreply,
          socket
-         |> refresh_failed_action(invoice, load_fn)
+         |> refresh_failed_action(invoice, load_fn, error == :stale_expected_base)
          |> put_flash(:error, message)}
     end
   end
@@ -94,17 +98,14 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
         message =
           case error do
             %Ash.Error.Invalid{} -> Exception.message(error)
+            :stale_expected_base -> "Invoice changed. Review the updated details before posting."
             _reason -> SettlementErrors.message(error, "Failed to post invoice")
           end
 
-        socket = refresh_failed_action(socket, invoice, load_fn)
-
-        socket =
-          if terminal?,
-            do: assign(socket, :invoice_action_command_key, Ecto.UUID.generate()),
-            else: socket
-
-        {:noreply, put_flash(socket, :error, message)}
+        {:noreply,
+         socket
+         |> refresh_failed_action(invoice, load_fn, terminal? or error == :stale_expected_base)
+         |> put_flash(:error, message)}
     end
   end
 
@@ -168,29 +169,22 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
     ]
   end
 
-  defp refresh_failed_action(socket, original, load_fn) do
-    tenant = socket.assigns.tenant
-    socket = load_fn.(socket)
+  defp refresh_failed_action(socket, original, reload, rotate_key?) do
+    socket = reload.(socket)
 
-    case Finance.get_canonical_invoice(original.id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
-      {:ok, current} ->
-        socket = assign(socket, :selected_invoice, current)
-
-        if Map.take(current, [:approval_status, :payment_status]) ==
-             Map.take(original, [:approval_status, :payment_status]) do
-          socket
-        else
-          assign(socket, :invoice_action_command_key, Ecto.UUID.generate())
-        end
-
-      {:error, _reason} ->
-        socket
-        |> assign(:selected_invoice, nil)
-        |> assign(:invoice_action_command_key, Ecto.UUID.generate())
+    if rotate_key? or
+         review_identity(socket.assigns.selected_invoice) != review_identity(original) do
+      assign(socket, :invoice_action_command_key, Ecto.UUID.generate())
+    else
+      socket
     end
+  end
+
+  defp review_identity(nil), do: nil
+
+  defp review_identity(invoice) do
+    {invoice.approval_status, invoice.payment_status,
+     Ash.Resource.get_metadata(invoice, :reviewed_version_id)}
   end
 
   defp locator(invoice) do

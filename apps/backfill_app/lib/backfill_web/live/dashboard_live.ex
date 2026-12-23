@@ -17,10 +17,10 @@ defmodule BackfillWeb.DashboardLive do
   alias Backfill.Domains.Banking
   alias Backfill.Finance.BankTransactionPostingService
   alias Backfill.Ledger.{CurrencyResolution, UnresolvedCurrencyError}
-  alias Backfill.NavCounts
   alias Backfill.Permissions
   alias Backfill.Repo
   alias Backfill.Resources.AuditLog
+  alias BackfillWeb.BankAccountsLive.Components, as: BankComponents
   alias BackfillWeb.Components.Card
   alias BackfillWeb.Components.SetupChecklist, as: SetupChecklistComponent
   alias BackfillWeb.Helpers.Formatting
@@ -278,8 +278,7 @@ defmodule BackfillWeb.DashboardLive do
              Map.merge(financial_metrics(tenant_id, currency_unavailable), %{
                invoice_summary: DashboardData.invoice_summary(tenant_id),
                bill_summary: DashboardData.bill_summary(tenant_id),
-               pending_transaction_count: NavCounts.pending_bank_transactions(tenant_id, actor),
-               inbox_summary: DashboardData.inbox_summary(tenant_id)
+               inbox_summary: DashboardData.inbox_summary(tenant_id, actor)
              })
          }}
       end)
@@ -331,8 +330,6 @@ defmodule BackfillWeb.DashboardLive do
     vendors? = DashboardConfig.visible?(config, "top_vendors")
     activity? = DashboardConfig.visible?(config, "recent_activity")
     banks? = DashboardConfig.visible?(config, "bank_accounts")
-    ar? = DashboardConfig.visible?(config, "ar_card")
-    ap? = DashboardConfig.visible?(config, "ap_card")
 
     assign_async(socket, :activity, fn ->
       Repo.with_tenant(tenant_id, fn ->
@@ -350,10 +347,7 @@ defmodule BackfillWeb.DashboardLive do
                if(banks?,
                  do: DashboardData.bank_accounts_with_balances(tenant_id, actor),
                  else: []
-               ),
-             overdue_invoices:
-               if(ar?, do: DashboardData.overdue_invoices(tenant_id, 3), else: []),
-             overdue_bills: if(ap?, do: DashboardData.overdue_bills(tenant_id, 3), else: [])
+               )
            }
          }}
       end)
@@ -599,20 +593,21 @@ defmodule BackfillWeb.DashboardLive do
               navigate={~p"/vendor-bills"}
             />
             <.kpi_tile
+              :if={kpis.inbox_summary}
               label="Needs review"
               icon="hero-clipboard-document-check"
               icon_class={
-                if kpis.pending_transaction_count + kpis.inbox_summary.open_count > 0,
+                if kpis.inbox_summary.open_count > 0,
                   do: "bg-warning/15 text-warning",
                   else: "bg-base-200 text-base-content/60"
               }
-              value={"#{kpis.pending_transaction_count + kpis.inbox_summary.open_count}"}
+              value={"#{kpis.inbox_summary.open_count}"}
               value_class={
-                if kpis.pending_transaction_count + kpis.inbox_summary.open_count > 0,
+                if kpis.inbox_summary.open_count > 0,
                   do: "text-warning",
                   else: "text-base-content"
               }
-              sub={"#{kpis.pending_transaction_count} transactions · #{kpis.inbox_summary.open_count} inbox"}
+              sub="Open in Finance Inbox"
               navigate={~p"/inbox"}
             />
           </div>
@@ -1071,25 +1066,18 @@ defmodule BackfillWeb.DashboardLive do
                 <% else %>
                   <ul class="divide-y divide-neutral -mx-6">
                     <%= for account <- top_bank_accounts(activity.bank_accounts) do %>
-                      <li class="px-6 py-3">
-                        <div class="flex items-center justify-between">
-                          <div class="min-w-0 flex-1">
-                            <p class="text-sm font-medium text-base-content truncate">
-                              {account.name}
-                            </p>
-                            <p class="text-xs text-base-content/50">
-                              {account_type_label(account.account_type)}
-                              <%= if account.mask do %>
-                                <span class="ml-1">...{account.mask}</span>
-                              <% end %>
-                            </p>
-                          </div>
-                          <div class="text-right">
-                            <p class="text-sm font-semibold text-base-content tabular-nums">
-                              {format_native_amount(account.current_balance, account.currency)}
-                            </p>
-                          </div>
+                      <li class="px-6 py-3 space-y-1">
+                        <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                          <p class="text-sm font-medium text-base-content truncate">{account.name}</p>
+                          <p class="text-xs text-base-content/50">
+                            {account_type_label(account.account_type)}
+                            <span :if={account.mask} class="ml-1">...{account.mask}</span>
+                          </p>
                         </div>
+                        <BankComponents.account_balances
+                          bank={if account.source == "bank_account", do: account}
+                          book={account.book}
+                        />
                       </li>
                     <% end %>
                   </ul>
@@ -1106,12 +1094,12 @@ defmodule BackfillWeb.DashboardLive do
               <:loading>
                 <div class="h-40 rounded-xl bg-base-200 animate-pulse"></div>
               </:loading>
-              <Card.card>
+              <Card.card :if={kpis.inbox_summary} id="dashboard-inbox">
                 <:header>
                   <div class="flex items-center justify-between w-full">
                     <div>
                       <h2 class="text-sm font-semibold text-base-content/80">Inbox</h2>
-                      <p class="text-xs text-base-content/50">Items needing attention</p>
+                      <p class="text-xs text-base-content/50">{kpis.inbox_summary.open_count} open</p>
                     </div>
                     <.link navigate={~p"/inbox"} class="text-sm text-primary hover:underline">
                       View all
@@ -1140,7 +1128,7 @@ defmodule BackfillWeb.DashboardLive do
                             {task.title}
                           </span>
                           <span class="text-xs text-base-content/40 shrink-0">
-                            {Formatting.format_relative(task.inserted_at)}
+                            {Formatting.format_relative(task.date)}
                           </span>
                         </.link>
                       </li>
@@ -1189,20 +1177,18 @@ defmodule BackfillWeb.DashboardLive do
                       </span>
                     </span>
                   </div>
-                </.async_result>
-                <.async_result :let={activity} assign={@activity}>
-                  <div :if={activity.overdue_invoices != []} class="pt-2 border-t border-neutral">
-                    <p class="text-xs text-base-content/50 mb-2">Overdue invoices</p>
+                  <div :if={kpis.invoice_summary.overdue != []} class="pt-2 border-t border-neutral">
+                    <p class="text-xs text-base-content/50 mb-2">Overdue invoices · Balance due</p>
                     <ul class="space-y-2">
                       <li
-                        :for={invoice <- activity.overdue_invoices}
+                        :for={invoice <- kpis.invoice_summary.overdue}
                         class="flex items-center justify-between text-sm"
                       >
                         <span class="text-base-content/70 truncate">
                           {invoice.document_number || "Invoice"}
                         </span>
                         <span class="font-medium text-base-content">
-                          {Formatting.format_currency(invoice.total_amount, invoice.currency)}
+                          {Formatting.format_currency(invoice.balance_due, invoice.currency)}
                         </span>
                       </li>
                     </ul>
@@ -1253,20 +1239,18 @@ defmodule BackfillWeb.DashboardLive do
                       </span>
                     </span>
                   </div>
-                </.async_result>
-                <.async_result :let={activity} assign={@activity}>
-                  <div :if={activity.overdue_bills != []} class="pt-2 border-t border-neutral">
-                    <p class="text-xs text-base-content/50 mb-2">Overdue bills</p>
+                  <div :if={kpis.bill_summary.overdue != []} class="pt-2 border-t border-neutral">
+                    <p class="text-xs text-base-content/50 mb-2">Overdue bills · Balance due</p>
                     <ul class="space-y-2">
                       <li
-                        :for={bill <- activity.overdue_bills}
+                        :for={bill <- kpis.bill_summary.overdue}
                         class="flex items-center justify-between text-sm"
                       >
                         <span class="text-base-content/70 truncate">
                           {bill.document_number || "Bill"}
                         </span>
                         <span class="font-medium text-base-content">
-                          {Formatting.format_currency(bill.total_amount, bill.currency)}
+                          {Formatting.format_currency(bill.balance_due, bill.currency)}
                         </span>
                       </li>
                     </ul>
@@ -1675,7 +1659,10 @@ defmodule BackfillWeb.DashboardLive do
 
   defp top_bank_accounts(accounts) do
     accounts
-    |> Enum.sort_by(&(&1.current_balance || Decimal.new(0)), {:desc, Decimal})
+    |> Enum.sort_by(
+      &(get_in(&1, [:book, :amount]) || &1.current_balance || Decimal.new(0)),
+      {:desc, Decimal}
+    )
     |> Enum.take(5)
   end
 
@@ -1701,7 +1688,9 @@ defmodule BackfillWeb.DashboardLive do
   defp status_label(nil), do: "—"
   defp status_label(status), do: status |> to_string() |> String.replace("_", " ")
 
-  defp inbox_task_icon(:uncategorized_transaction), do: "hero-banknotes"
+  defp inbox_task_icon(type) when type in [:uncategorized_transaction, :needs_account],
+    do: "hero-banknotes"
+
   defp inbox_task_icon(:import_error), do: "hero-exclamation-triangle"
   defp inbox_task_icon(:csv_review), do: "hero-document-text"
   defp inbox_task_icon(:ai_question), do: "hero-chat-bubble-left-ellipsis"
@@ -1710,7 +1699,9 @@ defmodule BackfillWeb.DashboardLive do
   defp inbox_task_icon(:document_review), do: "hero-document-magnifying-glass"
   defp inbox_task_icon(_), do: "hero-inbox"
 
-  defp inbox_task_icon_color(:uncategorized_transaction), do: "text-blue-500"
+  defp inbox_task_icon_color(type) when type in [:uncategorized_transaction, :needs_account],
+    do: "text-blue-500"
+
   defp inbox_task_icon_color(:import_error), do: "text-red-500"
   defp inbox_task_icon_color(:csv_review), do: "text-amber-500"
   defp inbox_task_icon_color(:ai_question), do: "text-purple-500"

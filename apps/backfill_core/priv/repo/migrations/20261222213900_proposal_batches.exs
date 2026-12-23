@@ -46,8 +46,8 @@ defmodule Backfill.Repo.Migrations.ProposalBatches do
       )
 
       execute(
-        "CREATE POLICY tenant_isolation_#{name} ON #{name} USING (tenant_id::text = current_setting('app.current_tenant', true))",
-        "DROP POLICY tenant_isolation_#{name} ON #{name}"
+        "CREATE POLICY tenant_isolation ON #{name} USING (tenant_id::text = current_setting('app.current_tenant', true))",
+        "DROP POLICY tenant_isolation ON #{name}"
       )
     end
   end

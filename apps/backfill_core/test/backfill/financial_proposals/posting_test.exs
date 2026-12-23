@@ -6,8 +6,9 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
   alias Backfill.Accounts.User
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Repo, TenantsFixtures}
-  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Domains.{Banking, Finance, Ledger}
   alias Backfill.FinancialProposals.{Posting, Workspace}
+  alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, DocumentEdge}
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.{InvoiceEmailWorker, RunPoliciesWorker}
@@ -79,20 +80,8 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
   test "concurrent Inbox and batch approvals of one PDF create a single invoice", ctx do
     original = invoice_request(ctx)
-    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
-    {:ok, batch} = edit(ctx, batch, [Map.delete(original, "batch_id")])
-    [item] = batch.items
-
-    user = Repo.get!(User, ctx.actor.user.id)
-    inactive = Repo.update!(Ecto.Changeset.change(user, deactivated_at: DateTime.utc_now()))
     corrected = put_in(original, ["payload", "document_number"], "F-102")
-    {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, corrected, "corrected")
-    Repo.update!(Ecto.Changeset.change(inactive, deactivated_at: nil))
-    incoming = Finance.get_proposal!(id, ctx.opts)
-
-    selection = %{"revision" => batch.revision, "ids" => [item.id]}
-    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
-    request = Map.put(selection, "fingerprint", preview.fingerprint)
+    {batch, request, incoming} = competing_reviews(ctx, original, corrected)
 
     # Start the Inbox approval on a separate connection once the batch has
     # reserved its preview and is about to recheck the item.
@@ -115,6 +104,184 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
     assert [_] = Finance.list_canonical_invoices!(ctx.opts)
     assert [_] = jobs(ctx)
+  end
+
+  for source <- [:screenshot, :bank], first <- [:batch, :inbox] do
+    test "a #{source} deposit targeting different invoices posts once with #{first} approving first",
+         ctx do
+      {user, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.actor.tenant})
+      on_exit(fn -> Repo.delete!(user) end)
+      # Avoid serializing the first payment on creation of the company's API connection.
+      ConnectionDefaults.ensure_api_connection_id!(ctx.tenant_id)
+
+      [original, corrected] =
+        for number <- ["F-101", "F-102"] do
+          invoice = invoice_request(ctx, number)
+          {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, invoice, number)
+          draft = Finance.get_proposal!(id, ctx.opts)
+          {:ok, issued} = FinancialProposals.approve(ctx.actor, id, draft.digest)
+          payment_request(ctx, issued.result["document_id"], "invoice_id")
+        end
+
+      issued_jobs = jobs(ctx)
+      for job <- issued_jobs, do: assert(:ok = RunPoliciesWorker.perform(job))
+
+      {batch, request, incoming} =
+        competing_payments(unquote(source), ctx, original, corrected)
+
+      execute = fn -> Workspace.execute(ctx.actor, batch.id, request, "approve") end
+      approve = fn -> FinancialProposals.approve(other, incoming.id, incoming.digest) end
+
+      assert_overlapping_approvals(unquote(first), execute, approve)
+
+      assert [%{status: :completed, invoice_id: paid}] =
+               Finance.list_canonical_payments!(ctx.opts)
+
+      invoices = Finance.list_canonical_invoices!(ctx.opts)
+
+      assert [%{id: ^paid, payment_status: :paid}, %{payment_status: :unpaid}] =
+               Enum.sort_by(invoices, & &1.payment_status)
+
+      for job <- jobs(ctx) -- issued_jobs, do: assert(:ok = RunPoliciesWorker.perform(job))
+      entries = Ledger.list_journal_entries!(ctx.opts ++ [load: [:lines]])
+
+      assert [entry] =
+               Enum.filter(entries, fn e ->
+                 e.status == :posted and Enum.any?(e.lines, &(&1.account_id == ctx.bank))
+               end)
+
+      assert_pair(entry, ctx.bank, ctx.ar)
+    end
+  end
+
+  defp competing_payments(:screenshot, ctx, original, corrected),
+    do: competing_reviews(ctx, original, corrected)
+
+  defp competing_payments(:bank, ctx, original, corrected) do
+    # A bank credit and a manually entered receipt reach different approval paths.
+    bank =
+      Banking.create_bank_account!(
+        %{
+          tenant_id: ctx.tenant_id,
+          source_system: "test",
+          source_id: Ecto.UUID.generate(),
+          name: "Checking",
+          institution_name: "Bank",
+          account_type: "checking",
+          currency: "USD",
+          status: :active,
+          gl_account_id: ctx.bank
+        },
+        ctx.opts
+      )
+
+    txn =
+      Banking.create_bank_transaction!(
+        %{
+          tenant_id: ctx.tenant_id,
+          bank_account_id: bank.id,
+          source_system: "test",
+          source_id: Ecto.UUID.generate(),
+          amount: Decimal.new("47.25"),
+          currency: "USD",
+          posted_at: ~U[2026-09-13 23:30:00Z],
+          description: "Deposit",
+          transaction_type: "other",
+          status: :pending
+        },
+        ctx.opts
+      )
+
+    change = %{
+      "action" => "apply_deposit",
+      "payload" => %{
+        "bank_transaction_id" => txn.id,
+        "bank_account_id" => bank.id,
+        "currency" => txn.currency,
+        "amount" => "47.25",
+        "posted_at" => "2026-09-14T01:30:00+02:00",
+        "invoice_id" => original["payload"]["invoice_id"],
+        "customer_id" => ctx.customer,
+        "deposit_to_account_id" => ctx.bank
+      }
+    }
+
+    {batch, request} = private_review(ctx, change)
+    payload = Map.put(corrected["payload"], "amount", "47.250")
+
+    {:ok, incoming} =
+      FinancialProposals.submit(ctx.actor, :record_payment, payload, idempotency_key: "manual")
+
+    {batch, request, incoming}
+  end
+
+  defp private_review(ctx, original) do
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
+    {:ok, batch} = edit(ctx, batch, [Map.delete(original, "batch_id")])
+    [item] = batch.items
+
+    selection = %{"revision" => batch.revision, "ids" => [item.id]}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    {batch, Map.put(selection, "fingerprint", preview.fingerprint)}
+  end
+
+  defp competing_reviews(ctx, original, corrected) do
+    {batch, request} = private_review(ctx, original)
+    user = Repo.get!(User, ctx.actor.user.id)
+    inactive = Repo.update!(Ecto.Changeset.change(user, deactivated_at: DateTime.utc_now()))
+    {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, corrected, "corrected")
+    Repo.update!(Ecto.Changeset.change(inactive, deactivated_at: nil))
+
+    {batch, request, Finance.get_proposal!(id, ctx.opts)}
+  end
+
+  defp assert_overlapping_approvals(:batch, execute, approve) do
+    assert [{:ok, %{items: [%{status: "applied"}]}}, {:error, :duplicate_payment}] =
+             overlap(execute, approve)
+  end
+
+  defp assert_overlapping_approvals(:inbox, execute, approve) do
+    assert [{:ok, %{status: :complete}}, {:ok, %{items: [%{status: "held", document_id: nil}]}}] =
+             overlap(approve, execute)
+  end
+
+  # Hold the first INSERT open until the second approval is waiting on the
+  # payment identity (or, without the guard, attempting a second INSERT).
+  defp overlap(first, second) do
+    {:ok, tasks} =
+      Repo.transaction(fn ->
+        Repo.query!("LOCK TABLE finance_payments IN SHARE MODE")
+        Enum.map([first, second], &start_approval/1)
+      end)
+
+    Task.await_many(tasks, 10_000)
+  end
+
+  defp start_approval(approve) do
+    parent = self()
+
+    task =
+      Task.async(fn ->
+        Sandbox.unboxed_run(Repo, fn ->
+          [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
+          send(parent, {:approving, pid})
+          approve.()
+        end)
+      end)
+
+    assert_receive {:approving, pid}, 5_000
+    wait_for_lock(pid, System.monotonic_time(:millisecond) + 5_000)
+    task
+  end
+
+  defp wait_for_lock(pid, deadline) do
+    [[count]] = Repo.query!("SELECT cardinality(pg_blocking_pids($1))", [pid]).rows
+
+    if count == 0 do
+      assert System.monotonic_time(:millisecond) < deadline, "approval never blocked"
+      Process.sleep(10)
+      wait_for_lock(pid, deadline)
+    end
   end
 
   test "reloading after policy jobs compares posted lines with the approved forecast", ctx do
@@ -384,14 +551,16 @@ defmodule Backfill.FinancialProposals.PostingTest do
            )
   end
 
-  defp invoice_request(ctx) do
+  defp invoice_request(ctx, number \\ "F-101") do
     %{
       "action" => "import_invoice",
       "batch_id" => "freight",
-      "evidence" => [file("issued.pdf", "application/pdf", "%PDF-1.4\nSynthetic invoice\n%%EOF")],
+      "evidence" => [
+        file("issued.pdf", "application/pdf", "%PDF-1.4\nSynthetic invoice #{number}\n%%EOF")
+      ],
       "payload" => %{
         "customer_id" => ctx.customer,
-        "document_number" => "F-101",
+        "document_number" => number,
         "document_date" => "2026-09-03",
         "due_date" => "2026-10-03",
         "currency" => "USD",
@@ -403,7 +572,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
     }
   end
 
-  defp payment_request(ctx, proposal_id) do
+  defp payment_request(ctx, id, target \\ "invoice_proposal_id") do
     %{
       "action" => "record_payment",
       "batch_id" => "freight",
@@ -411,7 +580,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
         file("deposit.png", "image/png", <<137, 80, 78, 71, 13, 10, 26, 10, "Synthetic deposit">>)
       ],
       "payload" => %{
-        "invoice_proposal_id" => proposal_id,
+        target => id,
         "payment_date" => "2026-09-13",
         "deposit_account_id" => ctx.bank,
         "currency" => "USD",

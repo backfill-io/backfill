@@ -10,7 +10,16 @@ defmodule Backfill.FinancialProposals.External do
 
   alias Backfill.Domains.{Finance, Inbox}
   alias Backfill.FinancialProposals
-  alias Backfill.FinancialProposals.{Deposit, Evidence, InvoiceImport, InvoicePDF, Submitter}
+
+  alias Backfill.FinancialProposals.{
+    Deposit,
+    Evidence,
+    InvoiceImport,
+    InvoicePDF,
+    Payment,
+    Submitter
+  }
+
   alias Backfill.Repo
   alias Backfill.Resources.Finance.Proposal
 
@@ -168,13 +177,7 @@ defmodule Backfill.FinancialProposals.External do
     FinancialProposals.digest({:invoice, String.downcase(payload["document_number"])})
   end
 
-  defp identity(:payment, payload, result) do
-    amount = payload["amount"] |> Decimal.new() |> Decimal.normalize()
-
-    FinancialProposals.digest(
-      {:payment, result["customer_id"], payload["payment_date"], payload["currency"], amount}
-    )
-  end
+  defp identity(:payment, payload, result), do: Payment.identity(result["customer_id"], payload)
 
   def check_reopen(%{origin: :api} = proposal, :draft) do
     [ref] = proposal.evidence["attachments"]

@@ -13,6 +13,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
     External,
     InvoiceImport,
     Journal,
+    Payment,
     ReviewAccess
   }
 
@@ -431,10 +432,13 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
       categorization: %{customer_id: input["customer_id"]}
     ]
 
-    # A company's first native payment may be this one.
-    ConnectionDefaults.ensure_api_connection_id!(actor.tenant)
+    date = txn.posted_at |> DateTime.to_date() |> Date.to_iso8601()
+    receipt = Map.put(input, "payment_date", date)
 
-    with {:ok, payment} <-
+    with :ok <- Payment.check_duplicate(actor, input["customer_id"], receipt, :commit),
+         # A company's first native payment may be this one.
+         _ = ConnectionDefaults.ensure_api_connection_id!(actor.tenant),
+         {:ok, payment} <-
            InvoiceMatcher.link_to_invoice(
              txn,
              actor.tenant,

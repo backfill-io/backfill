@@ -299,9 +299,15 @@ defmodule Backfill.FinancialProposals.Workspace do
              {:ok, saved} <- Change.apply_item(actor, item) do
           receipt(batch, req, id, "applied", saved.result["document_id"])
         else
-          {:error, reason} when reason in [:forbidden, :unauthorized] -> {:error, reason}
-          {:error, reason} when reason in [:stale_proposal, :duplicate_invoice] -> {:error, :held}
-          _ -> {:error, :failed}
+          {:error, reason} when reason in [:forbidden, :unauthorized] ->
+            {:error, reason}
+
+          {:error, reason}
+          when reason in [:stale_proposal, :duplicate_invoice, :duplicate_payment] ->
+            {:error, :held}
+
+          _ ->
+            {:error, :failed}
         end
       end)
 

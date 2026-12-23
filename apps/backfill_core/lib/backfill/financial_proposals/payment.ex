@@ -14,7 +14,7 @@ defmodule Backfill.FinancialProposals.Payment do
   alias Backfill.Resources.Finance.{BankAccount, BankTransaction}
 
   def prepare(actor, input) do
-    with {:ok, invoice} <- valid_payment(actor, input) do
+    with {:ok, invoice} <- valid_payment(actor, input, :preview) do
       summary = invoice_summary(invoice)
 
       {:ok, input,
@@ -31,7 +31,7 @@ defmodule Backfill.FinancialProposals.Payment do
   def commit(proposal, actor) do
     input = proposal.payload
 
-    with {:ok, invoice} <- valid_payment(actor, input, lock: :for_update),
+    with {:ok, invoice} <- valid_payment(actor, input, :commit),
          :ok <- check_evidence_credit(proposal, actor, invoice.customer_id),
          true <- digest(invoice_summary(invoice)) == proposal.result["invoice_digest"] do
       occurred_at = input["payment_date"] <> "T00:00:00Z"
@@ -118,7 +118,9 @@ defmodule Backfill.FinancialProposals.Payment do
 
   defp valid_input?(_), do: false
 
-  defp valid_payment(actor, input, query \\ []) do
+  defp valid_payment(actor, input, mode) do
+    query = if mode == :commit, do: [lock: :for_update], else: []
+
     with true <- valid_input?(input),
          {:ok, invoice} <-
            Finance.get_canonical_invoice(
@@ -135,7 +137,7 @@ defmodule Backfill.FinancialProposals.Payment do
          %Decimal{} = balance <- invoice_balance(invoice),
          true <- Decimal.compare(amount, balance) in [:lt, :eq],
          true <- invoice.approval_status == :approved,
-         :ok <- check_duplicate(actor, invoice.customer_id, input) do
+         :ok <- check_duplicate(actor, invoice.customer_id, input, mode) do
       {:ok, invoice}
     else
       {:error, :duplicate_payment} = duplicate -> duplicate
@@ -151,7 +153,20 @@ defmodule Backfill.FinancialProposals.Payment do
       else: opts(actor)
   end
 
-  def check_duplicate(actor, customer_id, input) do
+  def identity(customer_id, input) do
+    amount = input["amount"] |> Decimal.new() |> Decimal.normalize()
+    digest({:payment, customer_id, input["payment_date"], input["currency"], amount})
+  end
+
+  def check_duplicate(actor, customer_id, input, mode \\ :preview)
+      when mode in [:preview, :commit] do
+    # Different invoice locks can protect proposals for the same receipt.
+    # Take the staging lock after the invoice lock, then read committed payments
+    # in a new statement so an approval that waited sees the winner's payment.
+    if mode == :commit do
+      :ok = Repo.advisory_xact_lock(actor.tenant.id, identity(customer_id, input))
+    end
+
     amount = Decimal.new(input["amount"])
     date = Date.from_iso8601!(input["payment_date"])
     start = DateTime.new!(date, ~T[00:00:00], "Etc/UTC")

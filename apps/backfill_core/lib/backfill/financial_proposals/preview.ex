@@ -16,8 +16,8 @@ defmodule Backfill.FinancialProposals.Preview do
   """
 
   alias Backfill.{Actor, FinancialProposals, Repo, Tenants}
+  alias Backfill.FinancialProposals.{InvoicePDF, ReviewAccess}
   alias Backfill.FinancialProposals.Preview.{Ledger, References}
-  alias Backfill.FinancialProposals.ReviewAccess
   alias Backfill.LedgerCI.SnapshotTransaction
   alias Backfill.LedgerCI.TransitionPlanner.ReadSet
   alias Backfill.Money.Currency
@@ -270,8 +270,14 @@ defmodule Backfill.FinancialProposals.Preview do
   defp claims(%{kind: :bank_category, payload: input}, _, refs),
     do: {[{:bank, input["bank_transaction_id"]}], refs}
 
-  defp claims(%{kind: :invoice_import, payload: input}, _, refs),
-    do: {[{:number, String.downcase(input["document_number"])}], refs}
+  defp claims(%{kind: :invoice_import, payload: input} = proposal, _, refs) do
+    number = {:number, String.downcase(input["document_number"])}
+
+    case InvoicePDF.hash(proposal) do
+      nil -> {[number], refs}
+      hash -> {[number, {:invoice_pdf, hash}], refs}
+    end
+  end
 
   defp claims(_, _, refs), do: {[], refs}
 end

@@ -10,7 +10,7 @@ defmodule Backfill.FinancialProposals.External do
 
   alias Backfill.Domains.{Finance, Inbox}
   alias Backfill.FinancialProposals
-  alias Backfill.FinancialProposals.{Deposit, Evidence, InvoiceImport, Submitter}
+  alias Backfill.FinancialProposals.{Deposit, Evidence, InvoiceImport, InvoicePDF, Submitter}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.Proposal
 
@@ -198,12 +198,9 @@ defmodule Backfill.FinancialProposals.External do
     # the number. A bank screenshot, by contrast, can contain several deposits.
     match =
       if kind == :invoice_import do
-        :ok = Repo.advisory_xact_lock(tenant_id, "invoice-pdf:" <> file_hash)
-
-        dynamic(
-          [p],
-          ^match or fragment("? #>> '{attachments,0,sha256}' = ?", p.evidence, ^file_hash)
-        )
+        InvoicePDF.lock!(tenant_id, file_hash)
+        pdf = InvoicePDF.matches(file_hash)
+        dynamic([p], ^match or ^pdf)
       else
         match
       end

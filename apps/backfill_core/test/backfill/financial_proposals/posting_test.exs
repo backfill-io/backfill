@@ -4,6 +4,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
   use ExUnit.Case, async: false
   use Oban.Testing, repo: Backfill.Repo
 
+  alias Backfill.Accounts.User
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Repo, TenantsFixtures}
   alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.FinancialProposals.{Posting, Workspace}
@@ -74,6 +75,46 @@ defmodule Backfill.FinancialProposals.PostingTest do
       income: income.id,
       customer: customer.id
     }
+  end
+
+  test "concurrent Inbox and batch approvals of one PDF create a single invoice", ctx do
+    original = invoice_request(ctx)
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
+    {:ok, batch} = edit(ctx, batch, [Map.delete(original, "batch_id")])
+    [item] = batch.items
+
+    user = Repo.get!(User, ctx.actor.user.id)
+    inactive = Repo.update!(Ecto.Changeset.change(user, deactivated_at: DateTime.utc_now()))
+    corrected = put_in(original, ["payload", "document_number"], "F-102")
+    {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, corrected, "corrected")
+    Repo.update!(Ecto.Changeset.change(inactive, deactivated_at: nil))
+    incoming = Finance.get_proposal!(id, ctx.opts)
+
+    selection = %{"revision" => batch.revision, "ids" => [item.id]}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    request = Map.put(selection, "fingerprint", preview.fingerprint)
+
+    # Start the Inbox approval on a separate connection once the batch has
+    # reserved its preview and is about to recheck the item.
+    inbox =
+      Task.async(fn ->
+        assert_receive :approve, 5_000
+        FinancialProposals.approve(ctx.actor, incoming.id, incoming.digest)
+      end)
+
+    assert {:ok, %{items: [review]}} =
+             Workspace.execute(ctx.actor, batch.id, request, "approve", fn ->
+               send(inbox.pid, :approve)
+               :ok
+             end)
+
+    case Task.await(inbox) do
+      {:ok, _} -> assert review.status == "held"
+      {:error, :duplicate_invoice} -> assert review.status == "applied"
+    end
+
+    assert [_] = Finance.list_canonical_invoices!(ctx.opts)
+    assert [_] = jobs(ctx)
   end
 
   test "reloading after policy jobs compares posted lines with the approved forecast", ctx do

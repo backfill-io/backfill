@@ -34,3 +34,17 @@ documents enter through their registered workflow/reactor pipelines.
 
 Use the coordinated database, file and configuration backup and recovery
 procedure in the [self-hosted operations guide](../../ops/README.md#backup-and-restore).
+
+### Proposal migrations and recovery
+
+Stop writes and workers before upgrading. Take a coordinated backup of the
+database, files, configuration and keys. Upgrade every node before resuming
+work. Older servers cannot enforce the new API key restrictions.
+
+Proposal history and restricted keys can block a downgrade after some
+migrations have already rolled back. Keep writers stopped and preserve the
+current data. Reapply missing forward migrations or [restore the full
+checkpoint](../../ops/README.md#checkpoints-and-rollback). Never delete
+reviews or relax key restrictions to force a rollback. Reconcile receipts,
+posted entries, access changes and [deletions](data_retention.md#backup-and-restore-reconciliation)
+before restarting.

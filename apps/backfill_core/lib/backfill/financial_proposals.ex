@@ -515,7 +515,7 @@ defmodule Backfill.FinancialProposals do
   def error_message(:duplicate_payment),
     do: "A matching payment exists. Review existing payments before recording another."
 
-  def error_message(:duplicate_invoice), do: "An invoice with this number already exists."
+  def error_message(:duplicate_invoice), do: "An invoice with this number or PDF already exists."
 
   def error_message(:invalid_evidence),
     do:

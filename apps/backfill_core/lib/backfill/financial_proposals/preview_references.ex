@@ -7,7 +7,7 @@ defmodule Backfill.FinancialProposals.Preview.References do
 
   alias Backfill.{ApprovalSettings, FinancialProposals, Repo}
   alias Backfill.Domains.Finance
-  alias Backfill.FinancialProposals.{Deposit, Payment}
+  alias Backfill.FinancialProposals.{Deposit, InvoicePDF, Payment}
   alias Backfill.Policies.Config
 
   alias Backfill.Resources.Finance.{
@@ -48,10 +48,12 @@ defmodule Backfill.FinancialProposals.Preview.References do
          ids = Enum.map(input["lines"], & &1["account_id"]),
          {:ok, accounts} <- posting_accounts(ctx.accounts, "invoice", ids, "revenue"),
          true <- FinancialProposals.digest({customer, accounts}) == p.result["references_digest"],
-         false <- duplicate_invoice?(tenant_id, input["document_number"], p.id) do
+         false <- duplicate_invoice?(tenant_id, input["document_number"], p.id),
+         :ok <- InvoicePDF.check(p, :preview) do
       {:ok, %{customer: customer, accounts: accounts}, []}
     else
       true -> {:error, :duplicate_invoice}
+      {:error, :duplicate_invoice} = duplicate -> duplicate
       _ -> {:error, :stale_invoice_references}
     end
   end

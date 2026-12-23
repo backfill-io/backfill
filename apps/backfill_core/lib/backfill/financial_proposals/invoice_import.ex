@@ -9,7 +9,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   import Ecto.Query
 
   alias Backfill.{Actor, ApprovalSettings, FinancialProposals, Repo}
-  alias Backfill.FinancialProposals.Submitter
+  alias Backfill.FinancialProposals.{InvoicePDF, Submitter}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Money.Currency
@@ -52,6 +52,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
 
   defp commit_locked(proposal, actor) do
     with {:ok, payload, summary, settings} <- review(proposal.tenant_id, proposal.payload),
+         :ok <- InvoicePDF.check(proposal, :commit),
          true <- payload == proposal.payload,
          true <- FinancialProposals.digest(payload) == proposal.digest,
          true <-

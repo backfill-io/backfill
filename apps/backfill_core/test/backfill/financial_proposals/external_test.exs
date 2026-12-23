@@ -548,6 +548,93 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
   end
 
+  test "a restored reviewer cannot post a PDF imported under a corrected number", ctx do
+    {batch, item, corrected} = private_invoice(ctx)
+    approved = preview!(ctx.reviewer, batch, [item.id])
+    assert {:error, :duplicate_invoice} = submit(ctx.client, corrected)
+
+    user = end_access(:deactivated, ctx.tenant, ctx.reviewer)
+    other = admin(ctx.tenant)
+    replacement = stage!(%{ctx | opts: FinancialProposals.opts(other)}, corrected)
+    assert {:ok, _} = FinancialProposals.approve(other, replacement.id, replacement.digest)
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    assert {:error, :stale_proposal} =
+             Workspace.execute(ctx.reviewer, batch.id, approved, "old-approval")
+
+    assert {:ok, %{ready: false, items: [blocked]}} =
+             Workspace.preview(ctx.reviewer, batch.id, Map.delete(approved, "fingerprint"))
+
+    assert :duplicate_invoice in blocked.blockers
+    assert [%{document_number: "STUDIO-18"}] = Finance.list_canonical_invoices!(ctx.opts)
+    assert [job] = all_enqueued(worker: RunPoliciesWorker, args: %{tenant_id: ctx.tenant.id})
+    assert :ok = RunPoliciesWorker.perform(job)
+
+    assert [%{status: :posted} = entry] =
+             Ledger.list_journal_entries!(ctx.opts ++ [load: [:lines]])
+
+    revenue = Enum.find(entry.lines, &(&1.account_id == ctx.income))
+    assert Decimal.equal?(revenue.credit_amount, "100.00")
+  end
+
+  test "an interrupted approval is held if another operator imported the PDF", ctx do
+    {batch, item, corrected} = private_invoice(ctx)
+    command = preview!(ctx.reviewer, batch, [item.id])
+
+    assert {:error, :unauthorized} =
+             Workspace.execute(ctx.reviewer, batch.id, command, "resume", fn ->
+               {:error, :unauthorized}
+             end)
+
+    user = end_access(:deactivated, ctx.tenant, ctx.reviewer)
+    other = admin(ctx.tenant)
+    {_, replacement} = claim!(other, [Map.delete(corrected, "batch_id")])
+    [new] = replacement.items
+    approval = preview!(other, replacement, [new.id])
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(other, replacement.id, approval, "replacement")
+
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    assert {:ok, %{items: [%{status: "held", document_id: nil}]}} =
+             Workspace.execute(ctx.reviewer, batch.id, command, "resume")
+
+    assert [%{document_number: "STUDIO-18"}] = Finance.list_canonical_invoices!(ctx.opts)
+  end
+
+  test "two pending imports of the same PDF conflict in a selection even with different numbers",
+       ctx do
+    {batch, item, corrected} = private_invoice(ctx)
+    user = end_access(:deactivated, ctx.tenant, ctx.reviewer)
+    assert {:ok, %{"id" => id}} = submit(ctx.client, corrected)
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+
+    edit = %{"revision" => batch.revision, "changes" => [%{"action" => "include", "id" => id}]}
+    assert {:ok, saved} = Workspace.changes(ctx.reviewer, batch.id, edit, "include")
+    both = %{"revision" => saved.revision, "ids" => [item.id, id]}
+    assert {:ok, %{ready: false, items: items}} = Workspace.preview(ctx.reviewer, saved.id, both)
+    assert Enum.all?(items, &(:conflicting_selection in &1.blockers))
+    assert %{"ids" => [^id]} = preview!(ctx.reviewer, saved, [id])
+  end
+
+  test "Inbox approval rechecks the PDF after a competing private import completes", ctx do
+    {batch, item, corrected} = private_invoice(ctx)
+    user = end_access(:deactivated, ctx.tenant, ctx.reviewer)
+    assert {:ok, %{"id" => id}} = submit(ctx.client, corrected)
+    Repo.update!(Ecto.Changeset.change(user, deactivated_at: nil))
+    incoming = Finance.get_proposal!(id, ctx.opts)
+
+    command = preview!(ctx.reviewer, batch, [item.id])
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(ctx.reviewer, batch.id, command, "approve")
+
+    assert {:error, :duplicate_invoice} = approve(ctx, incoming)
+    assert_pending(ctx, incoming)
+    assert [%{document_number: "STUDIO-17"}] = Finance.list_canonical_invoices!(ctx.opts)
+  end
+
   test "deleting an account removes its private batches and returns claimed submissions", ctx do
     owner = ctx.reviewer
     {_, _, _, other} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
@@ -743,6 +830,13 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     refute Map.has_key?(remote, "evidence")
     refute Map.has_key?(remote, "customer_id")
     refute Map.has_key?(remote, "customer_name")
+  end
+
+  defp private_invoice(ctx) do
+    request = request(ctx, :invoice)
+    {_, batch} = claim!(ctx.reviewer, [Map.delete(request, "batch_id")])
+    [item] = batch.items
+    {batch, item, put_in(request, ["payload", "document_number"], "STUDIO-18")}
   end
 
   defp second_invoice!(ctx) do

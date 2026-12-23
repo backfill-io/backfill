@@ -300,7 +300,7 @@ defmodule Backfill.FinancialProposals.Workspace do
           receipt(batch, req, id, "applied", saved.result["document_id"])
         else
           {:error, reason} when reason in [:forbidden, :unauthorized] -> {:error, reason}
-          {:error, :stale_proposal} -> {:error, :held}
+          {:error, reason} when reason in [:stale_proposal, :duplicate_invoice] -> {:error, :held}
           _ -> {:error, :failed}
         end
       end)

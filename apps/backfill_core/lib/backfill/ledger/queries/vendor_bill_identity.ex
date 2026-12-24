@@ -11,12 +11,17 @@ defmodule Backfill.Ledger.Queries.VendorBillIdentity do
   import Ecto.Query
 
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{Vendor, VendorBill}
+  alias Backfill.Resources.Finance.{BillPayment, Vendor, VendorBill}
 
   @doc "Returns a bill query for a canonical vendor UUID, scoped to the tenant."
-  def for_vendor(tenant_id, vendor_id) do
+  def for_vendor(tenant_id, vendor_id), do: for_vendor(tenant_id, vendor_id, VendorBill)
+
+  @doc "Resolves bill payments using the same vendor identity as bills."
+  def payments_for_vendor(tenant_id, vendor_id), do: for_vendor(tenant_id, vendor_id, BillPayment)
+
+  defp for_vendor(tenant_id, vendor_id, resource) do
     vendor = Repo.one(from(v in Vendor, where: v.tenant_id == ^tenant_id and v.id == ^vendor_id))
-    query = from(b in VendorBill, where: b.tenant_id == ^tenant_id)
+    query = from(b in resource, where: b.tenant_id == ^tenant_id)
 
     case vendor do
       nil ->

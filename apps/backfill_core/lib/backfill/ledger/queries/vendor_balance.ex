@@ -13,7 +13,7 @@ defmodule Backfill.Ledger.Queries.VendorBalance do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Backfill.Ledger.Queries.CounterpartyBalances
+  alias Backfill.Ledger.Queries.{CounterpartyBalances, PaymentBalances}
   alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Repo
   alias Backfill.Resources.Finance.VendorCredit
@@ -28,7 +28,8 @@ defmodule Backfill.Ledger.Queries.VendorBalance do
       CounterpartyBalances.summarize(
         bill_summary(tenant_id, vendor_id),
         unapplied_credit_total(tenant_id, vendor_id),
-        :total_billed
+        :total_billed,
+        PaymentBalances.vendor(tenant_id, vendor_id)
       )
     end)
   end
@@ -75,7 +76,7 @@ defmodule Backfill.Ledger.Queries.VendorBalance do
     from(vc in VendorCredit,
       where: vc.tenant_id == ^tenant_id,
       where: vc.vendor_id == ^vendor_id,
-      where: vc.approval_status != :void and vc.application_status != :applied,
+      where: vc.approval_status == :approved and vc.application_status != :applied,
       where: vc.amount_remaining > 0,
       group_by: vc.currency,
       select: %{currency: vc.currency, unapplied_credits: sum(vc.amount_remaining)}

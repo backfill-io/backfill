@@ -5,6 +5,9 @@ defmodule BackfillWeb.SettlementErrors do
 
   @errors %{
     invoice_busy: {:conflict, "Invoice is being updated. Please retry."},
+    duplicate_payment:
+      {:conflict,
+       "A payment matches this deposit. Review the existing receipt before recording another."},
     vendor_credit_bill_changed:
       {:conflict, "This bill has changed. Reopen it and review the current balance."},
     vendor_credit_approval_required:

@@ -11,7 +11,6 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   import Ecto.Query, only: [from: 2]
 
   alias Backfill.BookkeepingAccess
-  alias Backfill.FinancialProposals.Payment
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Matching.InvoiceMatcher
   alias Backfill.Platform.ConnectionDefaults
@@ -139,10 +138,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
            {:ok, gl} <- locked(Account, body["deposit_to_account_id"], read),
            :ok <- check_bank(bank, gl),
            {:ok, invoice} <- locked(Invoice, body["invoice_id"], read),
-           :ok <- check_invoice(invoice, txn, body, amount),
-           receipt =
-             Map.put(body, "payment_date", Date.to_iso8601(DateTime.to_date(txn.posted_at))),
-           :ok <- Payment.check_duplicate(actor, invoice.customer_id, receipt, :bank_application) do
+           :ok <- check_invoice(invoice, txn, body, amount) do
         actor = BookkeepingAccess.bind_invoice_deposit(actor, txn, invoice)
 
         opts =
@@ -150,48 +146,42 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
 
         # A company's first native payment may be this one.
         ConnectionDefaults.ensure_api_connection_id!(tenant)
-        # Propagate the mutation's reason before a nested rollback turns it
-        # into a generic :rollback at the outer transaction boundary.
-        case InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts) do
-          {:ok, _} = applied -> applied
-          {:error, reason} -> Repo.rollback(reason)
-        end
+
+        InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts)
+        |> commit_or_rollback()
       end
     end)
-    |> case do
-      {:ok, result} ->
-        {:ok, result}
+    |> deposit_result()
+  end
 
-      {:error, {:not_found, _} = reason} ->
-        {:error, reason}
+  # Preserve the specific mutation error before the outer transaction
+  # reduces a nested failure to a generic rollback.
+  defp commit_or_rollback({:ok, _} = applied), do: applied
+  defp commit_or_rollback({:error, reason}), do: Repo.rollback(reason)
 
-      {:error, {:conflict, _} = reason} ->
-        {:error, reason}
+  defp deposit_result({:ok, _} = result), do: result
+  defp deposit_result({:error, {kind, _}} = error) when kind in [:not_found, :conflict], do: error
+  defp deposit_result({:error, %PeriodLock.PeriodClosedError{}} = error), do: error
 
-      {:error, %PeriodLock.PeriodClosedError{} = reason} ->
-        {:error, reason}
+  defp deposit_result({:error, reason}) do
+    case SettlementErrors.fetch(reason) do
+      {:ok, {:conflict, _} = error} ->
+        {:error, error}
 
-      {:error, :duplicate_payment} ->
-        conflict("This payment was already recorded. Review the existing receipt.")
+      {:ok, {:invalid_payload, %{dimensions: _}}} ->
+        conflict("Record this receipt manually with the required payment dimensions.")
 
-      {:error, reason} ->
-        case SettlementErrors.fetch(reason) do
-          {:ok, {:conflict, _} = error} ->
-            {:error, error}
-
-          {:ok, {:invalid_payload, %{dimensions: _}}} ->
-            conflict("Record this receipt manually with the required payment dimensions.")
-
-          _ ->
-            conflict("Could not apply the reviewed deposit. Refresh both records.")
-        end
+      _ ->
+        conflict("Could not apply the reviewed deposit. Refresh both records.")
     end
   end
 
   defp locked(resource, id, opts) do
     resource
     |> filter(id == ^id)
-    |> Ash.Query.lock(:for_update)
+    # Hold the reviewed account settings stable without blocking the foreign
+    # key checks of a competing receipt or reversing Workspace's lock order.
+    |> Ash.Query.lock(if(resource in [BankAccount, Account], do: "FOR SHARE", else: :for_update))
     |> Ash.read_one(opts)
     |> case do
       {:ok, nil} -> {:error, {:not_found, "Reviewed record not found"}}

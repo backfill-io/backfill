@@ -145,6 +145,7 @@ defmodule Backfill.Provenance.PaymentApplication do
          existing <- lock_payment_edges(context.tenant_id, payment),
          :ok <- validate_locked_payment_edges(existing, desired, impacted_ids),
          :ok <- validate_invoice_customers(payload, desired, invoices),
+         :ok <- check_bank_application(context, payment),
          :ok <- check_receipt(context, payment, payload),
          :ok <-
            SettlementValidation.allocation_units(
@@ -489,6 +490,15 @@ defmodule Backfill.Provenance.PaymentApplication do
       {:error, _reason} = error -> error
     end
   end
+
+  defp check_bank_application(
+         %{group_kind: kind},
+         %Payment{source_system: "bank_transaction", status: :completed} = payment
+       )
+       when kind in [:ui, :api, :mcp],
+       do: Backfill.FinancialProposals.Payment.check_bank_application(payment)
+
+  defp check_bank_application(_context, _payment), do: :ok
 
   # Manual entries and bank matches have different command IDs and may lock
   # different invoices. Serialize them by receipt, then read the winner's

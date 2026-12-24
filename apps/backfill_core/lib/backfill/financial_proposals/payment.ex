@@ -11,7 +11,7 @@ defmodule Backfill.FinancialProposals.Payment do
   alias Backfill.FinancialProposals.{Preview, Submitter}
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Repo
-  alias Backfill.Resources.Finance.{BankAccount, BankTransaction}
+  alias Backfill.Resources.Finance.{BankAccount, BankTransaction, Payment, Proposal}
 
   def prepare(actor, input) do
     with {:ok, invoice} <- valid_payment(actor, input, :preview) do
@@ -166,11 +166,11 @@ defmodule Backfill.FinancialProposals.Payment do
   end
 
   def check_duplicate(actor, customer_id, input, mode \\ :preview)
-      when mode in [:preview, :commit, :bank_application] do
+      when mode in [:preview, :commit] do
     # Different invoice locks can protect proposals for the same receipt.
     # Take the staging lock after the invoice lock, then read committed payments
     # in a new statement so an approval that waited sees the winner's payment.
-    if mode in [:commit, :bank_application] do
+    if mode == :commit do
       :ok = Repo.advisory_xact_lock(actor.tenant.id, identity(customer_id, input))
     end
 
@@ -188,22 +188,43 @@ defmodule Backfill.FinancialProposals.Payment do
 
     with {:ok, payments} <-
            Finance.list_canonical_payments(Keyword.put(read_opts(actor), :query, filter: filter)) do
-      if Enum.any?(payments, &duplicate?(&1, mode)),
+      if Enum.any?(payments, &(&1.status not in [:void, :voided, "void", "voided"])),
         do: {:error, :duplicate_payment},
         else: :ok
     end
   end
 
-  defp duplicate?(%{status: status}, _) when status in [:void, :voided, "void", "voided"],
-    do: false
+  @doc "Serialize a bank application with proposal approval after locking its invoices."
+  def check_bank_application(%Payment{} = payment) do
+    date = DateTime.to_date(payment.occurred_at)
+    start = DateTime.new!(date, ~T[00:00:00])
+    cutoff = DateTime.add(start, 1, :day)
 
-  # Reviewed proposals use a conservative identity even if the reference changes.
-  # Other receipts are checked by the payment writer against the bank evidence.
-  # Two different feed rows need not represent the same receipt.
-  defp duplicate?(payment, :bank_application),
-    do: is_binary(payment.metadata["financial_proposal_id"])
+    receipt = %{
+      "amount" => Decimal.to_string(payment.amount),
+      "currency" => payment.currency,
+      "payment_date" => Date.to_iso8601(date)
+    }
 
-  defp duplicate?(_payment, _mode), do: true
+    :ok = Repo.advisory_xact_lock(payment.tenant_id, identity(payment.customer_id, receipt))
+
+    # A normal payment edit may replace metadata. The completed proposal retains
+    # the approved document ID even if the reviewer and bank used different labels.
+    prior =
+      from(other in Payment,
+        join: proposal in Proposal,
+        on:
+          proposal.tenant_id == ^payment.tenant_id and
+            fragment("?->>'document_id' = ?::text", proposal.result, other.id),
+        where: proposal.kind == :payment and proposal.status == :complete,
+        where: other.tenant_id == ^payment.tenant_id and other.status == :completed,
+        where: other.customer_id == ^payment.customer_id and other.id != ^payment.id,
+        where: other.currency == ^payment.currency and other.amount == ^payment.amount,
+        where: other.occurred_at >= ^start and other.occurred_at < ^cutoff
+      )
+
+    if Repo.exists?(prior), do: {:error, :duplicate_payment}, else: :ok
+  end
 
   def invoice_summary(invoice) do
     Map.take(invoice, [

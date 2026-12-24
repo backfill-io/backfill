@@ -135,9 +135,21 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
 
       case unquote(first) do
         :inbox ->
+          assert {:ok, %{status: :complete, result: %{"document_id" => payment_id}}} = approve.()
           assert {:ok, %{status: :complete}} = approve.()
-          assert {:ok, %{status: :complete}} = approve.()
-          assert apply_deposit.(409)["message"] =~ "already recorded"
+
+          # An edit may replace payment metadata without changing the approved receipt.
+          Repo.with_tenant(ctx.tenant.id, fn ->
+            assert {1, _} =
+                     Repo.update_all(
+                       from(p in Payment,
+                         where: p.tenant_id == ^ctx.tenant.id and p.id == ^payment_id
+                       ),
+                       set: [metadata: %{}]
+                     )
+          end)
+
+          assert apply_deposit.(409)["message"] =~ "existing receipt"
           assert read!(ctx.client, "/v1/bank/transactions/#{ctx.txn.id}")["status"] == "pending"
 
           assert read!(ctx.client, "/v1/invoices/#{ctx.payload["invoice_id"]}/settlement")[

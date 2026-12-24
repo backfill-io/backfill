@@ -4,8 +4,10 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
   use Backfill.DataCase, async: false
 
   alias Backfill.{AccountsFixtures, Actor, Tenants, TenantsFixtures}
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.Inbound.Finance.InvoiceReactor
   alias Backfill.Ledger.PolicyJournalApproval, as: Approval
+  alias Backfill.Money.CurrencyCapability
   alias Backfill.Resources.Finance.{JournalEntry, JournalEntryLine}
   alias Backfill.Resources.PolicyRun
   alias Backfill.Test.{PolicyJournalFixtures, TenantRecords}
@@ -39,6 +41,85 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
     assert {:error, :stale_review} = approve(ctx)
     assert TenantRecords.count(ctx.tenant.id, JournalEntry) == 1
     assert TenantRecords.count(ctx.tenant.id, JournalEntryLine) == 2
+  end
+
+  test "approves a EUR receipt with a realized USD gain using functional totals", ctx do
+    draft = settlement!(ctx, "EUR", "100.00", "1.20")
+    assert {:ok, review} = Approval.review(ctx.actor, draft.id)
+    assert [cash, ar, gain] = review.entry.lines
+    assert cash.transaction_currency == "EUR"
+    assert ar.transaction_currency == "EUR"
+    assert Decimal.equal?(cash.debit_amount, "100.00")
+    assert Decimal.equal?(ar.credit_amount, "100.00")
+    assert Decimal.equal?(cash.functional_debit_amount, "120.00")
+    assert Decimal.equal?(ar.functional_credit_amount, "110.00")
+    assert gain.transaction_currency == "USD"
+    assert gain.valuation_basis == :functional_residual
+    assert Decimal.equal?(gain.credit_amount, "10.00")
+    assert Decimal.equal?(gain.functional_credit_amount, "10.00")
+
+    assert {:ok, posted} = Approval.approve(ctx.actor, draft.id, review.digest)
+    assert posted.status == :posted
+    assert posted.lines == review.entry.lines
+  end
+
+  test "approves a GBP receipt against EUR receivables without a residual", ctx do
+    draft = settlement!(ctx, "GBP", "80.00", "1.375")
+    assert {:ok, review} = Approval.review(ctx.actor, draft.id)
+    assert [cash, ar] = review.entry.lines
+    assert cash.transaction_currency == "GBP"
+    assert ar.transaction_currency == "EUR"
+    assert Decimal.equal?(cash.debit_amount, "80.00")
+    assert Decimal.equal?(ar.credit_amount, "100.00")
+    assert Decimal.equal?(cash.functional_debit_amount, ar.functional_credit_amount)
+    assert {:ok, %{status: :posted}} = Approval.approve(ctx.actor, draft.id, review.digest)
+  end
+
+  test "approves an invoice with a separate functional rounding line", ctx do
+    tenant = foreign_posting!(ctx.tenant.id, "EUR", "1.50")
+
+    payload = %{
+      "invoice_id" => "rounding",
+      "issued_at" => ctx.payload["occurred_at"],
+      "customer_name" => "Rounding",
+      "total_amount" => "0.03",
+      "currency" => "EUR",
+      "approval_status" => "approved",
+      "source_system" => "test",
+      "connection_id" => ctx.payload["connection_id"],
+      "lines" => [
+        %{"amount" => "0.01", "description" => "Service A", "line_type" => "service"},
+        %{"amount" => "0.02", "description" => "Service B", "line_type" => "service"}
+      ]
+    }
+
+    draft = PolicyJournalFixtures.generate!(payload, tenant, InvoiceReactor)
+    assert {:ok, review} = Approval.review(ctx.actor, draft.id)
+    assert [ar, _, _, rounding] = review.entry.lines
+    assert ar.transaction_currency == "EUR"
+    assert Decimal.equal?(ar.functional_debit_amount, "0.04")
+    assert rounding.valuation_basis == :functional_residual
+    assert rounding.transaction_currency == "USD"
+    assert Decimal.equal?(rounding.functional_debit_amount, "0.01")
+    assert {:ok, %{status: :posted}} = Approval.approve(ctx.actor, draft.id, review.digest)
+  end
+
+  test "mixed currencies still require functional balance and valid transaction amounts", ctx do
+    draft = settlement!(ctx, "EUR", "100.00", "1.00")
+    assert {:ok, review} = Approval.review(ctx.actor, draft.id)
+    [cash, _, loss] = review.entry.lines
+    assert Decimal.equal?(loss.functional_debit_amount, "10.00")
+
+    modify(ctx, loss, functional_debit_amount: Decimal.new("9.99"))
+    assert {:error, :invalid_draft} = Approval.review(ctx.actor, draft.id)
+    assert {:error, :invalid_draft} = Approval.approve(ctx.actor, draft.id, review.digest)
+
+    modify(ctx, loss, functional_debit_amount: loss.functional_debit_amount)
+    modify(ctx, cash, debit_amount: Decimal.new("0"), transaction_debit_amount: Decimal.new("0"))
+    assert {:error, :invalid_draft} = Approval.review(ctx.actor, draft.id)
+    modify(ctx, cash, debit_amount: cash.debit_amount)
+    assert {:error, :invalid_draft} = Approval.review(ctx.actor, draft.id)
+    assert entry(ctx, draft.id).status == :draft
   end
 
   test "a digest is specific to the active reviewer and company", ctx do
@@ -90,7 +171,11 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
     assert {:ok, revised} = Approval.review(ctx.actor, ctx.draft.id)
     refute revised.digest == ctx.review.digest
 
-    modify(ctx, first, debit_amount: Decimal.new("50"))
+    modify(ctx, first,
+      debit_amount: Decimal.new("50"),
+      transaction_debit_amount: Decimal.new("50")
+    )
+
     assert {:error, :invalid_draft} = Approval.review(ctx.actor, ctx.draft.id)
     assert {:error, :invalid_draft} = Approval.approve(ctx.actor, ctx.draft.id, revised.digest)
     assert entry(ctx, ctx.draft.id).status == :draft
@@ -186,6 +271,57 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
     assert {:error, :invalid_draft} = Approval.review(ctx.actor, replacement.id)
     assert entry(ctx, replacement.id).status == :draft
     assert entry(ctx, pair.reversal.id).status == :draft
+  end
+
+  defp foreign_posting!(tenant_id, currency, rate) do
+    {:ok, _} = CurrencyCapability.transition(tenant_id, :foreign_documents)
+    {:ok, tenant} = CurrencyCapability.transition(tenant_id, :foreign_posting)
+
+    Finance.create_exchange_rate!(
+      %{
+        tenant_id: tenant.id,
+        rate_date: ~D[2026-01-15],
+        from_currency: currency,
+        to_currency: "USD",
+        rate: Decimal.new(rate),
+        source: "manual",
+        source_reference: "settlement-#{currency}",
+        observed_at: DateTime.utc_now()
+      },
+      authorize?: false,
+      tenant: tenant.id
+    )
+
+    tenant
+  end
+
+  # Settle a EUR 100 invoice originally carried at USD 110.
+  defp settlement!(ctx, currency, amount, rate) do
+    tenant = foreign_posting!(ctx.tenant.id, currency, rate)
+
+    allocation = %{
+      "invoice_id" => "invoice-eur",
+      "amount" => "100.00",
+      "document_currency" => "EUR",
+      "document_amount" => "100.00",
+      "settlement_currency" => currency,
+      "settlement_amount" => amount,
+      "original_document_amount" => "100.00",
+      "original_functional_carrying_amount" => "110.00",
+      "historical_rate" => "1.10",
+      "historical_rate_date" => "2026-01-10",
+      "historical_rate_source" => "original_document_posting",
+      "final_allocation" => true
+    }
+
+    ctx.payload
+    |> Map.merge(%{
+      "payment_id" => Ecto.UUID.generate(),
+      "currency" => currency,
+      "amount" => amount,
+      "allocations" => [allocation]
+    })
+    |> PolicyJournalFixtures.generate!(tenant)
   end
 
   defp generate(ctx, amount),

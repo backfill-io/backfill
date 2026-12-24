@@ -6,6 +6,7 @@ defmodule Backfill.Ledger.PolicyJournalApproval.Review do
   import Ecto.Query
   alias Backfill.{ApprovalSettings, Repo}
   alias Backfill.Ledger.JournalEntryReversal
+  alias Backfill.Money.Currency
   alias Backfill.Policies.{Execution, ExecutionInputs, PaymentLifecycle}
   alias Backfill.Resources.{CanonicalVersion, ExecutionManifest, PolicyRun}
   alias Backfill.Resources.Finance.{Account, JournalEntry, JournalEntryLine}
@@ -229,27 +230,59 @@ defmodule Backfill.Ledger.PolicyJournalApproval.Review do
     entry.status == :draft and entry.approval_status in [:draft, :pending_approval] and
       is_nil(entry.posted_at) and is_nil(entry.superseded_at) and
       entry.functional_currency == currency and length(entry.lines) >= 2 and
-      Enum.all?(entry.lines, &(&1.functional_currency == currency)) and
-      balanced?(entry.lines, :debit_amount, :credit_amount) and
-      balanced?(entry.lines, :functional_debit_amount, :functional_credit_amount)
+      Enum.all?(entry.lines, &valid_line?(&1, currency)) and
+      balanced?(entry.lines, :functional_debit_amount, :functional_credit_amount) and
+      transaction_balance_valid?(entry.lines)
+  end
+
+  defp valid_line?(line, currency) do
+    line.functional_currency == currency and
+      Currency.normalize_code(line.transaction_currency) == {:ok, line.transaction_currency} and
+      valid_amounts?(line)
+  end
+
+  # The legacy amount is in transaction currency. Its side must agree with
+  # both amounts shown to the reviewer, even when native totals cannot be added.
+  defp valid_amounts?(
+         %{credit_amount: nil, transaction_credit_amount: nil, functional_credit_amount: nil} =
+           line
+       ) do
+    valid_side?(line.debit_amount, line.transaction_debit_amount, line.functional_debit_amount)
+  end
+
+  defp valid_amounts?(
+         %{debit_amount: nil, transaction_debit_amount: nil, functional_debit_amount: nil} = line
+       ) do
+    valid_side?(line.credit_amount, line.transaction_credit_amount, line.functional_credit_amount)
+  end
+
+  defp valid_amounts?(_), do: false
+
+  defp valid_side?(%Decimal{} = amount, %Decimal{} = transaction, %Decimal{} = functional) do
+    Decimal.positive?(amount) and Decimal.equal?(amount, transaction) and
+      Decimal.positive?(functional)
+  end
+
+  defp valid_side?(_, _, _), do: false
+
+  # A settlement can exchange two currencies or include a gain, loss or
+  # rounding line in the company's currency. Only like units can be summed.
+  defp transaction_balance_valid?([first | _] = lines) do
+    Enum.any?(lines, &(&1.transaction_currency != first.transaction_currency)) or
+      balanced?(lines, :debit_amount, :credit_amount)
   end
 
   defp balanced?(lines, debit, credit) do
     zero = Decimal.new(0)
 
-    Enum.reduce_while(lines, zero, fn line, net ->
-      dr = Map.fetch!(line, debit) || zero
-      cr = Map.fetch!(line, credit) || zero
-
-      if (Decimal.positive?(dr) and Decimal.equal?(cr, zero)) or
-           (Decimal.positive?(cr) and Decimal.equal?(dr, zero)),
-         do: {:cont, Decimal.add(net, Decimal.sub(dr, cr))},
-         else: {:halt, :invalid}
+    lines
+    |> Enum.reduce(zero, fn line, net ->
+      Decimal.add(
+        net,
+        Decimal.sub(Map.fetch!(line, debit) || zero, Map.fetch!(line, credit) || zero)
+      )
     end)
-    |> case do
-      :invalid -> false
-      net -> Decimal.equal?(net, zero)
-    end
+    |> Decimal.equal?(zero)
   end
 
   defp offsets_original?(%{original: nil}), do: true

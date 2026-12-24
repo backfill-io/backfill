@@ -39,8 +39,8 @@ defmodule Backfill.Test.PolicyJournalFixtures do
     }
   end
 
-  def generate!(payload, tenant) do
-    {:ok, result} = Reactor.run(PaymentReactor, %{tenant: tenant, payload: payload})
+  def generate!(payload, tenant, reactor \\ PaymentReactor) do
+    {:ok, result} = Reactor.run(reactor, %{tenant: tenant, payload: payload})
     version = Ash.get!(CanonicalVersion, result.document_version_id, tenant: tenant.id)
     {:ok, [{:ok, run}]} = Engine.run_for_canonical(version)
     Ledger.read_one_journal_entry!(run.journal_entry_id, tenant: tenant.id, load: [:lines])

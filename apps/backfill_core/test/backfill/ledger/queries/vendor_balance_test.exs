@@ -80,7 +80,10 @@ defmodule Backfill.Ledger.Queries.VendorBalanceTest do
           approval_status: status,
           total_amount: Decimal.new(30),
           currency: "USD"
-        }, tenant: tenant.id, authorize?: false)
+        },
+        tenant: tenant.id,
+        authorize?: false
+      )
     end
 
     assert Decimal.eq?(VendorBalance.balance(tenant.id, vendor.id).net_balance, 100)

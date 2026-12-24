@@ -572,28 +572,40 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
     end
   end
 
-  @tag sandbox_isolation: "REPEATABLE READ"
-  test "voiding a memo removes its offset without rewriting earlier balances", c do
-    date = Date.utc_today()
-    memo = issue_credit_memo(c, date, "USD")
-    assert :ok = run_policy(head(c, memo.id))
-    assert ar_check(c, date)["status"] == "passed"
+  for {period, expected} <- [{:open, 0}, {:closed, 30}] do
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a credit memo reversal respects the #{period} period at the original cutoff", c do
+      date = Date.utc_today()
+      memo = issue_credit_memo(c, date, "USD")
+      assert :ok = run_policy(head(c, memo.id))
+      assert ar_check(c, date)["status"] == "passed"
 
-    tomorrow = Date.add(date, 1)
+      if unquote(period) == :closed do
+        Repo.with_tenant(c.tenant.id, fn ->
+          Repo.update_all(from(t in Backfill.Resources.Tenant, where: t.id == ^c.tenant.id),
+            set: [books_closed_through: date]
+          )
+        end)
+      end
 
-    opts =
-      put_in(
-        options(c, :void, memo.id),
-        [:actor_provenance, :accepted_at],
-        DateTime.new!(tomorrow, ~T[12:00:00.000000])
-      )
+      tomorrow = Date.add(date, 1)
 
-    assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, :void, opts)
-    assert :ok = run_policy(head(c, memo.id))
-    assert Decimal.eq?(ar_check(c, date)["actual"]["unapplied_credit_memos"], 30)
-    check = ar_check(c, tomorrow)
-    assert check["status"] == "passed", inspect(check)
-    assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 0)
+      opts =
+        put_in(
+          options(c, :void, memo.id),
+          [:actor_provenance, :accepted_at],
+          DateTime.new!(tomorrow, ~T[12:00:00.000000])
+        )
+
+      assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, :void, opts)
+      assert :ok = run_policy(head(c, memo.id))
+      earlier = ar_check(c, date)
+      assert Decimal.eq?(earlier["actual"]["unapplied_credit_memos"], unquote(expected))
+      assert earlier["status"] == "passed", inspect(earlier)
+      check = ar_check(c, tomorrow)
+      assert check["status"] == "passed", inspect(check)
+      assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 0)
+    end
   end
 
   @tag sandbox_isolation: "REPEATABLE READ"
@@ -636,12 +648,32 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
     end
   end
 
-  defp issue_credit_memo(c, date, currency) do
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "a later approval credits AR on the accounting date, not the review date", c do
+    date = Date.utc_today()
+    draft = issue_credit_memo(c, date, "USD", "draft")
+    assert ar_check(c, date)["status"] == "passed"
+    later = DateTime.new!(Date.add(date, 1), ~T[12:00:00.000000])
+
+    Enum.reduce([:submit, :approve], draft, fn action, memo ->
+      opts = put_in(options(c, action, memo.id), [:actor_provenance, :accepted_at], later)
+      assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, action, opts)
+      get(c, CreditMemo, memo.id)
+    end)
+
+    assert ar_check(c, date)["status"] == "failed"
+    assert :ok = run_policy(head(c, draft.id))
+    check = ar_check(c, date)
+    assert check["status"] == "passed", inspect(check)
+    assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 30)
+  end
+
+  defp issue_credit_memo(c, date, currency, approval \\ "approved") do
     payload = %{
       "document_number" => "AR-MEMO",
       "customer_id" => c.customer.id,
-      "status" => "open",
-      "approval_status" => "approved",
+      "status" => if(approval == "approved", do: "open", else: approval),
+      "approval_status" => approval,
       "currency" => currency,
       "total_amount" => "30",
       "subtotal" => "30",

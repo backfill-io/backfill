@@ -653,19 +653,104 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
     date = Date.utc_today()
     draft = issue_credit_memo(c, date, "USD", "draft")
     assert ar_check(c, date)["status"] == "passed"
-    later = DateTime.new!(Date.add(date, 1), ~T[12:00:00.000000])
-
-    Enum.reduce([:submit, :approve], draft, fn action, memo ->
-      opts = put_in(options(c, action, memo.id), [:actor_provenance, :accepted_at], later)
-      assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, action, opts)
-      get(c, CreditMemo, memo.id)
-    end)
+    approve_memo(c, draft, Date.add(date, 1))
 
     assert ar_check(c, date)["status"] == "failed"
     assert :ok = run_policy(head(c, draft.id))
     check = ar_check(c, date)
     assert check["status"] == "passed", inspect(check)
     assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 30)
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "a backdated approval uses the edited memo date and amount", c do
+    draft = issue_credit_memo(c, ~D[2026-02-02], "USD", "draft")
+    approve_edited_memo(c, draft, ~D[2026-01-10])
+    check = ar_check(c, ~D[2026-01-31])
+    assert Decimal.eq?(check["expected"]["ar_control"], -45)
+    assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 45)
+    assert check["status"] == "passed", inspect(check)
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "reversing a memo dated after the cutoff cannot promote an earlier draft", c do
+    draft = issue_credit_memo(c, ~D[2026-01-10], "USD", "draft")
+    memo = approve_edited_memo(c, draft, ~D[2026-02-02])
+    assert ar_check(c, ~D[2026-01-31])["status"] == "passed"
+
+    opts = dated_options(c, :void, memo.id, ~D[2026-02-05])
+    assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, :void, opts)
+
+    assert :ok = run_policy(head(c, memo.id))
+    check = ar_check(c, ~D[2026-01-31])
+    assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 0)
+    assert check["status"] == "passed", inspect(check)
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "a backdated reversal cancels the application without an early withdrawal", c do
+    invoice = create_document(c, :invoice)
+    assert :ok = run_policy(head(c, invoice.id))
+    date = Enum.max([~D[2026-10-01], Date.utc_today()], Date)
+    applied_date = Date.add(date, 2)
+    void_date = Date.add(date, 4)
+    memo = issue_credit_memo(c, date, "USD")
+    assert :ok = run_policy(head(c, memo.id))
+    apply_opts = dated_options(c, :apply, memo.id, applied_date)
+
+    assert {:ok, applied} =
+             CreditMemoWorkflow.apply_credit(c.tenant, memo, %{invoice.id => "20"}, apply_opts)
+
+    assert Decimal.eq?(ar_check(c, applied_date)["actual"]["aging_total"], 80)
+    void_opts = dated_options(c, :void, memo.id, void_date)
+    assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, applied, :void, void_opts)
+    assert :ok = run_policy(head(c, memo.id))
+
+    for cutoff <- [date, applied_date, void_date] do
+      check = ar_check(c, cutoff)
+      assert Decimal.eq?(check["actual"]["aging_total"], 100)
+      assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 0)
+      assert check["status"] == "passed", inspect({cutoff, check})
+    end
+  end
+
+  defp dated_options(c, action, id, date) do
+    put_in(
+      options(c, action, id),
+      [:actor_provenance, :accepted_at],
+      DateTime.new!(date, ~T[12:00:00.000000])
+    )
+  end
+
+  defp approve_edited_memo(c, draft, date) do
+    iso = Date.to_iso8601(date)
+    [line] = head(c, draft.id).payload["lines"]
+
+    changes = %{
+      "total_amount" => "45",
+      "subtotal" => "45",
+      "document_date" => iso,
+      "effective_date" => iso,
+      "issued_at" => iso <> "T08:00:00Z",
+      "lines" => [
+        Map.merge(line, %{"amount" => "45", "unit_amount" => "45", "taxable_amount" => "45"})
+      ]
+    }
+
+    opts = dated_options(c, :update, draft.id, ~D[2026-02-03])
+    assert {:ok, _} = CreditMemoWorkflow.process(c.tenant, changes, opts)
+
+    approve_memo(c, draft, ~D[2026-02-03])
+    assert :ok = run_policy(head(c, draft.id))
+    get(c, CreditMemo, draft.id)
+  end
+
+  defp approve_memo(c, draft, date) do
+    for action <- [:submit, :approve] do
+      memo = get(c, CreditMemo, draft.id)
+      opts = dated_options(c, action, memo.id, date)
+      assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, action, opts)
+    end
   end
 
   defp issue_credit_memo(c, date, currency, approval \\ "approved") do

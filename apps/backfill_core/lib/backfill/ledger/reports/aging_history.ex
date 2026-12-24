@@ -5,11 +5,11 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   Builds aging snapshots from immutable document versions and causal settlements.
 
   Initial documents take effect on their accounting date, including late imports.
-  Subsequent edits and voids ordinarily take effect when accepted. Credit memo
-  approval uses the accounting date, and a posted reversal uses its own entry
-  date to preserve closed periods. Initial payment allocations
-  take effect on their allocation/payment date. Later settlement corrections and
-  withdrawals take effect when accepted, not on the original payment date.
+  Subsequent edits and voids ordinarily take effect when accepted. Customer
+  and vendor credits use the approved terms on their accounting date. A posted
+  reversal cancels the credit and its applications on its own entry date.
+  Initial payment allocations take effect on their allocation/payment date.
+  Later payment corrections and withdrawals take effect when accepted.
 
   Version `recorded_at` is deliberately not a change timestamp: writers populate
   it with the original document date even for later versions. Settlement balance
@@ -98,31 +98,52 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
       select: %{version: v, accepted_at: m.accepted_at, root: root}
     )
     |> Repo.all()
-    |> credit_reversal_dates(tenant_id, kind)
+    |> credit_reversal_dates(tenant_id)
     |> Enum.group_by(& &1.version.document_id)
   end
 
-  # A posted reversal normally uses the original accounting date, but a
-  # closed period can move it forward. Read the date linked to this exact
-  # version, never an amount or the current period settings.
-  defp credit_reversal_dates(entries, tenant_id, :credit_memo) do
-    ids = for %{version: v} <- entries, v.version_type == :tombstone, do: v.id
+  # A closed period can move the reversal forward. Identify the posted
+  # tombstone for each credit version that affected a bill or invoice, as
+  # well as for the tombstone itself when reading the unused credit.
+  defp credit_reversal_dates(entries, tenant_id) do
+    ids = for entry <- entries, id = credit_version_id(entry), uniq: true, do: id
 
-    dates =
-      from(j in JournalEntry,
-        where: j.tenant_id == ^tenant_id and j.canonical_document_version_id in ^ids,
-        where:
-          not is_nil(j.reverses_entry_id) and j.status in [:posted, :pending_reversal, :reversed],
-        group_by: j.canonical_document_version_id,
-        select: {j.canonical_document_version_id, min(j.entry_date)}
-      )
-      |> Repo.all()
-      |> Map.new()
-
-    Enum.map(entries, &Map.put(&1, :reversal_date, dates[&1.version.id]))
+    case reversal_dates(ids, tenant_id) do
+      dates when map_size(dates) == 0 -> entries
+      dates -> Enum.map(entries, &Map.put(&1, :reversal_date, dates[credit_version_id(&1)]))
+    end
   end
 
-  defp credit_reversal_dates(entries, _tenant_id, _kind), do: entries
+  defp credit_version_id(%{version: %{document_type: type, version_type: :tombstone, id: id}})
+       when type in @credit_types, do: id
+
+  defp credit_version_id(%{root: %{document_type: type, result_version_id: id}})
+       when type in @credit_types, do: id
+
+  defp credit_version_id(_), do: nil
+
+  defp reversal_dates([], _tenant_id), do: %{}
+
+  defp reversal_dates(ids, tenant_id) do
+    from(v in CanonicalVersion,
+      join: tombstone in CanonicalVersion,
+      on: tombstone.tenant_id == ^tenant_id and tombstone.document_id == v.document_id,
+      on:
+        tombstone.version_type == :tombstone and tombstone.version_sequence >= v.version_sequence,
+      join: j in JournalEntry,
+      on: j.tenant_id == ^tenant_id and j.canonical_document_version_id == tombstone.id,
+      where:
+        v.tenant_id == ^tenant_id and v.id in ^ids and tombstone.document_type in @credit_types,
+      where: v.version_type != :tombstone or v.id == tombstone.id,
+      where:
+        not is_nil(j.reverses_entry_id) and j.status in [:posted, :pending_reversal, :reversed],
+      distinct: v.id,
+      order_by: [v.id, tombstone.version_sequence, j.entry_date],
+      select: {v.id, j.entry_date}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
 
   defp snapshot([first | rest] = history, current, kind, as_of_date) do
     if complete_chain?(history) and initial_balance_known?(first, kind, as_of_date) do
@@ -147,57 +168,73 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   defp replay_entry(entry, {state, previous}, kind, as_of_date) do
     next = from_version(entry.version, kind)
 
-    changed =
-      Map.reject(next, fn {key, value} ->
-        key in [:amount_paid, :balance_due, :total_amount] or Map.get(previous, key) == value
-      end)
-
-    state =
-      if on_or_before?(date(entry.accepted_at || entry.version.inserted_at), as_of_date) do
-        state
-        |> Map.merge(changed)
-        |> Map.put(
-          :total_amount,
-          Decimal.add(state.total_amount, Decimal.sub(next.total_amount, previous.total_amount))
-        )
-      else
-        state
-      end
-
-    state = credit_status(state, previous, next, entry, kind, as_of_date)
-    paid_delta = Decimal.sub(next.amount_paid, previous.amount_paid)
-
     state =
       cond do
-        not on_or_before?(change_date(entry), as_of_date) -> state
-        Decimal.eq?(paid_delta, 0) -> state
-        next.currency != state.currency -> Map.put(state, :historical_complete?, false)
-        true -> Map.put(state, :amount_paid, Decimal.add(state.amount_paid, paid_delta))
+        entry[:reversal_date] && kind in [:credit_memo, :vendor_credit] ->
+          if Date.after?(entry.reversal_date, as_of_date),
+            do: state,
+            else: %{state | approval_status: "void"}
+
+        reversed_application?(entry, as_of_date) ->
+          state
+
+        true ->
+          state
+          |> replay_fields(previous, next, entry, as_of_date)
+          |> replay_payment(previous, next, entry, as_of_date)
       end
 
     {state, next}
   end
 
-  # Approval posts on the memo date, even if review occurs later. Allocation
-  # deltas still follow acceptance. Without a posted reversal, leave the void
-  # on its acceptance date so a missing reversal remains detectable.
-  defp credit_status(state, previous, next, entry, :credit_memo, as_of) do
-    case {previous.approval_status, next.approval_status, entry.reversal_date} do
-      {_, "void", %Date{} = date} ->
-        status = if Date.after?(date, as_of), do: previous.approval_status, else: "void"
-        %{state | approval_status: status}
+  # A reversal may predate the first application. Exclude the credit's
+  # entire contribution instead of subtracting a future allocation.
+  defp reversed_application?(%{reversal_date: %Date{} = reversal, root: root}, as_of) do
+    root.operation in [:void, :tombstone] or on_or_before?(reversal, as_of)
+  end
 
-      {old, "approved", _} when old != "approved" ->
-        if on_or_before?(next.document_date, as_of),
-          do: %{state | approval_status: "approved"},
-          else: state
+  defp reversed_application?(_entry, _as_of), do: false
 
-      _ ->
+  # A late approval posts the full approved document, including edits made
+  # after the cutoff. Settlement amounts still have their own timeline.
+  defp replay_fields(state, previous, next, entry, as_of_date) do
+    cond do
+      entry.version.document_type in @credit_types and previous.approval_status != "approved" and
+        next.approval_status == "approved" and on_or_before?(next.document_date, as_of_date) ->
+        Map.merge(state, Map.delete(next, :amount_paid))
+
+      on_or_before?(date(entry.accepted_at || entry.version.inserted_at), as_of_date) ->
+        apply_edit(state, previous, next)
+
+      true ->
         state
     end
   end
 
-  defp credit_status(state, _previous, _next, _entry, _kind, _as_of), do: state
+  defp replay_payment(state, previous, next, entry, as_of_date) do
+    paid_delta = Decimal.sub(next.amount_paid, previous.amount_paid)
+
+    cond do
+      not on_or_before?(change_date(entry), as_of_date) -> state
+      Decimal.eq?(paid_delta, 0) -> state
+      next.currency != state.currency -> Map.put(state, :historical_complete?, false)
+      true -> Map.put(state, :amount_paid, Decimal.add(state.amount_paid, paid_delta))
+    end
+  end
+
+  defp apply_edit(state, previous, next) do
+    changed =
+      Map.reject(next, fn {key, value} ->
+        key in [:amount_paid, :balance_due, :total_amount] or Map.get(previous, key) == value
+      end)
+
+    state
+    |> Map.merge(changed)
+    |> Map.put(
+      :total_amount,
+      Decimal.add(state.total_amount, Decimal.sub(next.total_amount, previous.total_amount))
+    )
+  end
 
   # An imported opening paid amount has no known settlement date. Before that
   # observation, retaining its current balance requires an explicit coverage gap.

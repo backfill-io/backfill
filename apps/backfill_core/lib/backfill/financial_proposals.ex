@@ -12,7 +12,7 @@ defmodule Backfill.FinancialProposals do
   """
 
   import Ecto.Query
-  alias Backfill.{Accounts, Actor, Permissions, Repo, Tenants}
+  alias Backfill.{Accounts, Actor, ApprovalSettings, Permissions, Repo, Tenants}
   alias Backfill.Domains.{Finance, Import, Inbox, Ledger}
 
   alias Backfill.FinancialProposals.{
@@ -28,6 +28,7 @@ defmodule Backfill.FinancialProposals do
 
   alias Backfill.FinancialProposals.Workspace.Store
   alias Backfill.Resources.Finance.Proposal
+  alias Backfill.Resources.Tenant
 
   defdelegate submit_external(actor, params, key), to: External, as: :submit
   defdelegate get_external(actor, id), to: External, as: :get
@@ -163,6 +164,13 @@ defmodule Backfill.FinancialProposals do
          Repo.with_tenant(actor.tenant.id, fn -> Store.claimed?(actor, submitted) end))
   end
 
+  # Match the Workspace preview. A completed payment has no document approval
+  # state, so the posting engine would silently skip its journal in this mode.
+  def payment_approval_required?(tenant, %{kind: :payment, status: :draft}),
+    do: ApprovalSettings.requires_approval?(tenant, "payment")
+
+  def payment_approval_required?(_, _), do: false
+
   @doc "Approve the exact saved draft, or return its existing result on a retry."
   def approve(actor, id, expected_digest) do
     with_review(actor, id, expected_digest, &finish_approval/3)
@@ -283,7 +291,8 @@ defmodule Backfill.FinancialProposals do
   defp finish_approval(%{status: :complete} = proposal, _actor, _task), do: {:ok, proposal}
 
   defp finish_approval(proposal, actor, task) do
-    with {:ok, verified} <- Evidence.verify(proposal, actor),
+    with :ok <- check_posting_mode(proposal),
+         {:ok, verified} <- Evidence.verify(proposal, actor),
          {:ok, result} <- commit(proposal, actor),
          {:ok, saved} <-
            Finance.update_proposal(
@@ -300,6 +309,25 @@ defmodule Backfill.FinancialProposals do
       {:ok, saved}
     end
   end
+
+  # The actor was refreshed before taking the proposal lock. Re-read the
+  # settings here and hold them stable through settlement and task resolution.
+  defp check_posting_mode(%{kind: :payment} = proposal) do
+    tenant =
+      Repo.one!(
+        from(t in Tenant,
+          where: t.id == ^proposal.tenant_id,
+          select: map(t, [:posting_mode, :approval_settings]),
+          lock: "FOR SHARE"
+        )
+      )
+
+    if payment_approval_required?(tenant, proposal),
+      do: {:error, :payment_approval_required},
+      else: :ok
+  end
+
+  defp check_posting_mode(_), do: :ok
 
   defp commit(%{kind: :payment, origin: :api} = proposal, actor),
     do: Deposit.commit(proposal, actor)
@@ -515,6 +543,9 @@ defmodule Backfill.FinancialProposals do
 
   def error_message(:duplicate_payment),
     do: "A matching payment exists. Review existing payments before recording another."
+
+  def error_message(:payment_approval_required),
+    do: "This company requires approval. Leave payments open and review invoices separately."
 
   def error_message(:duplicate_invoice), do: "An invoice with this number or PDF already exists."
 

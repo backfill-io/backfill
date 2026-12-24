@@ -11,6 +11,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     Actor,
     FinancialProposals,
     Storage,
+    Tenants,
     TenantsFixtures,
     UserManagement
   }
@@ -169,6 +170,59 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     assert Inbox.list_tasks_by_type!(:payment_review, ctx.opts) == []
     assert financial_state(ctx) == before
+  end
+
+  test "a new approval requirement blocks a reviewed selection before importing its invoice",
+       ctx do
+    invoice = stage!(ctx, request(ctx, :invoice))
+    input = payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-11-10")
+    payment = stage!(ctx, input)
+    tasks = [invoice.result["task_id"], payment.result["task_id"]]
+    assert {:ok, reviewed} = FinancialProposals.preview_selected(ctx.reviewer, tasks)
+    revisions = Enum.map(reviewed, &{&1.id, &1.digest})
+
+    require_approval!(ctx)
+    before = financial_state(ctx)
+
+    assert {:error, :payment_approval_required} =
+             FinancialProposals.preview_selected(ctx.reviewer, tasks)
+
+    assert {:error, :payment_approval_required} =
+             FinancialProposals.approve_selected(ctx.reviewer, revisions)
+
+    assert financial_state(ctx) == before
+    assert_pending(ctx, invoice)
+    assert_pending(ctx, payment)
+
+    assert {:ok, [_]} = FinancialProposals.preview_selected(ctx.reviewer, [hd(tasks)])
+    assert [{_, {:ok, _}}] = FinancialProposals.approve_selected(ctx.reviewer, [hd(revisions)])
+    before = financial_state(ctx)
+    assert {:error, :payment_approval_required} = approve(ctx, payment)
+    assert financial_state(ctx) == before
+    assert_pending(ctx, payment)
+  end
+
+  test "manual payments stay open for dismissal and completed receipts remain replayable", ctx do
+    receipt = stage!(ctx, request(ctx, :payment))
+    assert {:ok, recorded} = approve(ctx, receipt)
+    input = Map.put(receipt.payload, "amount", "10.00")
+
+    assert {:ok, manual} =
+             FinancialProposals.submit(ctx.reviewer, :record_payment, input,
+               idempotency_key: Ecto.UUID.generate()
+             )
+
+    require_approval!(ctx)
+    before = financial_state(ctx)
+    assert {:error, :payment_approval_required} = approve(ctx, manual)
+    assert_pending(ctx, manual)
+
+    assert [{_, {:ok, replay}}] =
+             FinancialProposals.approve_selected(ctx.reviewer, [{receipt.id, receipt.digest}])
+
+    assert replay.result == recorded.result
+    assert financial_state(ctx) == before
+    assert {:ok, %{status: :dismissed}} = FinancialProposals.dismiss(ctx.reviewer, manual.id)
   end
 
   test "receipts cannot predate the proposed or imported invoice", ctx do
@@ -970,6 +1024,15 @@ defmodule Backfill.FinancialProposals.ExternalTest do
   defp assert_pending(ctx, draft) do
     assert Finance.get_proposal!(draft.id, ctx.opts).status == :draft
     assert Inbox.get_task!(draft.result["task_id"], ctx.opts).status == :open
+  end
+
+  defp require_approval!(ctx) do
+    assert {:ok, _} =
+             Tenants.update_tenant(
+               ctx.tenant,
+               %{posting_mode: :require_approval, approval_settings: %{"invoice" => false}},
+               FinancialProposals.opts(admin(ctx.tenant))
+             )
   end
 
   defp financial_state(ctx) do

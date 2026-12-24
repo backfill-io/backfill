@@ -168,6 +168,34 @@ defmodule Backfill.FinancialProposals.PreviewTest do
     refute issued.fingerprint == before.fingerprint
   end
 
+  test "requiring approval blocks both forms of payment even when invoices are exempt", ctx do
+    {_, _, _, admin} = AccountsFixtures.admin_fixture(%{tenant: ctx.tenant})
+    invoice = invoice(ctx)
+    receipt = payment(ctx, invoice)
+
+    deposit =
+      bank_item(ctx, :bank_deposit, "100.00", %{
+        "invoice_proposal_id" => invoice.id,
+        "deposit_to_account_id" => ctx.chart["bank"],
+        "customer_id" => ctx.customer
+      })
+
+    assert {:ok, _} =
+             Tenants.update_tenant(
+               ctx.tenant,
+               %{posting_mode: :require_approval, approval_settings: %{"invoice" => false}},
+               FinancialProposals.opts(admin)
+             )
+
+    for item <- [receipt, deposit] do
+      assert {:ok, %{ready?: false, items: [issued, blocked]}} =
+               Preview.build(ctx.actor, [invoice, item])
+
+      assert issued.blockers == []
+      assert :payment_approval_required in blocked.blockers
+    end
+  end
+
   test "LedgerCI rejects an unbalanced journal and a closed posting period", ctx do
     draft = journal(ctx, "12.34")
     assert {:ok, %{ready?: true, items: [item]}} = Preview.build(ctx.actor, [draft])

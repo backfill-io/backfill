@@ -5,7 +5,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backfill.{AccountsFixtures, Actor, FinancialProposals}
+  alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Tenants}
   alias Backfill.Domains.{Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
   alias BackfillWeb.Test.SettlementFixtures
@@ -243,6 +243,28 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     end
 
     assert Finance.get_proposal!(payment.id, ctx.opts).status == :draft
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+  end
+
+  test "mandatory approval leaves receipts readable but unavailable to record", ctx do
+    payment = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
+    tenant = ctx.reviewer.tenant
+    {_, _, _, admin} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+
+    assert {:ok, _} =
+             Tenants.update_tenant(tenant, %{posting_mode: :require_approval}, actor: admin)
+
+    {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{payment.id}")
+    assert has_element?(view, "#proposal-#{payment.id} [role=status]", "requires approval")
+    refute has_element?(view, "button[phx-click=approve_proposal]")
+    assert has_element?(view, "#proposal-#{payment.id} a", "deposit.png")
+
+    {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
+    view |> element("#inbox-table-row-#{payment.result["task_id"]} input") |> render_click()
+    view |> element("button[phx-click=review_selected]") |> render_click()
+    refute has_element?(view, "#approve-selected")
+    assert render(view) =~ FinancialProposals.error_message(:payment_approval_required)
+    assert Inbox.get_task!(payment.result["task_id"], ctx.opts).status == :open
     assert Finance.list_canonical_payments!(ctx.opts) == []
   end
 

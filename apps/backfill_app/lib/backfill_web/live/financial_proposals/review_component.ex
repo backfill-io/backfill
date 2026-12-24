@@ -98,7 +98,8 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
           </div>
         <% else %>
           <Details.details :if={@proposal.kind in [:payment, :invoice_import, :bank_deposit, :bank_category]}
-            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} batch_only={@batch_only} />
+            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} batch_only={@batch_only}
+            payment_blocked={FinancialProposals.payment_approval_required?(@actor.tenant, @proposal)} />
           <div :if={@proposal.kind not in [:payment, :invoice_import, :bank_deposit, :bank_category]} class="px-6 py-4">
             <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} batch_only={@batch_only} />
           </div>

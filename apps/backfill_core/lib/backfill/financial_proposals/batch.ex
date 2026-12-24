@@ -23,11 +23,12 @@ defmodule Backfill.FinancialProposals.Batch do
          {:ok, proposals} <- external_proposals(actor, ids),
          true <- length(proposals) == length(tasks),
          by_id = Map.new(tasks, &{&1.id, &1}),
-         true <- Enum.all?(proposals, &reviewable?(&1, by_id)) do
-      if FinancialProposals.batch_review_required?(actor, proposals),
-        do: {:error, :workspace_required},
-        else: {:ok, proposals}
+         true <- Enum.all?(proposals, &reviewable?(&1, by_id)),
+         false <- FinancialProposals.batch_review_required?(actor, proposals),
+         :ok <- check_payments(actor, proposals) do
+      {:ok, proposals}
     else
+      true -> {:error, :workspace_required}
       false -> @invalid
       error -> error
     end
@@ -44,7 +45,8 @@ defmodule Backfill.FinancialProposals.Batch do
     with true <- length(ids) == length(pairs),
          :ok <- validate_ids(ids),
          {:ok, actor} <- reviewer(actor),
-         {:ok, proposals} <- external_proposals(actor, ids) do
+         {:ok, proposals} <- external_proposals(actor, ids),
+         :ok <- check_payments(actor, proposals) do
       reviewed = Map.new(pairs)
 
       results =
@@ -61,6 +63,14 @@ defmodule Backfill.FinancialProposals.Batch do
   end
 
   def approve_selected(_, _), do: @invalid
+
+  # Catch settings changes before the first invoice in a mixed selection.
+  # Each payment is checked again in its own transaction.
+  defp check_payments(actor, proposals) do
+    if Enum.any?(proposals, &FinancialProposals.payment_approval_required?(actor.tenant, &1)),
+      do: {:error, :payment_approval_required},
+      else: :ok
+  end
 
   defp reviewer(actor) do
     with {:ok, current} <- FinancialProposals.refresh_actor(actor),

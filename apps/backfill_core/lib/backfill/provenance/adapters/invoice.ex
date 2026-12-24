@@ -11,14 +11,17 @@ defmodule Backfill.Provenance.Adapters.Invoice do
   import Ecto.Query
 
   alias Ash.Changeset
+  alias Backfill.ApprovalSettings
   alias Backfill.Documents.{LinesPersistence, Versioning}
   alias Backfill.Domains.Finance
   alias Backfill.Inbound.Finance.ReactorHelpers
+  alias Backfill.Ledger.PeriodLock
   alias Backfill.Platform.EntitySerializer
   alias Backfill.Provenance.Codecs.Invoice, as: InvoiceCodec
   alias Backfill.Provenance.{InvoiceLineIdentity, NativeDependencyEvidence, SettlementValidation}
   alias Backfill.Repo
   alias Backfill.Resources.Finance.Invoice
+  alias Backfill.Resources.Tenant
 
   @behaviour Backfill.Provenance.ResourceAdapter
 
@@ -117,6 +120,7 @@ defmodule Backfill.Provenance.Adapters.Invoice do
   def semantic_action(tenant, document, action, _canonical, payload, opts)
       when action in @semantic_actions or action == :delete do
     with %Invoice{} = locked <- lock_document(tenant.id, document.id),
+         :ok <- check_posting(locked, action, opts[:command_action]),
          :ok <- validate_live_action(locked, action, payload) do
       apply_semantic_action(tenant, locked, action, payload, opts)
     else
@@ -127,6 +131,29 @@ defmodule Backfill.Provenance.Adapters.Invoice do
 
   def semantic_action(_tenant, _document, action, _canonical, _payload, _opts),
     do: {:error, {:invoice_semantic_action_not_supported, action}}
+
+  # Submission and approval in a combined post commit separately. Check both
+  # transitions under the writer's locks. Replays bypass the live write.
+  defp check_posting(invoice, action, command) when command == :post or action == :approve do
+    settings =
+      Repo.one!(
+        from(t in Tenant,
+          where: t.id == ^invoice.tenant_id,
+          select: struct(t, [:approval_settings, :posting_mode, :books_closed_through]),
+          lock: "FOR SHARE"
+        )
+      )
+
+    with false <- command == :post and ApprovalSettings.requires_approval?(settings, "invoice"),
+         :ok <- PeriodLock.require_open(settings, invoice.effective_date || invoice.document_date) do
+      :ok
+    else
+      true -> {:error, {:posting_blocked, :invoice_separate_approval_required}}
+      {:error, error} -> {:error, {:posting_blocked, error}}
+    end
+  end
+
+  defp check_posting(_invoice, _action, _command), do: :ok
 
   defp apply_semantic_action(tenant, document, action, payload, opts) do
     actor = Keyword.fetch!(opts, :actor)

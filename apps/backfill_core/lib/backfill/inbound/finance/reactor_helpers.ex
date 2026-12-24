@@ -99,12 +99,20 @@ defmodule Backfill.Inbound.Finance.ReactorHelpers do
     telemetry_prefix = build_telemetry_prefix(workflow_name)
     quarantine? = Keyword.get(opts, :quarantine?, true)
 
-    reactor_result =
-      run_reactor_step(reactor_module, tenant, params, workflow_name, telemetry_prefix, opts)
+    reactor_module
+    |> run_reactor_step(tenant, params, workflow_name, telemetry_prefix, opts)
+    |> handle_reactor_result(tenant, params, workflow_name, quarantine?)
+  end
 
+  defp handle_reactor_result(reactor_result, tenant, params, workflow_name, quarantine?) do
     case reactor_result do
       {:ok, result} ->
         {:ok, result}
+
+      # Policy decisions belong to the caller. Quarantining these would
+      # create a second, retryable copy of an otherwise valid command.
+      {:error, {:posting_blocked, reason}} ->
+        {:error, reason}
 
       {:error, {:invalid_payload, errors}} ->
         if quarantine? do
@@ -435,6 +443,9 @@ defmodule Backfill.Inbound.Finance.ReactorHelpers do
     |> Enum.find_value(fn
       %RunStepError{error: {:invalid_payload, detail}} ->
         {:invalid_payload, normalize_detail(detail)}
+
+      %RunStepError{error: {:persistence_failed, {:posting_blocked, _} = blocked}} ->
+        blocked
 
       %RunStepError{error: {:persistence_failed, detail}} ->
         {:persistence_failed, normalize_detail(detail)}

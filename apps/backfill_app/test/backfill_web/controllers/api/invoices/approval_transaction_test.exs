@@ -4,6 +4,8 @@ defmodule BackfillWeb.Api.Invoices.ApprovalTransactionTest do
   use ExUnit.Case, async: false
 
   import Backfill.ApiClientsFixtures
+  import Backfill.Test.LockContention, only: [blocked_task: 1]
+  import Ecto.Query, only: [from: 2]
   import Phoenix.ConnTest
   import Plug.Conn
 
@@ -59,6 +61,60 @@ defmodule BackfillWeb.Api.Invoices.ApprovalTransactionTest do
 
       assert read(approver, ctx.path)["status"] == "approved"
     end)
+  end
+
+  test "a direct post waits for the committed policy and cannot bypass separate approval", ctx do
+    poster =
+      api_client_fixture(%{
+        tenant: ctx.tenant,
+        profile: "operator",
+        scopes: ~w(finance:read receivables:write)
+      })
+
+    body = %{"expected_updated_at" => read(poster, ctx.path)["updated_at"]}
+
+    response =
+      during_change(ctx.tenant, %{approval_settings: %{"invoice" => true}}, fn ->
+        request(poster) |> post(ctx.path <> "/post", body)
+      end)
+
+    assert %{"code" => "conflict"} = json_response(response, 409)
+    assert read(poster, ctx.path)["status"] == "draft"
+  end
+
+  test "a direct post waits for a period close before submitting the draft", ctx do
+    body = %{"expected_updated_at" => read(ctx.writer, ctx.path)["updated_at"]}
+
+    response =
+      during_change(ctx.tenant, %{books_closed_through: ~D[2026-07-23]}, fn ->
+        request(ctx.writer) |> post(ctx.path <> "/post", body)
+      end)
+
+    assert %{"code" => "period_closed"} = json_response(response, 422)
+    assert read(ctx.writer, ctx.path)["status"] == "draft"
+  end
+
+  test "an independent approval waits for a period close before approving", ctx do
+    request(ctx.writer) |> post(ctx.path <> "/submit", %{}) |> json_response(200)
+
+    response =
+      during_change(ctx.tenant, %{books_closed_through: ~D[2026-07-23]}, fn ->
+        request(ctx.writer) |> post(ctx.path <> "/approve", %{})
+      end)
+
+    assert %{"code" => "period_closed"} = json_response(response, 422)
+    assert read(ctx.writer, ctx.path)["status"] == "pending_approval"
+  end
+
+  defp during_change(tenant, attrs, operation) do
+    task =
+      Repo.with_tenant(tenant.id, fn ->
+        query = from(t in Backfill.Resources.Tenant, where: t.id == ^tenant.id)
+        {1, nil} = Repo.update_all(query, set: Map.to_list(attrs))
+        blocked_task(operation)
+      end)
+
+    Task.await(task, 10_000)
   end
 
   defp read(client, path),

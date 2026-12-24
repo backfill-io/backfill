@@ -7,6 +7,8 @@ defmodule BackfillWeb.SettlementErrors do
 
   @errors %{
     invoice_busy: {:conflict, "Invoice is being updated. Please retry."},
+    invoice_separate_approval_required:
+      {:conflict, "This company requires separate submission and approval"},
     vendor_credit_bill_changed:
       {:conflict, "This bill has changed. Reopen it and review the current balance."},
     vendor_credit_approval_required:

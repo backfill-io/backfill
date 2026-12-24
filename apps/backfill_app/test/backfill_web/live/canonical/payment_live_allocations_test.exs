@@ -7,7 +7,7 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.Documents.Versioning
-  alias Backfill.Domains.{Document, Finance}
+  alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Finance.PaymentApplications
   alias Backfill.Platform.ConnectionDefaults
   alias BackfillWeb.Canonical.PaymentLive.Allocations
@@ -78,6 +78,50 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     {:ok, foreign_view, _} = live(ctx.conn, ~p"/payments/new?invoice_id=#{foreign.id}")
     refute has_element?(foreign_view, "#payment-invoice-#{foreign.id}")
     refute has_element?(foreign_view, "#payment-invoices input[checked]")
+  end
+
+  test "changing the customer on edit keeps boolean and numeric payment dimensions", ctx do
+    for {key, type} <- [{"taxable", :boolean}, {"hours", :number}, {"units", :number}] do
+      Ledger.create_dimension_definition!(
+        %{
+          tenant_id: ctx.tenant.id,
+          key: key,
+          label: String.capitalize(key),
+          type: type,
+          required_scopes: ["payment"]
+        },
+        ctx.opts
+      )
+    end
+
+    dimensions = %{"taxable" => false, "hours" => 1.25, "units" => 0}
+    Backfill.TenantsFixtures.create_default_chart(ctx.tenant.id)
+    [cash] = Ledger.get_account_by_slot!("cash", ctx.opts)
+
+    payment =
+      payment(ctx, %{
+        "source_system" => "api",
+        "connection_id" => ConnectionDefaults.ensure_api_connection_id!(ctx.tenant),
+        "deposit_to_account_id" => cash.id,
+        "dimensions" => dimensions
+      })
+
+    other = customer(ctx.tenant)
+    target = invoice(ctx, %{customer_id: other.id})
+
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    refute has_element?(edit, "#payment-invoice-#{target.id}")
+    send(edit.pid, {"customer_selected", %{id: other.id}})
+    assert has_element?(edit, "#payment-invoice-#{target.id}")
+    assert has_element?(edit, ~s(#payment-dimension-taxable option[value="false"][selected]))
+    assert has_element?(edit, ~s(#payment-dimension-hours[value="1.25"]))
+    assert has_element?(edit, ~s(#payment-dimension-units[value="0"]))
+
+    edit |> form("#payment-form") |> render_submit(%{"save_action" => "save"})
+    assert_redirect(edit, ~p"/payments/#{payment.id}")
+    {:ok, version} = Document.get_latest_document_version(payment.id, ctx.opts)
+    assert version.payload["customer_id"] == other.id
+    assert version.payload["dimensions"] === dimensions
   end
 
   test "the invoice read applies tenant and actor restrictions to exact and paged reads", ctx do

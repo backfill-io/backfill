@@ -10,10 +10,12 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
   alias Backfill.Actor
   alias Backfill.DocumentGraph
   alias Backfill.Documents.Versioning
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.Inbound.Finance.PaymentWorkflow
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Money.CurrencyCapability
   alias Backfill.Platform.ConnectionDefaults
+  alias Backfill.Policies.Engine
   alias Backfill.Provenance.ResourcePropagation
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, LedgerMutationGroup}
@@ -532,6 +534,122 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
     assert retried.document_id == first.document_id
     assert tenant_count(CanonicalVersion, context.tenant.id) == versions
     assert length(payment_edges(context.tenant.id, first.document_id)) == 1
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "required payment dimensions must pass review before a receipt settles an invoice", ctx do
+    invoice = invoice!(ctx, "dimension-invoice")
+    opts = [tenant: ctx.tenant.id, actor: ctx.actor]
+    {:ok, tenant} = Tenants.update_tenant(ctx.tenant, %{posting_mode: :require_approval}, opts)
+    actor = %{ctx.actor | tenant: tenant}
+
+    region =
+      Ledger.create_dimension_definition!(
+        %{
+          tenant_id: tenant.id,
+          key: "region",
+          label: "Region",
+          type: :enum,
+          config: %{"use_value_set" => true},
+          required_scopes: ["payment"]
+        },
+        opts
+      )
+
+    Ledger.create_dimension_value!(
+      %{tenant_id: tenant.id, dimension_definition_id: region.id, value: "west", label: "West"},
+      opts
+    )
+
+    Ledger.create_dimension_value!(
+      %{
+        tenant_id: tenant.id,
+        dimension_definition_id: region.id,
+        value: "east",
+        label: "East",
+        active: false
+      },
+      opts
+    )
+
+    payload =
+      ctx
+      |> payment_payload([allocation(invoice.id, "39.99")])
+      |> Map.put("amount", "39.99")
+
+    command = [
+      actor: actor,
+      actor_provenance: provenance(:ui, :create, Ecto.UUID.generate()),
+      quarantine?: false
+    ]
+
+    jobs = length(all_enqueued(worker: RunPoliciesWorker))
+    versions = tenant_count(CanonicalVersion, tenant.id)
+
+    for dimensions <- [%{}, %{"region" => " "}, %{"region" => "unknown"}, %{"region" => "east"}] do
+      assert {:error, {:processing_failed, detail}} =
+               PaymentWorkflow.process(
+                 tenant,
+                 Map.put(payload, "dimensions", dimensions),
+                 command
+               )
+
+      assert inspect(detail) =~ "invalid_dimensions"
+      assert tenant_count(Payment, tenant.id) == 0
+      assert tenant_count(DocumentEdge, tenant.id) == 0
+      assert tenant_count(CanonicalVersion, tenant.id) == versions
+      assert length(all_enqueued(worker: RunPoliciesWorker)) == jobs
+      assert_invoice_balance!(tenant.id, invoice.id, "0", "100", :unpaid)
+    end
+
+    corrected = Map.put(payload, "dimensions", %{"region" => "west"})
+    assert {:ok, result} = PaymentWorkflow.process(tenant, corrected, command)
+    assert_invoice_balance!(tenant.id, invoice.id, "39.99", "60.01", :partially_paid)
+    version = tenant_get!(tenant.id, CanonicalVersion, result.document_version_id)
+    assert {:ok, [{:ok, run}]} = Engine.run_for_canonical(version)
+    assert {:ok, review} = PolicyJournalApproval.review(actor, run.journal_entry_id)
+    assert review.entry.status == :draft
+    assert Enum.all?(review.entry.lines, &(&1.dimensions["region"] == "west"))
+
+    assert {:ok, %{status: :posted}} =
+             PolicyJournalApproval.approve(actor, run.journal_entry_id, review.digest)
+  end
+
+  test "API payments cannot settle an invoice with an invalid reference dimension", ctx do
+    invoice = invoice!(ctx, "reference-invoice")
+
+    Ledger.create_dimension_definition!(
+      %{
+        tenant_id: ctx.tenant.id,
+        key: "project",
+        label: "Project",
+        type: :reference,
+        required_scopes: ["payment"]
+      },
+      tenant: ctx.tenant.id,
+      actor: ctx.actor
+    )
+
+    payload = payment_payload(ctx, [allocation(invoice.id, "100")])
+
+    opts = [
+      actor: ctx.actor,
+      actor_provenance: provenance(:api, :create, Ecto.UUID.generate()),
+      quarantine?: false
+    ]
+
+    invalid = Map.put(payload, "dimensions", %{"project" => "not-a-uuid"})
+
+    assert {:error, {:processing_failed, detail}} =
+             PaymentWorkflow.process(ctx.tenant, invalid, opts)
+
+    assert inspect(detail) =~ "invalid_dimensions"
+    assert tenant_count(Payment, ctx.tenant.id) == 0
+    assert_invoice_balance!(ctx.tenant.id, invoice.id, "0", "100", :unpaid)
+
+    valid = Map.put(payload, "dimensions", %{"project" => Ecto.UUID.generate()})
+    assert {:ok, _} = PaymentWorkflow.process(ctx.tenant, valid, opts)
+    assert_invoice_balance!(ctx.tenant.id, invoice.id, "100", "0", :paid)
   end
 
   test "pending allocations apply once on confirmation", context do

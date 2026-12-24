@@ -301,38 +301,8 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
           :ok
         end
 
-      :number ->
-        if is_number(value) or (is_binary(value) and match?({_, ""}, Float.parse(value))) do
-          :ok
-        else
-          {:error, {:type_mismatch, key, :number, value}}
-        end
-
-      :boolean ->
-        if is_boolean(value) or value in ["true", "false"] do
-          :ok
-        else
-          {:error, {:type_mismatch, key, :boolean, value}}
-        end
-
-      :string ->
-        if is_binary(value) do
-          :ok
-        else
-          {:error, {:type_mismatch, key, :string, value}}
-        end
-
-      :reference ->
-        # Reference validation would require looking up the referenced entity
-        # For now, just ensure it's a valid UUID format
-        if is_binary(value) and match?({:ok, _}, Ecto.UUID.cast(value)) do
-          :ok
-        else
-          {:error, {:type_mismatch, key, :reference, value}}
-        end
-
-      _ ->
-        :ok
+      type ->
+        validate_type_for_value(type, key, value)
     end
   end
 
@@ -416,6 +386,14 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
 
   defp validate_type_for_value(:string, key, value),
     do: {:error, {:type_mismatch, key, :string, value}}
+
+  # Dimension values are JSON. UUID.cast/1 also accepts arbitrary 16-byte binaries.
+  defp validate_type_for_value(type, key, value) when type in [:reference, "reference"] do
+    case Ecto.UUID.dump(value) do
+      {:ok, _} -> :ok
+      :error -> {:error, {:type_mismatch, key, :reference, value}}
+    end
+  end
 
   defp validate_type_for_value(_type, _key, _value), do: :ok
 

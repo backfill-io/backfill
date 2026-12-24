@@ -33,6 +33,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
   end
 
   def handle_validate(%{"payment" => params}, socket) do
+    params = put_dimensions(params, socket.assigns.payment_dimensions)
     customer_id = params["customer_id"] || ""
 
     changed? =
@@ -56,6 +57,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
   def handle_save(%{"payment" => params} = all_params, socket) do
     case validate_payment(socket.assigns, params) do
       :ok ->
+        params = put_dimensions(params, socket.assigns.payment_dimensions)
         save_payment(socket, params, all_params["save_action"])
 
       {:unavailable, ids} ->
@@ -64,6 +66,20 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
     end
+  end
+
+  defp put_dimensions(params, fields) do
+    values = params["dimensions"]
+
+    dimensions =
+      for field <- fields,
+          is_map(values),
+          value <- [values[field.key]],
+          is_binary(value) or is_boolean(value) or is_number(value),
+          into: %{},
+          do: {field.key, to_string(value)}
+
+    Map.put(params, "dimensions", dimensions)
   end
 
   defp validate_payment(assigns, params) do
@@ -268,6 +284,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
         "amount" => amount && Decimal.to_string(amount),
         "currency" => params["currency"],
         "status" => "completed",
+        "dimensions" => params["dimensions"],
         "payment_method" => Parsing.presence(params["payment_method"]),
         "occurred_at" => occurred_at && DateTime.to_iso8601(occurred_at),
         "customer_id" => Parsing.presence(params["customer_id"]),
@@ -318,6 +335,8 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
           "payment_method" => Parsing.presence(params["payment_method"]),
           "occurred_at" => occurred_at && DateTime.to_iso8601(occurred_at),
           "customer_id" => Parsing.presence(params["customer_id"]),
+          "dimensions" =>
+            merge_dimensions(latest_version.payload["dimensions"] || %{}, params["dimensions"]),
           "deposit_account_id" => Parsing.presence(deposit_account_id),
           "deposit_to_account_id" => Parsing.presence(deposit_account_id),
           "reference_number" => Parsing.presence(params["reference_number"]),
@@ -343,6 +362,17 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
           error
       end
     end
+  end
+
+  # HTML inputs submit strings. Keep unchanged API values in their original JSON types.
+  defp merge_dimensions(existing, submitted) do
+    Map.merge(existing, submitted, fn
+      _key, old, value when is_boolean(old) or is_number(old) ->
+        if to_string(old) == value, do: old, else: value
+
+      _key, _old, value ->
+        value
+    end)
   end
 
   defp allocation_payloads(allocations, allocation_ids) do

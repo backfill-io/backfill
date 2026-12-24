@@ -101,6 +101,24 @@
           </div>
         </div>
 
+        <div :if={@payment_dimensions != []} class="bg-base-200/30 rounded-lg border border-neutral p-4">
+          <h3 class="text-sm font-medium text-base-content mb-4">Dimensions</h3>
+          <div class="grid grid-cols-2 gap-4">
+            <BackfillWeb.CoreComponents.input
+              :for={field <- @payment_dimensions}
+              id={"payment-dimension-#{field.key}"}
+              name={"payment[dimensions][#{field.key}]"}
+              label={field.label}
+              type={field.type}
+              options={field.options}
+              prompt={"Select #{field.label}"}
+              step={if field.type == "number", do: "any"}
+              value={Map.get(@form[:dimensions].value || %{}, field.key)}
+              required
+            />
+          </div>
+        </div>
+
         <%!-- Deposit Account --%>
         <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
           <h3 class="text-sm font-medium text-base-content mb-4">Deposit Account</h3>

@@ -22,6 +22,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Domains.Document
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Policies.PaymentPack
 
   alias Backfill.Provenance.{
     Digest,
@@ -134,6 +135,7 @@ defmodule Backfill.Provenance.PaymentApplication do
          {:ok, payment} <-
            effective_payment(effect, prepared_payment, context.tenant_id, root_mutation),
          :ok <- check_posting_period(settings, payment),
+         :ok <- check_dimensions(context, payment, payload),
          {:ok, desired} <- desired_allocations(payload, companion.action),
          {:ok, payment_amount} <- payment_amount(payload),
          :ok <- validate_payment_capacity(desired, payment_amount),
@@ -213,6 +215,14 @@ defmodule Backfill.Provenance.PaymentApplication do
   end
 
   defp check_posting_period(_settings, _payment), do: :ok
+
+  # Validate the effective post-hook payload inside the same transaction as the
+  # receipt and allocations. Imports, pending payments and voids retain their own rules.
+  defp check_dimensions(%{group_kind: kind, tenant_id: id}, %Payment{status: :completed}, payload)
+       when kind in [:ui, :api, :mcp],
+       do: PaymentPack.validate_dimensions(id, payload)
+
+  defp check_dimensions(_context, _payment, _payload), do: :ok
 
   defp reconcile_plans(plans, companion, evidence, context, actor, root_mutation) do
     Enum.reduce_while(plans, {:ok, [], []}, fn plan, {:ok, notifications, children} ->

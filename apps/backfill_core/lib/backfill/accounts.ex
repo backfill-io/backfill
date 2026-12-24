@@ -394,13 +394,18 @@ defmodule Backfill.Accounts do
   Returns {:ok, user} on success, {:error, reason} on failure.
   """
   def delete_user_account(%User{} = user) do
-    tenant_users =
-      case list_tenant_users_for_user(user.id) do
-        {:ok, list} -> list
-        list when is_list(list) -> list
-      end
-
     Repo.transact(fn ->
+      # Wait for private workspace writes before collecting their files and
+      # prevent new writes throughout the cleanup of every company.
+      owner = Repo.one(from(u in User, where: u.id == ^user.id, select: u.id, lock: "FOR UPDATE"))
+      if is_nil(owner), do: Repo.rollback(:not_found)
+
+      tenant_users =
+        case list_tenant_users_for_user(user.id) do
+          {:ok, list} -> list
+          list when is_list(list) -> list
+        end
+
       Deletion.delete_private_user_data(user.id)
       Enum.each(tenant_users, &remove_account_membership(user, &1))
 

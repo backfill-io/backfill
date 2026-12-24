@@ -7,7 +7,7 @@ defmodule Backfill.Repo.Migrations.ProposalBatches do
     create table(:proposal_batches, primary_key: false) do
       add(:id, :uuid, primary_key: true)
       add(:tenant_id, :uuid, null: false)
-      add(:owner_id, :uuid, null: false)
+      add(:owner_id, references(:users, type: :uuid, on_delete: :delete_all), null: false)
       add(:title, :text, null: false)
       add(:revision, :integer, null: false, default: 1)
       add(:item_ids, {:array, :uuid}, null: false, default: [])
@@ -18,12 +18,23 @@ defmodule Backfill.Repo.Migrations.ProposalBatches do
     end
 
     create(index(:proposal_batches, [:tenant_id, :owner_id, :updated_at]))
+    create(unique_index(:proposal_batches, [:tenant_id, :owner_id, :id]))
 
     create table(:proposal_batch_requests, primary_key: false) do
       add(:id, :uuid, primary_key: true)
       add(:tenant_id, :uuid, null: false)
       add(:owner_id, :uuid, null: false)
-      add(:batch_id, references(:proposal_batches, type: :uuid), null: false)
+
+      add(
+        :batch_id,
+        references(:proposal_batches,
+          type: :uuid,
+          with: [tenant_id: :tenant_id, owner_id: :owner_id],
+          on_delete: :delete_all
+        ),
+        null: false
+      )
+
       add(:key_hash, :text, null: false)
       add(:request_hash, :text, null: false)
       add(:operation, :text, null: false)

@@ -5,6 +5,7 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   import Ecto.Query
   alias Backfill.{FinancialProposals, Repo}
+  alias Backfill.Accounts.User
   alias Backfill.FinancialProposals.ReviewAccess
   alias Backfill.Resources.Finance.Proposal
 
@@ -44,6 +45,17 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
 
   defp own(table, actor) do
     from(b in table, where: b.tenant_id == ^actor.tenant.id and b.owner_id == ^actor.user.id)
+  end
+
+  # Account deletion locks this row FOR UPDATE before scanning private records.
+  # An operator request can have passed its membership check just before that.
+  def lock_owner(actor) do
+    owner =
+      Repo.one(
+        from(u in User, where: u.id == ^actor.user.id, select: u.id, lock: "FOR KEY SHARE")
+      )
+
+    if is_nil(owner), do: {:error, :forbidden}, else: :ok
   end
 
   def list(actor),

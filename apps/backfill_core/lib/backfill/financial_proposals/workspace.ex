@@ -390,6 +390,9 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   defp scoped(current, action) do
     Repo.put_tenant(current.tenant.id)
-    Repo.with_tenant(current.tenant.id, fn -> action.(current) end)
+
+    with :ok <- Store.lock_owner(current) do
+      Repo.with_tenant(current.tenant.id, fn -> action.(current) end)
+    end
   end
 end

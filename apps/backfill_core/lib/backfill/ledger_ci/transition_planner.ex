@@ -303,6 +303,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
         get(run, :canonical_document_version_hash) || get(run, :payload_hash),
       status: normalize_status(get(run, :status)),
       journal_entry_id: get(run, :journal_entry_id),
+      reversal_entry_id: get(run, :reversal_entry_id),
       journal_entry_ref: nil,
       reversal_entry_ref: nil,
       posting_mode: normalize_posting_mode(get(run, :posting_mode)),

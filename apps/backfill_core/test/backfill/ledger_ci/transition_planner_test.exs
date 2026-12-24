@@ -142,6 +142,24 @@ defmodule Backfill.LedgerCI.TransitionPlannerTest do
     assert original.status == :reversed
   end
 
+  test "a correction keeps an earlier run linked to its reversal" do
+    first_run =
+      @run1_id |> run(@v1_id, :reversed, @entry1_id) |> Map.put(:reversal_entry_id, @entry2_id)
+
+    original = entry(@entry1_id, first_run, :reversed, "100.00")
+
+    reversal =
+      @entry2_id
+      |> entry(first_run, :posted, "100.00")
+      |> Map.put(:reverses_entry_id, @entry1_id)
+
+    assert {:ok, result} =
+             plan(version(@v2_id), bundle(), [first_run], [original, reversal])
+
+    assert %{status: :passed} =
+             Enum.find(result.invariant_results, &(&1.name == :lifecycle_lineage))
+  end
+
   test "reversal fields match the production reversal builder" do
     run = run(@run1_id, @v1_id, :completed, @entry1_id)
 

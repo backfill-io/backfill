@@ -1283,6 +1283,41 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
     assert Decimal.eq?(match.amount_difference, 0)
   end
 
+  test "matching an invoice locks its row for update before its version", context do
+    invoice = invoice!(context, "bank-invoice-lock-order")
+    deposit = bank_transaction!(context, amount: "42.50")
+    handler = make_ref()
+    key = "#{context.tenant.id}:#{invoice.id}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:backfill, :repo, :query],
+        &__MODULE__.track_invoice_locks/4,
+        {self(), key}
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    assert {:ok, _} = apply_deposit(context, deposit, invoice)
+    assert_received {:invoice_lock, first}
+    assert first == :row
+    assert_received {:invoice_lock, :version}
+  end
+
+  def track_invoice_locks(_, _, %{query: query, params: params}, {owner, key}) do
+    cond do
+      query =~ "finance_invoices" and query =~ "FOR UPDATE" ->
+        send(owner, {:invoice_lock, :row})
+
+      query =~ "pg_advisory_xact_lock" and params == [key] ->
+        send(owner, {:invoice_lock, :version})
+
+      true ->
+        :ok
+    end
+  end
+
   test "explicit Invoice application is one bank root with reciprocal child effects and rollback",
        context do
     invoice = invoice!(context, "bank-invoice-application")

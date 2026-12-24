@@ -10,45 +10,59 @@ defmodule Backfill.Ledger.DeferredPosting do
   replacement moves with it and the pair nets to zero. An edit that changes the
   journal still belongs to the closed period and must be rejected.
 
-  The replacement keeps its accounting date in `metadata`. If the books reopen,
-  its own reversal returns to that date. Reversing it on the deferred date would
-  count the document twice in the reopened period.
+  The replacement keeps its original dates in `metadata`. If the books reopen,
+  its own reversal returns to the accounting date. Reversing it on the deferred
+  date would count the document twice in the reopened period.
   """
 
   alias Backfill.Ledger.PostingPeriod
   alias Backfill.LedgerCI.SemanticHash
 
-  @metadata_key "deferred_from"
+  @entry_date "deferred_from"
+  @effective_date "deferred_effective_date"
 
   @doc "Returns the date a policy entry belongs to, before any deferral."
-  def accounting_date(%{lineage_kind: :policy_run, metadata: %{@metadata_key => date}}),
-    do: Date.from_iso8601!(date)
+  def accounting_date(entry), do: accounting_dates(entry).entry_date
 
-  def accounting_date(entry), do: entry.entry_date
+  @doc "Returns the entry and effective dates of a policy entry, before any deferral."
+  def accounting_dates(%{
+        lineage_kind: :policy_run,
+        metadata: %{@entry_date => entry_date, @effective_date => effective_date}
+      }),
+      do: %{
+        entry_date: Date.from_iso8601!(entry_date),
+        effective_date: Date.from_iso8601!(effective_date)
+      }
 
-  @doc "Whether policy output repeats an entry's accounting date, accounts, amounts and dimensions."
-  def same_journal?(entry, %{entry: %{entry_date: date}, lines: lines}) do
-    accounting_date(entry) == date and same_lines?(entry.lines, lines)
-  end
+  def accounting_dates(%{entry_date: date} = entry),
+    do: %{entry_date: date, effective_date: Map.get(entry, :effective_date) || date}
 
-  @doc "Whether two sets of lines have the same accounting effect."
-  def same_lines?(left, right),
-    do: SemanticHash.posting_lines(left) == SemanticHash.posting_lines(right)
+  @doc """
+  Whether two entries post the same journal: the same original dates,
+  currencies, accounts, amounts, exchange rates and dimensions.
+  """
+  def same_journal?(left, right),
+    do: accounting_dates(left) == accounting_dates(right) and same_posting?(left, right)
 
-  @doc "Moves entry attributes to `date` and retains the accounting date they replace."
+  @doc "Whether two entries have the same accounting effect, whatever their dates."
+  def same_posting?(left, right), do: SemanticHash.posting(left) == SemanticHash.posting(right)
+
+  @doc "Moves entry attributes to `date` and retains the dates they replace."
   def defer(attrs, date) do
+    original = accounting_dates(attrs)
+
     metadata =
-      Map.put(attrs[:metadata] || %{}, @metadata_key, Date.to_iso8601(attrs.entry_date))
+      Map.merge(attrs[:metadata] || %{}, %{
+        @entry_date => Date.to_iso8601(original.entry_date),
+        @effective_date => Date.to_iso8601(original.effective_date)
+      })
 
     attrs |> Map.put(:metadata, metadata) |> put_dates(date)
   end
 
-  @doc "Dates replayed policy output like the entry it is compared with."
-  def replay_dates(
-        attrs,
-        %{metadata: %{@metadata_key => from}, lineage_kind: :policy_run} = entry
-      ) do
-    if Date.to_iso8601(attrs.entry_date) == from,
+  @doc "Dates replayed policy output like the deferred entry it is compared with."
+  def replay_dates(attrs, %{metadata: %{@entry_date => _}} = entry) do
+    if accounting_dates(attrs) == accounting_dates(entry),
       do: put_dates(attrs, entry.entry_date),
       else: attrs
   end

@@ -352,7 +352,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
          lineage: lineage(run),
          effective_date: effective_date,
          entry_date: get(entry, :entry_date) || effective_date,
-         accounting_date: accounting_date(entry, effective_date),
+         accounting_dates: accounting_dates(entry, effective_date),
          posting_period: get(entry, :posting_period) || posting_period(effective_date),
          functional_currency: get(entry, :functional_currency),
          primary_transaction_currency:
@@ -688,15 +688,20 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
     end
   end
 
-  defp accounting_date(entry, effective_date) do
-    DeferredPosting.accounting_date(%{
-      lineage_kind: get(entry, :lineage_kind),
-      metadata: get(entry, :metadata),
-      entry_date: get(entry, :entry_date) || effective_date
-    })
+  defp accounting_dates(entry, effective_date) do
+    dates =
+      DeferredPosting.accounting_dates(%{
+        lineage_kind: get(entry, :lineage_kind),
+        metadata: get(entry, :metadata),
+        entry_date: get(entry, :entry_date) || effective_date,
+        effective_date: effective_date
+      })
+
+    Map.new(dates, fn {field, date} -> {field, cast_date(date)} end)
   end
 
   # Match the engine: an identical journal follows its reversal out of a closed period.
+  # Plans with several versions of a document escalate, so the reversal is this version's.
   defp defer_unchanged(context, version, entry, bundle) do
     reversal =
       Enum.find(context.entries_created, fn created ->
@@ -709,9 +714,10 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
 
     if original && not PaymentLifecycle.payment?(%{document_type: get(version, :document_type)}) &&
          closed?(entry.entry_date, bundle) &&
-         original.accounting_date == entry.entry_date &&
-         DeferredPosting.same_lines?(original.lines, entry.lines),
-       do: DeferredPosting.defer(entry, reversal.entry_date)
+         original.accounting_dates == entry.accounting_dates &&
+         DeferredPosting.same_posting?(original, entry),
+       do:
+         entry |> Map.merge(entry.accounting_dates) |> DeferredPosting.defer(reversal.entry_date)
   end
 
   defp closed?(date, bundle), do: reversal_date(date, bundle) != cast_date(date)
@@ -780,7 +786,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
       lineage: lineage,
       effective_date: effective_date,
       entry_date: first_present([get(entry_attrs, :entry_date), effective_date]),
-      accounting_date: first_present([get(entry_attrs, :entry_date), effective_date]),
+      accounting_dates: accounting_dates(entry_attrs, effective_date),
       posting_period:
         first_present([get(entry_attrs, :posting_period), posting_period(effective_date)]),
       functional_currency:
@@ -807,7 +813,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
   end
 
   defp build_reversal(original, version, bundle, status, approval_ref) do
-    entry_date = reversal_date(original.accounting_date || original.effective_date, bundle)
+    entry_date = reversal_date(original.accounting_dates.entry_date, bundle)
     lineage = original.lineage
 
     %{
@@ -825,7 +831,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
       lineage: lineage,
       effective_date: entry_date,
       entry_date: entry_date,
-      accounting_date: entry_date,
+      accounting_dates: %{entry_date: entry_date, effective_date: entry_date},
       posting_period: posting_period(entry_date),
       functional_currency: original.functional_currency,
       primary_transaction_currency: original.primary_transaction_currency,

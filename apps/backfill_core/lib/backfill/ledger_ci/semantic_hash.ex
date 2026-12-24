@@ -80,26 +80,24 @@ defmodule Backfill.LedgerCI.SemanticHash do
     |> Enum.sort_by(&CanonicalJSON.encode!/1)
   end
 
-  @posting_fields ~w(
-    account_id direction amount transaction_currency transaction_debit_amount
-    transaction_credit_amount functional_currency functional_debit_amount
-    functional_credit_amount entity_id class_id location_id dimensions
+  @line_evidence ~w(
+    exchange_rate_date exchange_rate_source exchange_rate_metadata
+    source_version_id source_line_id
   )
 
   @doc """
-  Returns the sorted accounting effect of journal lines. It leaves out source
-  references and rate evidence, which differ between versions of one document.
+  Returns the canonical accounting effect of one entry. It leaves out dates,
+  source references and the evidence for a rate, but keeps the rate itself.
   """
-  @spec posting_lines([semantic_line() | map()]) :: [String.t()]
-  def posting_lines(lines) when is_list(lines) do
-    lines
-    |> Enum.map(fn line ->
-      line
-      |> canonicalize_line()
-      |> Map.take(@posting_fields)
-      |> CanonicalJSON.encode!()
-    end)
-    |> Enum.sort()
+  @spec posting(semantic_entry() | map()) :: String.t()
+  def posting(entry) do
+    lines =
+      entry
+      |> fetch_first!([:lines], "entry lines")
+      |> Enum.map(&(&1 |> canonicalize_line() |> Map.drop(@line_evidence)))
+      |> Enum.sort_by(&CanonicalJSON.encode!/1)
+
+    entry |> canonicalize_valuation() |> Map.put("lines", lines) |> CanonicalJSON.encode!()
   end
 
   @doc "Compares two entry collections by semantic digest."
@@ -153,24 +151,31 @@ defmodule Backfill.LedgerCI.SemanticHash do
       raise ArgumentError, "semantic entry lines must be a list"
     end
 
-    %{
+    entry
+    |> canonicalize_valuation()
+    |> Map.merge(%{
       "lineage" => canonicalize_lineage(lineage),
       "effective_date" => fetch_first!(entry, [:effective_date], "effective date"),
       "posting_period" => fetch_first!(entry, [:posting_period], "posting period"),
-      "functional_currency" => normalize_currency(get(entry, :functional_currency)),
-      "primary_transaction_currency" =>
-        normalize_currency(get(entry, :primary_transaction_currency) || get(entry, :currency)),
       "rate_date" => get(entry, :rate_date),
       "rate_provenance" => get(entry, :rate_provenance) || %{},
-      "currency_conversion_status" => get(entry, :currency_conversion_status),
-      "entity_id" => get(entry, :entity_id) || get(entry, :subsidiary_id),
-      "dimensions" => get(entry, :dimensions) || %{},
       "reversal_of" => canonicalize_optional_lineage(get(entry, :reversal_of)),
       "replaced_by" => canonicalize_optional_lineage(get(entry, :replaced_by)),
       "lines" =>
         lines
         |> Enum.map(&canonicalize_line/1)
         |> Enum.sort_by(&CanonicalJSON.encode!/1)
+    })
+  end
+
+  defp canonicalize_valuation(entry) do
+    %{
+      "functional_currency" => normalize_currency(get(entry, :functional_currency)),
+      "primary_transaction_currency" =>
+        normalize_currency(get(entry, :primary_transaction_currency) || get(entry, :currency)),
+      "currency_conversion_status" => get(entry, :currency_conversion_status),
+      "entity_id" => get(entry, :entity_id) || get(entry, :subsidiary_id),
+      "dimensions" => get(entry, :dimensions) || %{}
     }
   end
 

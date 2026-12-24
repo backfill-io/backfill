@@ -20,8 +20,8 @@ defmodule Backfill.Policies.Engine do
   - **Pending reversal**: Supersede draft entries, carry forward original to new approval set
   - **Closed period**: An unchanged replacement posts with its reversal on the first open
     date. A payment, or a replacement that changes the journal, is rejected.
-  - **Late version**: Skip it when the document has already posted the same journal.
-    Otherwise quarantine it, because its accounting never reached the ledger.
+  - **Late version**: Skip it when posting it in order would have repeated the journal
+    next to it. Otherwise quarantine it, because its accounting never reached the ledger.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -1711,8 +1711,7 @@ defmodule Backfill.Policies.Engine do
          true <- PeriodLock.locked?(run.tenant_id, entry_attrs.entry_date),
          {original, reversal_date} <- replaced_entry(run, version),
          original = Ash.load!(original, [:lines], tenant: run.tenant_id),
-         true <-
-           DeferredPosting.same_journal?(original, %{entry: entry_attrs, lines: entry_attrs.lines}) do
+         true <- DeferredPosting.same_journal?(original, entry_attrs) do
       DeferredPosting.defer(entry_attrs, reversal_date)
     else
       _ -> entry_attrs
@@ -1988,6 +1987,9 @@ defmodule Backfill.Policies.Engine do
       policies != [] and unprocessed == [] ->
         {:ok, :already_processed}
 
+      unapproved_submission?(version) ->
+        {:ok, :skipped_unapproved}
+
       policies != [] and Enum.all?(unprocessed, &journal_already_posted?(version, &1)) ->
         Logger.info("Skipped a late version whose journal is already recorded",
           tenant_id: version.tenant_id,
@@ -2002,8 +2004,15 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  # Concurrent settlements can deliver invoice versions out of order. When
-  # another version recorded the same journal, this one has nothing left to post.
+  defp unapproved_submission?(version) do
+    not tombstone?(version) and not PaymentLifecycle.payment?(version) and
+      Repo.with_tenant(version.tenant_id, fn ->
+        approval_required_but_not_approved?(load_tenant(version.tenant_id), version)
+      end)
+  end
+
+  # Concurrent settlements can deliver invoice versions out of order. A version
+  # that repeats the journal on either side of it has nothing left to post.
   # Voids and payments change the ledger by other means and always need review.
   defp journal_already_posted?(version, policy) do
     if tombstone?(version) or PaymentLifecycle.payment?(version) do
@@ -2013,17 +2022,21 @@ defmodule Backfill.Policies.Engine do
         SnapshotTransaction.run(version.tenant_id, fn ->
           version
           |> execute_without_posting(policy)
-          |> recorded_journal?(recorded_entries(version, policy))
+          |> recorded_journal?(version, adjacent_entries(version, policy))
         end)
 
       posted?
     end
   end
 
-  defp recorded_journal?({:ok, %{lines: _} = output}, entries),
-    do: Enum.any?(entries, &DeferredPosting.same_journal?(&1, output))
+  defp recorded_journal?({:ok, %{entry: entry, lines: lines}}, version, entries) do
+    journal =
+      Map.merge(entry, %{lines: lines, effective_date: PolicyExecution.effective_date(version)})
 
-  defp recorded_journal?(_no_journal, _entries), do: false
+    Enum.any?(entries, &DeferredPosting.same_journal?(&1, journal))
+  end
+
+  defp recorded_journal?(_no_journal, _version, _entries), do: false
 
   defp execute_without_posting(version, policy) do
     tenant = load_tenant(version.tenant_id)
@@ -2032,19 +2045,47 @@ defmodule Backfill.Policies.Engine do
     PolicyExecution.run(policy.module, version, tenant, mode, config)
   end
 
-  defp recorded_entries(version, policy) do
-    from(entry in JournalEntry,
-      join: run in PolicyRun,
-      on: run.id == entry.policy_id and run.tenant_id == entry.tenant_id,
-      where:
-        entry.tenant_id == ^version.tenant_id and
-          entry.canonical_document_id == ^version.document_id and
-          run.policy_id == ^policy.id,
-      where: entry.status in ^@successor_states_including_drafts,
-      where: is_nil(entry.reverses_entry_id)
-    )
+  # Compare only the nearest recorded version on each side. An older journal that
+  # an edit has since replaced says nothing about a later version that restores it.
+  defp adjacent_entries(version, policy) do
+    by =
+      if version.version_sequence,
+        do: [:version_sequence, :recorded_at, :id],
+        else: [:recorded_at, :id]
+
+    ids =
+      [
+        nearest_entry(preceding_versions(CanonicalVersion, version), policy, desc_nulls_last: by),
+        nearest_entry(later_versions(version), policy, asc_nulls_last: by)
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    from(entry in JournalEntry, where: entry.tenant_id == ^version.tenant_id and entry.id in ^ids)
     |> Repo.all()
     |> Ash.load!([:lines], tenant: version.tenant_id)
+  end
+
+  # A void or a run without journal lines left nothing recorded, so it returns nil
+  # and hides any journal beyond it. Failed runs and discarded drafts do not count.
+  defp nearest_entry(versions, policy, [{direction, fields}]) do
+    from(v in versions,
+      left_join: run in PolicyRun,
+      on:
+        run.canonical_document_version_id == v.id and run.tenant_id == v.tenant_id and
+          run.policy_id == ^policy.id and
+          run.status in [:completed, :pending_reversal, :reversed, :superseded],
+      left_join: entry in JournalEntry,
+      on:
+        entry.id == run.journal_entry_id and entry.tenant_id == run.tenant_id and
+          entry.status in ^@successor_states_including_drafts,
+      where:
+        v.version_type == :tombstone or not is_nil(entry.id) or
+          (not is_nil(run.id) and is_nil(run.journal_entry_id)),
+      order_by: ^Enum.map(fields, &{direction, &1}),
+      limit: 1,
+      select: entry.id
+    )
+    |> Repo.one()
   end
 
   defp quarantine_late_version!(canonical_version) do

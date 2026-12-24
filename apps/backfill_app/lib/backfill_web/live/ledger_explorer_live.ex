@@ -19,6 +19,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
   alias BackfillWeb.Helpers.DimensionLoader
   alias BackfillWeb.LedgerExplorerLive.Data
   alias BackfillWeb.LedgerExplorerLive.EntryForm
+  alias BackfillWeb.LedgerExplorerLive.PolicyReview
   alias BackfillWeb.LedgerExplorerLive.SavedViews, as: LedgerSavedViews
   alias BackfillWeb.LedgerExplorerLive.TrialBalance, as: TrialBalanceView
   alias BackfillWeb.LedgerExplorerLive.Views
@@ -42,6 +43,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:entry_params, %{})
       |> assign(:selected_entry, nil)
       |> assign(:selected_entry_source, nil)
+      |> assign(:policy_review, nil)
       |> assign(:last_csv_export, nil)
       |> assign(DatasetFilters.ledger_entries(%{}))
       |> assign(:trial_balance_as_of, Date.utc_today())
@@ -143,6 +145,21 @@ defmodule BackfillWeb.LedgerExplorerLive do
     EntryForm.init_new_entry(socket, params)
   end
 
+  defp apply_action_params(
+         %{assigns: %{live_action: action, selected_entry: %{lineage_kind: :policy_run} = entry}} =
+           socket,
+         _
+       )
+       when action == :edit or (action == :duplicate and entry.status == :draft) do
+    socket
+    |> assign(:panel_mode, nil)
+    |> put_flash(
+      :error,
+      "Policy drafts are read-only. Review the source document to make changes."
+    )
+    |> push_patch(to: ~p"/ledger/entries/#{entry.id}?#{socket.assigns.entry_params}")
+  end
+
   defp apply_action_params(%{assigns: %{live_action: :edit}} = socket, %{"id" => entry_id}) do
     EntryForm.init_edit_entry(socket, entry_id)
   end
@@ -222,10 +239,21 @@ defmodule BackfillWeb.LedgerExplorerLive do
     do: Data.handle_post_entry(params, socket)
 
   @impl true
+  def handle_event("approve_policy_draft", params, socket),
+    do: PolicyReview.approve(socket, params)
+
+  @impl true
   def handle_event("update_memo", params, socket),
     do: Data.handle_update_memo(params, socket)
 
   @impl true
+  def handle_event(
+        "edit_memo",
+        _params,
+        %{assigns: %{selected_entry: %{lineage_kind: :policy_run}}} = socket
+      ),
+      do: {:noreply, socket}
+
   def handle_event("edit_memo", _params, socket),
     do: {:noreply, assign(socket, :editing_memo, true)}
 

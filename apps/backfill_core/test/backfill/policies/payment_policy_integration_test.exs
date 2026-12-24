@@ -15,9 +15,12 @@ defmodule Backfill.Policies.PaymentPolicyIntegrationTest do
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Workflow
   alias Backfill.Inbound.Finance.PaymentReactor
+  alias Backfill.LedgerCI.TransitionPlanner
+  alias Backfill.LedgerCI.TransitionPlanner.Preparation
   alias Backfill.Policies.Engine
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.TenantConnection
+  alias Backfill.Tenants
   alias Backfill.Workers.RunPoliciesWorker
   import Backfill.TenantsFixtures
   require Ash.Query
@@ -140,6 +143,52 @@ defmodule Backfill.Policies.PaymentPolicyIntegrationTest do
       # AR credit line
       ar_line = Enum.find(je.lines, & &1.credit_amount)
       assert Decimal.equal?(ar_line.credit_amount, Decimal.new("250.00"))
+    end
+
+    test "a completed receipt creates one unposted journal when the company requires approval",
+         %{tenant: tenant, connection: connection} do
+      {:ok, tenant} = Tenants.update_tenant(tenant, %{posting_mode: :require_approval})
+      [bank] = Ledger.get_account_by_slot!("bank", tenant: tenant.id)
+      [ar] = Ledger.get_account_by_slot!("ar", tenant: tenant.id)
+
+      payload = %{
+        "payment_id" => "pay_approval",
+        "customer_id" => "cus_approval",
+        "deposit_to_account_id" => bank.id,
+        "amount" => "75.00",
+        "currency" => "USD",
+        "status" => "completed",
+        "occurred_at" => @occurred_at,
+        "source_system" => "test",
+        "connection_id" => connection.id
+      }
+
+      assert {:ok, result} = Reactor.run(PaymentReactor, %{tenant: tenant, payload: payload})
+      version_id = result.document_version_id
+      version = Ash.get!(CanonicalVersion, version_id, tenant: tenant.id)
+      assert version.payload["status"] == "completed"
+      refute version.payload["approval_status"]
+
+      [job] = all_enqueued(worker: RunPoliciesWorker, args: %{version_id: version_id})
+      assert :ok = RunPoliciesWorker.perform(job)
+      assert :ok = RunPoliciesWorker.perform(job)
+
+      assert [entry] = Ledger.list_journal_entries!(tenant: tenant.id)
+      assert entry.status == :draft
+      assert is_nil(entry.posted_at)
+      assert entry.lineage_kind == :policy_run
+      assert entry.canonical_document_version_id == version_id
+      %{lines: lines} = Ash.load!(entry, :lines, tenant: tenant.id)
+      assert length(lines) == 2
+      assert Decimal.equal?(Enum.find(lines, &(&1.account_id == bank.id)).debit_amount, "75")
+      assert Decimal.equal?(Enum.find(lines, &(&1.account_id == ar.id)).credit_amount, "75")
+
+      assert {:ok, [bundle]} = Preparation.prepare(version)
+      assert bundle.posting_mode == :require_approval
+      assert {:ok, %{lines: [_, _]}} = bundle.execution_result
+      assert {:ok, plan} = TransitionPlanner.plan_transition(version, [bundle], [], [], [])
+      assert plan.status == :requires_expanded_review
+      assert plan.entries_created == []
     end
 
     test "persists immutable settlement allocation economics on journal lines", %{

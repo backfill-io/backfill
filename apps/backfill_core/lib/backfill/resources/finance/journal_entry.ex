@@ -30,6 +30,8 @@ defmodule Backfill.Resources.Finance.JournalEntry do
   use Backfill.ResourceAttachment, record_type: "journal_entry"
 
   alias Ash.Changeset
+  alias Ash.Error.Forbidden
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Webhooks
   alias Backfill.Webhooks.Events
 
@@ -187,9 +189,10 @@ defmodule Backfill.Resources.Finance.JournalEntry do
     end
 
     update :update_memo do
-      description("Update memo on any journal entry regardless of status")
+      description("Update the memo on a journal outside the policy workflow")
       require_atomic?(false)
       accept([:memo])
+      validate(attribute_does_not_equal(:lineage_kind, :policy_run))
     end
 
     update :manual_update_memo do
@@ -202,6 +205,7 @@ defmodule Backfill.Resources.Finance.JournalEntry do
     update :update_draft do
       description("Update a draft journal entry")
       require_atomic?(false)
+      validate(attribute_does_not_equal(:lineage_kind, :policy_run))
 
       accept([
         :source_id,
@@ -248,8 +252,25 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       description("Mark as posted (in the GL)")
       accept([])
       require_atomic?(false)
+      validate(attribute_does_not_equal(:lineage_kind, :policy_run))
       validate(attribute_equals(:status, :draft))
       change(Backfill.Ledger.Changes.EnforcePostingPeriod)
+      change(set_attribute(:status, :posted))
+      change(set_attribute(:posted_at, &DateTime.utc_now/0))
+      change(&dispatch_posted_event/2)
+    end
+
+    update :approve_policy do
+      description("Approve a locked policy journal without changing its generated lines")
+      accept([])
+      require_atomic?(false)
+      argument(:review_digest, :string, allow_nil?: false, public?: false)
+      validate(attribute_equals(:lineage_kind, :policy_run))
+      validate(attribute_equals(:status, :draft))
+      validate(attribute_in(:approval_status, [:draft, :pending_approval]))
+      change(Backfill.Ledger.Changes.EnforcePostingPeriod)
+      change(&record_policy_approval/2)
+      change(set_attribute(:approval_status, :approved))
       change(set_attribute(:status, :posted))
       change(set_attribute(:posted_at, &DateTime.utc_now/0))
       change(&dispatch_posted_event/2)
@@ -326,6 +347,7 @@ defmodule Backfill.Resources.Finance.JournalEntry do
       description("Delete a draft journal entry and its lines")
       require_atomic?(false)
 
+      validate(attribute_does_not_equal(:lineage_kind, :policy_run))
       validate(attribute_equals(:status, :draft))
 
       change(fn changeset, _context ->
@@ -340,6 +362,20 @@ defmodule Backfill.Resources.Finance.JournalEntry do
           changeset
         end)
       end)
+    end
+  end
+
+  defp record_policy_approval(changeset, %{actor: actor}) do
+    if PolicyJournalApproval.reviewer?(actor) do
+      approval = %{
+        "user_id" => actor.user.id,
+        "review_digest" => Changeset.get_argument(changeset, :review_digest)
+      }
+
+      metadata = Map.put(changeset.data.metadata || %{}, "policy_approval", approval)
+      Changeset.force_change_attribute(changeset, :metadata, metadata)
+    else
+      Changeset.add_error(changeset, Forbidden.exception([]))
     end
   end
 

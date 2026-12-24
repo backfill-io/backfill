@@ -27,6 +27,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   alias Backfill.Provenance.Digest
   alias Backfill.Resources.Tenant
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
+  alias BackfillWeb.LedgerExplorerLive.PolicyReview
   alias BackfillWeb.LedgerExplorerLive.SourceDocuments
   alias BackfillWeb.Live.UserAuthHooks
 
@@ -87,13 +88,20 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     {:noreply, assign(socket, :detail_expanded, !socket.assigns.detail_expanded)}
   end
 
+  defp manual_entry(socket, entry_id) do
+    case Ledger.read_one_journal_entry(entry_id,
+           tenant: socket.assigns.tenant.id,
+           actor: socket.assigns[:actor]
+         ) do
+      {:ok, %{lineage_kind: :policy_run}} -> {:error, :policy_entry}
+      other -> other
+    end
+  end
+
   def handle_post_entry(%{"id" => entry_id}, socket) do
     tenant = socket.assigns.tenant
 
-    case Ledger.read_one_journal_entry(entry_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case manual_entry(socket, entry_id) do
       {:ok, entry} ->
         case JournalEntryWorkflow.post(entry,
                tenant: tenant.id,
@@ -125,10 +133,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   def handle_reverse_entry(%{"id" => entry_id}, socket) do
     tenant = socket.assigns.tenant
 
-    case Ledger.read_one_journal_entry(entry_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case manual_entry(socket, entry_id) do
       {:ok, %{status: :posted} = entry} ->
         case JournalEntryWorkflow.reverse(entry,
                tenant: tenant.id,
@@ -162,10 +167,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   def handle_update_memo(%{"entry_id" => entry_id, "memo" => memo}, socket) do
     tenant = socket.assigns.tenant
 
-    case Ledger.read_one_journal_entry(entry_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case manual_entry(socket, entry_id) do
       {:ok, entry} ->
         command_key =
           "ledger-memo:#{entry.id}:" <> Digest.component("manual-journal-memo", memo)
@@ -194,10 +196,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
   def handle_delete_entry(%{"id" => entry_id}, socket) do
     tenant = socket.assigns.tenant
 
-    case Ledger.read_one_journal_entry(entry_id,
-           tenant: tenant.id,
-           actor: socket.assigns[:actor]
-         ) do
+    case manual_entry(socket, entry_id) do
       {:ok, entry} ->
         case JournalEntryWorkflow.delete_draft(entry,
                tenant: tenant.id,
@@ -356,6 +355,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
       socket
       |> assign(:selected_entry, nil)
       |> assign(:selected_entry_source, nil)
+      |> assign(:policy_review, nil)
       |> assign(:editing_memo, false)
       |> assign(:page_title, "Ledger")
 
@@ -378,6 +378,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
         socket
         |> assign(:selected_entry, entry)
         |> assign(:selected_entry_source, source)
+        |> assign(:policy_review, PolicyReview.load(socket, entry))
         |> assign(:editing_memo, false)
         |> assign(
           :page_title,

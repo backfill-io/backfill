@@ -69,6 +69,30 @@ defmodule Backfill.ApprovalSettingsTest do
     end
   end
 
+  describe "unapproved_document?/3" do
+    test "customer receipt completion is independent of explicit document approval" do
+      for type <- ["payment", "finance.payment"] do
+        receipt = %{"status" => "completed"}
+        refute ApprovalSettings.unapproved_document?(type, receipt, true)
+
+        for status <- ["draft", "pending_approval", "rejected"] do
+          pending = Map.put(receipt, "approval_status", status)
+          assert ApprovalSettings.unapproved_document?(type, pending, true)
+        end
+      end
+    end
+
+    test "legacy document statuses and bill payment approvals still gate posting" do
+      assert ApprovalSettings.unapproved_document?("invoice", %{"status" => "draft"}, true)
+      refute ApprovalSettings.unapproved_document?("invoice", %{status: :approved}, true)
+      refute ApprovalSettings.unapproved_document?("invoice", %{status: :draft}, false)
+      refute ApprovalSettings.unapproved_document?("fx_revaluation", %{status: :draft}, true)
+
+      bill = %{"status" => "completed", "approval_status" => "pending_approval"}
+      assert ApprovalSettings.unapproved_document?("finance.bill_payment", bill, true)
+    end
+  end
+
   describe "requires_approval?/2" do
     test "returns true when posting mode is :require_approval" do
       t = tenant(approval_settings: %{"invoice" => true})

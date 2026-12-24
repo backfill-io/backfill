@@ -63,7 +63,12 @@ defmodule Backfill.LedgerCI.TransitionPlanner.Preparation do
       manifest: manifest
     }
 
-    if preview? and not unapproved?(canonical_version, approval_required?) do
+    if preview? and
+         not ApprovalSettings.unapproved_document?(
+           canonical_version.document_type,
+           canonical_version.payload,
+           approval_required?
+         ) do
       Map.put(
         bundle,
         :execution_result,
@@ -84,14 +89,5 @@ defmodule Backfill.LedgerCI.TransitionPlanner.Preparation do
     Tenant
     |> Ash.Query.filter(id == ^tenant_id)
     |> Ash.read_one!(tenant: tenant_id)
-  end
-
-  defp unapproved?(%{document_type: "fx_revaluation"}, _approval_required?), do: false
-  defp unapproved?(_canonical_version, false), do: false
-
-  defp unapproved?(canonical_version, true) do
-    payload = canonical_version.payload || %{}
-    status = Map.get(payload, "approval_status") || Map.get(payload, "status")
-    status != nil and status != "approved"
   end
 end

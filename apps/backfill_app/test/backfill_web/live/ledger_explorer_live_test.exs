@@ -1237,6 +1237,13 @@ defmodule BackfillWeb.LedgerExplorerLiveTest do
       view |> element("button[phx-click=post_entry]") |> render_click()
       assert closed_period_dialog(view) =~ ~s(phx-submit="unlock_period_entry")
 
+      render_submit(view, "unlock_period_entry", %{
+        period_unlock: %{password: "test-close", review_token: Ecto.UUID.generate()}
+      })
+
+      assert has_element?(view, "#flash-error", "Review the current entry")
+      assert Ledger.read_one_journal_entry!(entry.id, tenant: tenant.id).status == :draft
+
       {:ok, tenant} = Tenants.set_closing_date(tenant, %{closing_date_enforcement: :hard_block})
       render_submit(view, "unlock_period_entry", %{period_unlock: %{password: "test-close"}})
       assert closed_period_dialog(view) =~ "Hard block is enabled"

@@ -178,7 +178,7 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  @reversal_successor_states [:draft, :pending, :posted, :pending_reversal, :reversed]
+  @successor_states_including_drafts [:draft, :pending, :posted, :pending_reversal, :reversed]
 
   defp reverse_current_version(current, :tombstone_reversed) do
     receipt =
@@ -206,7 +206,7 @@ defmodule Backfill.Policies.Engine do
     do: reverse_unprocessed_version(current, outcome)
 
   defp reverse_unprocessed_version(current, outcome) do
-    if superseded_posting?(current, @reversal_successor_states) do
+    if superseded_posting?(current, @successor_states_including_drafts) do
       late_version_result(current)
     else
       if outcome == :tombstone_reversed, do: emit_tombstone_telemetry(current)
@@ -214,15 +214,12 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  defp approval_required_but_not_approved?(tenant, canonical_version) do
-    if canonical_version.document_type != "fx_revaluation" and
-         ApprovalSettings.requires_approval?(tenant, canonical_version.document_type) do
-      payload = canonical_version.payload || %{}
-      status = payload["approval_status"] || payload["status"]
-      status != nil and status != "approved"
-    else
-      false
-    end
+  defp approval_required_but_not_approved?(tenant, version) do
+    ApprovalSettings.unapproved_document?(
+      version.document_type,
+      version.payload,
+      ApprovalSettings.requires_approval?(tenant, version.document_type)
+    )
   end
 
   defp reverse_document_postings(canonical_version, outcome) do
@@ -711,11 +708,13 @@ defmodule Backfill.Policies.Engine do
         with {:ok, _} <- reverse_document_postings(current, :payment_not_completed),
              do: {:ok, :skipped_payment_not_completed}
 
-      superseded_posting?(current) ->
-        late_version_result(current, [policy_meta.id])
-
       approval_required_but_not_approved?(tenant, current) ->
         {:ok, :skipped_unapproved}
+
+      # Check drafts under the document lock, after skipping unapproved
+      # submissions. An older job must never supersede a newer review.
+      superseded_posting?(current, @successor_states_including_drafts) ->
+        late_version_result(current, [policy_meta.id])
 
       true ->
         with :ok <- apply_preceding_voids(current) do
@@ -842,8 +841,8 @@ defmodule Backfill.Policies.Engine do
       %{status: :completed} = _run ->
         {:ok, :already_processed}
 
-      %{status: status} = _run when status in [:pending, :running] ->
-        # Version already being processed
+      %{status: status} when status in [:pending, :running, :pending_reversal] ->
+        # Replaying the original must not replace its pending correction.
         {:ok, :already_processed}
 
       %{status: :failed} = failed_run ->
@@ -953,7 +952,7 @@ defmodule Backfill.Policies.Engine do
         )
 
       :pending_reversal ->
-        handle_pending_reversal_entry(journal_entry, run, canonical_version, tenant_id)
+        handle_pending_reversal_entry(journal_entry, canonical_version, tenant_id)
 
       :reversed ->
         # Guard: JE already reversed; supersede run so it doesn't stay active
@@ -1018,16 +1017,15 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  defp handle_pending_reversal_entry(journal_entry, run, canonical_version, tenant_id) do
-    # Edge case: Another version arrived while reversal pending
-    # Supersede the draft entries, carry forward original to new approval set
+  defp handle_pending_reversal_entry(journal_entry, canonical_version, tenant_id) do
+    # Only the drafts are obsolete. The original run must stay pending until
+    # approval links it to the reversal that actually posts.
     old_approval_set_id = journal_entry.approval_set_id
 
     # Find the original posted JE that this reversal targets
     original_posted_je = find_original_posted_je(journal_entry, tenant_id)
 
-    with :ok <- supersede_approval_set_drafts(old_approval_set_id, tenant_id),
-         :ok <- supersede_run(run, tenant_id) do
+    with :ok <- supersede_approval_set_drafts(old_approval_set_id, tenant_id) do
       # Create new approval set with reversal for original
       new_approval_set_id = Ecto.UUID.generate()
 
@@ -1927,7 +1925,9 @@ defmodule Backfill.Policies.Engine do
       from(r in PolicyRun,
         where:
           r.tenant_id == ^version.tenant_id and r.canonical_document_version_id == ^version.id,
-        where: r.policy_id in ^policy_ids and r.status in [:completed, :reversed, :superseded],
+        where:
+          r.policy_id in ^policy_ids and
+            r.status in [:completed, :pending_reversal, :reversed, :superseded],
         select: r.policy_id,
         distinct: true
       )

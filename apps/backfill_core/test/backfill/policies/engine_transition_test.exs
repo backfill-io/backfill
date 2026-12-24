@@ -419,6 +419,35 @@ defmodule Backfill.Policies.EngineTransitionTest do
     end)
   end
 
+  @tag :production_shaped
+  test "a later draft wins by version sequence even when timestamps tie", context do
+    {:ok, _} = Tenants.update_tenant(context.tenant, %{posting_mode: :require_approval})
+    at = DateTime.utc_now()
+
+    unapproved =
+      version!(context, 1, "100.00",
+        recorded_at: at,
+        payload: %{"approval_status" => "pending_approval"}
+      )
+
+    older = version!(context, 2, "110.00", recorded_at: at)
+    latest = version!(context, 3, "120.00", recorded_at: at)
+    assert :ok = perform(latest)
+    assert {:ok, [ok: :skipped_unapproved]} = Engine.run_for_canonical(unapproved)
+
+    assert {:ok, %{results: [%{policy_results: [%{reason: :late_data_quarantined}]}]}} =
+             Engine.replay_policies(context.tenant.id, [older.id], force: true)
+
+    independently(context.tenant.id, fn ->
+      assert [%{status: :draft, canonical_document_version_id: id}] = Repo.all(JournalEntry)
+      assert id == latest.id
+
+      assert Repo.one!(from(q in QuarantineRecord, where: q.reason == "late_data")).details[
+               "incoming_version_id"
+             ] == older.id
+    end)
+  end
+
   for order <- [:posting_first, :void_first] do
     @tag :tombstone_order
     test "committed journal lines net to zero after #{order} delivery and retry", context do

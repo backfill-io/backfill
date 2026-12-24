@@ -178,7 +178,7 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  @reversal_successor_states [:draft, :pending, :posted, :pending_reversal, :reversed]
+  @successor_states_including_drafts [:draft, :pending, :posted, :pending_reversal, :reversed]
 
   defp reverse_current_version(current, :tombstone_reversed) do
     receipt =
@@ -206,7 +206,7 @@ defmodule Backfill.Policies.Engine do
     do: reverse_unprocessed_version(current, outcome)
 
   defp reverse_unprocessed_version(current, outcome) do
-    if superseded_posting?(current, @reversal_successor_states) do
+    if superseded_posting?(current, @successor_states_including_drafts) do
       late_version_result(current)
     else
       if outcome == :tombstone_reversed, do: emit_tombstone_telemetry(current)
@@ -708,11 +708,13 @@ defmodule Backfill.Policies.Engine do
         with {:ok, _} <- reverse_document_postings(current, :payment_not_completed),
              do: {:ok, :skipped_payment_not_completed}
 
-      superseded_posting?(current) ->
-        late_version_result(current, [policy_meta.id])
-
       approval_required_but_not_approved?(tenant, current) ->
         {:ok, :skipped_unapproved}
+
+      # Check drafts under the document lock, after skipping unapproved
+      # submissions. An older job must never supersede a newer review.
+      superseded_posting?(current, @successor_states_including_drafts) ->
+        late_version_result(current, [policy_meta.id])
 
       true ->
         with :ok <- apply_preceding_voids(current) do

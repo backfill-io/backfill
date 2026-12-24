@@ -12,9 +12,11 @@ defmodule Backfill.Policies.InvoicePolicyIntegrationTest do
   @moduletag sandbox_isolation: "REPEATABLE READ"
   use Oban.Testing, repo: Backfill.Repo
 
+  alias Backfill.{AccountsFixtures, Tenants}
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Workflow
   alias Backfill.Inbound.Finance.InvoiceReactor
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Policies.Engine
   alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.TenantConnection
@@ -220,6 +222,57 @@ defmodule Backfill.Policies.InvoicePolicyIntegrationTest do
 
       # V2 should have changes computed
       assert is_map(v2.changes)
+    end
+
+    test "out-of-order invoice jobs and retries preserve the latest draft for a single approval",
+         %{tenant: tenant, connection: connection} do
+      {:ok, tenant} = Tenants.update_tenant(tenant, %{posting_mode: :require_approval})
+      {_, _, _, actor} = AccountsFixtures.user_with_role_fixture(:accountant, %{tenant: tenant})
+      invoice_id = Ecto.UUID.generate()
+
+      [{v1, older}, {v2, latest}] =
+        for amount <- ["500.00", "750.00"] do
+          payload = %{
+            "invoice_id" => invoice_id,
+            "issued_at" => "2026-01-15T12:00:00Z",
+            "customer_name" => "Acme Corp",
+            "total_amount" => amount,
+            "currency" => "USD",
+            "approval_status" => "approved",
+            "source_system" => "test",
+            "connection_id" => connection.id,
+            "lines" => [%{"amount" => amount, "description" => "Consulting", "sku" => "SVC"}]
+          }
+
+          {:ok, result} = Reactor.run(InvoiceReactor, %{tenant: tenant, payload: payload})
+          version_id = result.document_version_id
+          [job] = all_enqueued(worker: RunPoliciesWorker, args: %{version_id: version_id})
+          {result, job}
+        end
+
+      assert v1.document_id == v2.document_id
+      assert v1.document_version_id != v2.document_version_id
+
+      assert :ok = RunPoliciesWorker.perform(latest)
+      assert [draft] = Ledger.list_journal_entries!(tenant: tenant.id)
+      assert draft.status == :draft
+      assert draft.canonical_document_version_id == v2.document_version_id
+      assert {:ok, review} = PolicyJournalApproval.review(actor, draft.id)
+      debit = Enum.find(review.entry.lines, & &1.debit_amount)
+      assert Decimal.equal?(debit.debit_amount, "750")
+
+      assert :ok = RunPoliciesWorker.perform(older)
+      assert :ok = RunPoliciesWorker.perform(latest)
+      assert {:ok, posted} = PolicyJournalApproval.approve(actor, draft.id, review.digest)
+      assert posted.id == draft.id
+      assert posted.approval_status == :approved
+
+      assert {:error, :stale_review} =
+               PolicyJournalApproval.approve(actor, draft.id, review.digest)
+
+      assert [entry] = Ledger.list_journal_entries!(tenant: tenant.id)
+      assert entry.id == draft.id
+      assert entry.status == :posted
     end
 
     test "worker performs policy execution successfully", %{

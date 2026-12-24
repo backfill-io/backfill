@@ -9,9 +9,12 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
   require Ash.Query
 
   alias Backfill.Documents.Versioning
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Document, Finance, Ledger}
+  alias Backfill.Ledger.PolicyJournalApproval
+  alias Backfill.Policies.Engine
   alias Backfill.Resources.{CanonicalMutation, LedgerMutationGroup}
   alias Backfill.Resources.Finance.{Account, Invoice, Payment}
+  alias Backfill.Tenants
   alias Backfill.TenantsFixtures
 
   setup [:register_and_log_in_user]
@@ -358,6 +361,103 @@ defmodule BackfillWeb.Canonical.PaymentLiveNewTest do
 
       # Form should have the customer preselected
       assert html =~ "Payment"
+    end
+
+    test "payment form collects required dimensions and keeps them on edit",
+         %{conn: conn, tenant: tenant, invoice: invoice} do
+      TenantsFixtures.create_default_chart(tenant.id)
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      [cash] = Ledger.get_account_by_slot!("cash", opts)
+
+      Ledger.create_dimension_definition!(
+        %{tenant_id: tenant.id, key: "region", label: "Region", required_scopes: ["all"]},
+        opts
+      )
+
+      {:ok, view, _} = live(conn, ~p"/payments/new?invoice_id=#{invoice.id}")
+      send(view.pid, {"deposit_account_selected", %{id: cash.id}})
+      field = ~s(#payment-form input[name="payment[dimensions][region]"][required])
+      assert has_element?(view, field)
+
+      view |> form("#payment-form") |> render_submit()
+      assert has_element?(view, "[role=alert]", "required payment dimensions")
+      assert Finance.list_canonical_payments!(opts) == []
+
+      view
+      |> form("#payment-form", %{"payment" => %{"dimensions" => %{"region" => "west"}}})
+      |> render_submit(%{"save_action" => "save"})
+
+      [payment] = Finance.list_canonical_payments!(opts)
+      assert_redirect(view, ~p"/payments/#{payment.id}")
+      {:ok, version} = Document.get_latest_document_version(payment.id, opts)
+      assert version.payload["dimensions"] == %{"region" => "west"}
+      {:ok, edit, _} = live(conn, ~p"/payments/#{payment.id}/edit")
+      assert has_element?(edit, field <> ~s([value="west"]))
+    end
+
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "correcting an existing payment replaces its blocked draft without a second receipt",
+         %{conn: conn, tenant: tenant, invoice: invoice} do
+      TenantsFixtures.create_default_chart(tenant.id)
+      opts = [tenant: tenant.id, actor: conn.assigns.actor]
+      {:ok, tenant} = Tenants.update_tenant(tenant, %{posting_mode: :require_approval}, opts)
+      [cash] = Ledger.get_account_by_slot!("cash", opts)
+
+      {:ok, view, _} = live(conn, ~p"/payments/new?invoice_id=#{invoice.id}")
+      send(view.pid, {"deposit_account_selected", %{id: cash.id}})
+      view |> form("#payment-form") |> render_submit(%{"save_action" => "save"})
+      [payment] = Finance.list_canonical_payments!(opts)
+      assert_redirect(view, ~p"/payments/#{payment.id}")
+
+      # A new requirement can arrive after the original payment was accepted.
+      region =
+        Ledger.create_dimension_definition!(
+          %{
+            tenant_id: tenant.id,
+            key: "region",
+            label: "Region",
+            type: :enum,
+            config: %{"use_value_set" => true},
+            required_scopes: ["payment"]
+          },
+          opts
+        )
+
+      Ledger.create_dimension_value!(
+        %{tenant_id: tenant.id, dimension_definition_id: region.id, value: "west", label: "West"},
+        opts
+      )
+
+      {:ok, original} = Document.get_latest_document_version(payment.id, opts)
+      {:ok, [{:ok, blocked}]} = Engine.run_for_canonical(original)
+
+      assert {:error, :invalid_dimensions} =
+               PolicyJournalApproval.review(conn.assigns.actor, blocked.journal_entry_id)
+
+      {:ok, edit, _} = live(conn, ~p"/payments/#{payment.id}/edit")
+
+      assert has_element?(
+               edit,
+               ~s(select[name="payment[dimensions][region]"] option[value="west"]),
+               "West"
+             )
+
+      edit
+      |> form("#payment-form", %{"payment" => %{"dimensions" => %{"region" => "west"}}})
+      |> render_submit(%{"save_action" => "save"})
+
+      assert_redirect(edit, ~p"/payments/#{payment.id}")
+      assert [_] = Finance.list_canonical_payments!(opts)
+      assert Decimal.eq?(Finance.get_canonical_invoice!(invoice.id, opts).amount_paid, 500)
+
+      {:ok, corrected} = Document.get_latest_document_version(payment.id, opts)
+      {:ok, [{:ok, current}]} = Engine.run_for_canonical(corrected)
+      assert Ledger.read_one_journal_entry!(blocked.journal_entry_id, opts).status == :superseded
+
+      assert {:ok, review} =
+               PolicyJournalApproval.review(conn.assigns.actor, current.journal_entry_id)
+
+      assert Enum.all?(review.entry.lines, &(&1.dimensions["region"] == "west"))
     end
 
     test "submits an actor-attributed atomic payment with the selected invoice on another page",

@@ -476,6 +476,31 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
            end) == nil
   end
 
+  test "bank matching leaves the deposit pending when the payment requires dimensions", ctx do
+    invoice = invoice!(ctx, "bank-invoice-dimensions")
+    transaction = bank_transaction!(ctx, amount: "20.00")
+
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant.id, key: "region", label: "Region", required_scopes: ["payment"]},
+      tenant: ctx.tenant.id,
+      actor: ctx.actor
+    )
+
+    assert {:error, reason} =
+             InvoiceMatcher.link_to_invoice(
+               transaction,
+               ctx.tenant,
+               %{invoice.id => Decimal.new("20")},
+               command(ctx, "invoice-dimensions")
+             )
+
+    assert inspect(reason) =~ "invalid_dimensions"
+    assert TenantRecords.get!(ctx.tenant.id, BankTransaction, transaction.id).status == :pending
+    assert TenantRecords.get!(ctx.tenant.id, Invoice, invoice.id).payment_status == :unpaid
+    assert TenantRecords.count(ctx.tenant.id, Payment) == 0
+    assert TenantRecords.count(ctx.tenant.id, BankTransactionMutationAttempt) == 0
+  end
+
   test "accepted retry rejects a missing or tampered reciprocal application edge", context do
     invoice = invoice!(context, "bank-invoice-edge-tamper")
     transaction = bank_transaction!(context, amount: "20.00")

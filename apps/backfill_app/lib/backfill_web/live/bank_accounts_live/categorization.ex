@@ -20,6 +20,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   alias Backfill.Matching.BillMatcher
   alias Backfill.Matching.InvoiceMatcher
   alias BackfillWeb.BankAccountsLive.Data
+  alias BackfillWeb.SettlementErrors
 
   import BackfillWeb.Helpers.BankAccounts, only: [categorization_type: 2]
 
@@ -137,11 +138,10 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
        |> assign(:selected_invoices, MapSet.delete(selected, invoice_id))
        |> assign(:invoice_allocations, Map.delete(allocations, invoice_id))}
     else
-      # Find the invoice to get its total_amount for default allocation
       match =
         Enum.find(socket.assigns.matching_invoices, fn m -> m.invoice.id == invoice_id end)
 
-      default_amount = if match, do: match.invoice.total_amount, else: Decimal.new(0)
+      default_amount = if match, do: match.amount_due, else: Decimal.new(0)
 
       {:noreply,
        socket
@@ -802,7 +802,8 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
            |> Data.load_filtered_transactions()}
 
         {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to apply payment: #{inspect(reason)}")}
+          {:noreply,
+           put_flash(socket, :error, SettlementErrors.message(reason, "Failed to apply payment"))}
       end
     end
   end

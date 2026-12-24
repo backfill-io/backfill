@@ -17,7 +17,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
   alias Backfill.Finance.BankTransactionMutationService, as: Service
   alias Backfill.Finance.BankTransactionSuccessorService, as: SuccessorService
   alias Backfill.Finance.PaymentService
-  alias Backfill.Inbound.Finance.{ExpenseWorkflow, VendorBillWorkflow}
+  alias Backfill.Inbound.Finance.{ExpenseWorkflow, PaymentWorkflow, VendorBillWorkflow}
   alias Backfill.Matching.{BillMatcher, InvoiceMatcher}
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Repo
@@ -1171,6 +1171,91 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
 
     assert attempts(context.tenant.id, transaction.id) == []
     assert bank_edges(context.tenant.id, transaction.id) == []
+  end
+
+  test "matching a manually recorded receipt cannot settle a second invoice", context do
+    invoice = invoice!(context, "manual-receipt")
+    other = invoice!(context, "duplicate-bank-receipt")
+    deposit = bank_transaction!(context, amount: "100", reference_number: "ACH-42")
+    provenance = workflow_provenance(:create, "manual-receipt")
+
+    assert {:ok, %{document_id: id}} = record_receipt(context, invoice, "ACH-42", provenance)
+    before = projection_counts(context.tenant.id)
+
+    assert {:error, {:processing_failed, %{detail: %{message: ":duplicate_payment"}}}} =
+             apply_deposit(context, deposit, other)
+
+    assert {:ok, %{document_id: ^id}} = record_receipt(context, invoice, "ACH-42", provenance)
+    assert projection_counts(context.tenant.id) == before
+    assert tenant_count(Payment, context.tenant.id) == 1
+    assert TenantRecords.get!(context.tenant.id, BankTransaction, deposit.id).status == :pending
+    assert TenantRecords.get!(context.tenant.id, Invoice, other.id).payment_status == :unpaid
+    assert TenantRecords.get!(context.tenant.id, Invoice, invoice.id).payment_status == :paid
+  end
+
+  test "a matched deposit blocks manual duplication but permits a distinct receipt", context do
+    invoice = invoice!(context, "bank-receipt")
+    other = invoice!(context, "second-receipt")
+    deposit = bank_transaction!(context, amount: "100", reference_number: "ACH-43")
+
+    assert {:ok, %{document_id: id, bank_transaction: posted}} =
+             apply_deposit(context, deposit, invoice)
+
+    before = projection_counts(context.tenant.id)
+
+    assert {:error, {:processing_failed, %{detail: %{message: ":duplicate_payment"}}}} =
+             record_receipt(context, other, "ACH-43", workflow_provenance(:create, "duplicate"))
+
+    assert {:ok, %{document_id: ^id}} = apply_deposit(context, posted, invoice)
+    assert projection_counts(context.tenant.id) == before
+    assert tenant_count(Payment, context.tenant.id) == 1
+    assert TenantRecords.get!(context.tenant.id, Invoice, other.id).payment_status == :unpaid
+
+    assert {:ok, _} =
+             record_receipt(context, other, "ACH-44", workflow_provenance(:create, "different"))
+
+    assert tenant_count(Payment, context.tenant.id) == 2
+    assert TenantRecords.get!(context.tenant.id, Invoice, other.id).payment_status == :paid
+  end
+
+  test "a missing reference does not bypass cross-channel duplicate detection", context do
+    invoice = invoice!(context, "manual-no-ref")
+    other = invoice!(context, "bank-no-ref")
+    deposit = bank_transaction!(context, amount: "100")
+
+    assert {:ok, _} =
+             record_receipt(context, invoice, nil, workflow_provenance(:create, "no-ref"))
+
+    assert {:error, {:processing_failed, %{detail: %{message: ":duplicate_payment"}}}} =
+             apply_deposit(context, deposit, other)
+
+    assert tenant_count(Payment, context.tenant.id) == 1
+  end
+
+  test "invoice matches skip paid invoices and score the remaining balance", context do
+    paid = invoice!(context, "already-paid")
+    partial = invoice!(context, "partially-paid")
+    open = invoice!(context, "open")
+    hundred = bank_transaction!(context, amount: "100", reference_number: "ACH-46")
+    forty = bank_transaction!(context, amount: "40")
+    sixty = bank_transaction!(context, amount: "60")
+
+    assert {:ok, _} =
+             record_receipt(context, paid, "ACH-45", workflow_provenance(:create, "paid"))
+
+    assert {:ok, _} = apply_deposit(context, forty, partial)
+
+    assert {:ok, [match]} =
+             InvoiceMatcher.suggest_matches(hundred, context.tenant, actor: context.actor)
+
+    assert match.invoice.id == open.id
+
+    assert {:ok, [match]} =
+             InvoiceMatcher.suggest_matches(sixty, context.tenant, actor: context.actor)
+
+    assert match.invoice.id == partial.id
+    assert :exact_amount in match.match_reasons
+    assert Decimal.eq?(match.amount_difference, 0)
   end
 
   test "explicit Invoice application is one bank root with reciprocal child effects and rollback",
@@ -2533,6 +2618,7 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
           amount: Decimal.new(Keyword.get(opts, :amount, "-42.50")),
           currency: "USD",
           posted_at: ~U[2026-07-31 12:00:00Z],
+          reference_number: opts[:reference_number],
           description: "Explicit selected expense",
           merchant_name: "Mutation Contract Merchant",
           transaction_type: "other",
@@ -2556,6 +2642,34 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
 
         TenantRecords.get!(context.tenant.id, BankTransaction, transaction.id)
     end
+  end
+
+  defp apply_deposit(context, deposit, invoice) do
+    InvoiceMatcher.link_to_invoice(
+      deposit,
+      context.tenant,
+      %{invoice.id => deposit.amount},
+      command(context, "match-#{deposit.id}")
+    )
+  end
+
+  defp record_receipt(context, invoice, reference, provenance) do
+    payload = %{
+      "amount" => "100.00",
+      "currency" => "USD",
+      "status" => "completed",
+      "occurred_at" => "2026-07-31T00:00:00Z",
+      "customer_id" => context.customer.id,
+      "deposit_to_account_id" => context.bank_account_gl.id,
+      "reference_number" => reference,
+      "invoice_id" => invoice.id,
+      "allocations" => [%{"invoice_id" => invoice.id, "amount" => "100.00"}]
+    }
+
+    PaymentWorkflow.process(context.tenant, payload,
+      actor: context.actor,
+      actor_provenance: provenance
+    )
   end
 
   defp account_by_slot!(tenant_id, slot) do

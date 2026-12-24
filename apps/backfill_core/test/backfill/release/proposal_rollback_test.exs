@@ -3,15 +3,39 @@
 defmodule Backfill.Release.ProposalRollbackTest do
   use Backfill.DataCase, async: false
 
+  alias Backfill.{AccountsFixtures, ApiClientsFixtures, TenantsFixtures}
   alias Backfill.ApiClients.ApiClient
-  alias Backfill.{ApiClientsFixtures, TenantsFixtures}
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
   alias Backfill.Test.MaintenanceRepo
 
   @moduletag maintenance_sandbox: :owner
-  @profiles {20_261_222_214_900, Backfill.Repo.Migrations.PurposeBoundApiKeys,
-             "purpose_bound_api_keys"}
-  @batches {20_261_222_213_900, Backfill.Repo.Migrations.ProposalBatches, "proposal_batches"}
+  @opts [migration_lock: false, skip_table_creation: true, log: false]
+  @profiles {20_261_222_214_900, "purpose_bound_api_keys"}
+  @batches {20_261_222_213_900, "proposal_batches"}
+
+  test "sequential rollback restores exactly the pre-proposal release" do
+    path = Ecto.Migrator.migrations_path(Repo)
+    migrations = Ecto.Migrator.migrations(MaintenanceRepo, path, @opts)
+    {:up, first, _} = Enum.find(migrations, &(elem(&1, 2) == "financial_proposals"))
+
+    sources = for {:up, version, name} <- migrations, version >= first, do: load({version, name})
+
+    # Release.rollback/2 uses Ecto's inclusive :to. The last migration of
+    # the previous release must still be installed when this finishes.
+    Ecto.Migrator.run(MaintenanceRepo, sources, :down, [to: first] ++ @opts)
+
+    assert Repo.query!("SELECT version FROM schema_migrations ORDER BY version").rows == [
+             [20_261_204_010_000],
+             [20_261_204_010_100],
+             [20_261_204_010_200],
+             [20_261_204_010_300],
+             [20_261_209_214_601],
+             [20_261_210_003_958],
+             [20_261_210_182_822],
+             [20_261_211_060_000],
+             [20_261_216_231_500]
+           ]
+  end
 
   test "rollback cannot silently turn a purpose-bound key into a legacy key" do
     client = ApiClientsFixtures.trial_operator_reader(TenantsFixtures.tenant_fixture())
@@ -31,7 +55,7 @@ defmodule Backfill.Release.ProposalRollbackTest do
     batch =
       Repo.insert!(%Batch{
         tenant_id: tenant.id,
-        owner_id: Ecto.UUID.generate(),
+        owner_id: AccountsFixtures.user_fixture().id,
         title: "Review",
         item_ids: [item_id],
         outcomes: receipts
@@ -70,16 +94,19 @@ defmodule Backfill.Release.ProposalRollbackTest do
              ).rows
   end
 
-  defp rollback({version, migration, file}) do
+  defp rollback(source) do
+    {version, migration} = load(source)
+    Ecto.Migrator.down(MaintenanceRepo, version, migration, @opts)
+  end
+
+  defp load({version, file}) do
+    migration = Module.concat(Backfill.Repo.Migrations, Macro.camelize(file))
+
     unless Code.ensure_loaded?(migration) do
       path = Ecto.Migrator.migrations_path(Repo)
       Code.require_file(Path.join(path, "#{version}_#{file}.exs"))
     end
 
-    Ecto.Migrator.down(MaintenanceRepo, version, migration,
-      migration_lock: false,
-      skip_table_creation: true,
-      log: false
-    )
+    {version, migration}
   end
 end

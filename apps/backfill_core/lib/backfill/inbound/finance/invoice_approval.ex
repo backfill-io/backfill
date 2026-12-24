@@ -72,8 +72,14 @@ defmodule Backfill.Inbound.Finance.InvoiceApproval do
   def approve(actor, id, expected, provenance) do
     case Ecto.UUID.cast(id) do
       {:ok, id} ->
-        transition = fn -> approve_locked(actor, id, expected, provenance) end
-        Repo.transact(fn -> Repo.with_tenant(actor.tenant.id, transition) end)
+        Repo.transact(fn ->
+          # Deferred canonical link checks run after the nested tenant scope exits.
+          Repo.put_tenant(actor.tenant.id)
+
+          Repo.with_tenant(actor.tenant.id, fn ->
+            approve_locked(actor, id, expected, provenance)
+          end)
+        end)
 
       :error ->
         {:error, :missing_invoice}

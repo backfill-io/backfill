@@ -160,6 +160,33 @@ defmodule BackfillWeb.Api.Operator.SessionControllerTest do
     assert json_response(authorize(bearer(token)), 403)
   end
 
+  test "rotating MFA permanently revokes review sessions across both changes", ctx do
+    browser = Authentication.generate_session_token(ctx.user)
+    secret = enable_totp(ctx.user)
+    step = div(System.system_time(:second), 30)
+    token = issue(Map.put(ctx.body, "code", TOTP.code(secret, step)))
+    assert {:ok, _} = OperatorSession.authenticate(token)
+
+    assert {:ok, user} = TOTP.disable(ctx.user, TOTP.code(secret, step + 1))
+    assert {:error, :unauthorized} = OperatorSession.authenticate(token)
+    interim = issue(ctx.body)
+
+    replacement = TOTP.generate_secret()
+    code = TOTP.code(replacement, div(System.system_time(:second), 30))
+    recent = %{user | authenticated_at: DateTime.utc_now(:second)}
+    assert {:ok, _} = TOTP.enable(recent, replacement, code)
+    assert {:error, :unauthorized} = OperatorSession.authenticate(token)
+    assert {:error, :unauthorized} = OperatorSession.authenticate(interim)
+    assert Authentication.get_user_by_session_token(browser).id == ctx.user.id
+  end
+
+  test "changing MFA status cannot revive a previous session", ctx do
+    token = issue(ctx.body)
+    assert {:ok, user} = Backfill.Accounts.update_user_totp_status(ctx.user, true)
+    assert {:ok, _} = Backfill.Accounts.update_user_totp_status(user, false)
+    assert {:error, :unauthorized} = OperatorSession.authenticate(token)
+  end
+
   test "logout is idempotent and native session revocation reaches all remaining tokens", ctx do
     token = issue(ctx.body)
     second = issue(ctx.body)

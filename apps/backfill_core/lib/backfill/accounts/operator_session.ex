@@ -125,6 +125,12 @@ defmodule Backfill.Accounts.OperatorSession do
     end
   end
 
+  @doc "Revoke review sessions in the same transaction as a change to the user's MFA."
+  def revoke_all(%User{id: user_id}) do
+    Repo.delete_all(from(t in sessions(), where: t.user_id == ^user_id))
+    :ok
+  end
+
   defp current_actor(user_id, tenant_id) do
     TenantContext.with(tenant_id, fn ->
       previous = Actor.new(%{id: user_id}, %{id: tenant_id}, nil)

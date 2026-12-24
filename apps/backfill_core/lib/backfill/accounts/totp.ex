@@ -5,7 +5,7 @@ defmodule Backfill.Accounts.TOTP do
   import Bitwise
   import Ecto.Query
   alias Backfill.{Accounts, Repo}
-  alias Backfill.Accounts.User
+  alias Backfill.Accounts.{OperatorSession, User}
 
   def generate_secret, do: :crypto.strong_rand_bytes(20)
 
@@ -52,7 +52,12 @@ defmodule Backfill.Accounts.TOTP do
           :verify -> [totp_last_counter: matched]
         end
 
-      locked |> Ecto.Changeset.change(attrs) |> Repo.update()
+      with {:ok, updated} <- locked |> Ecto.Changeset.change(attrs) |> Repo.update() do
+        # A later device rotation can return totp_enabled to its previous value.
+        # Invalidate tokens under the same user lock used by operator sign-in.
+        if updated.totp_enabled != locked.totp_enabled, do: OperatorSession.revoke_all(updated)
+        {:ok, updated}
+      end
     else
       {:error, :invalid_code}
     end

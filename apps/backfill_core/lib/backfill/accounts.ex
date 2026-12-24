@@ -16,7 +16,7 @@ defmodule Backfill.Accounts do
   alias Backfill.Privacy.Deletion
   alias Backfill.Repo
 
-  alias Backfill.Accounts.User
+  alias Backfill.Accounts.{OperatorSession, User}
   alias Backfill.Resources.TenantUser
 
   ## Database getters
@@ -363,9 +363,12 @@ defmodule Backfill.Accounts do
   Updates a user's TOTP (MFA) enabled status.
   """
   def update_user_totp_status(%User{} = user, enabled) when is_boolean(enabled) do
-    user
-    |> User.totp_changeset(enabled)
-    |> Repo.update()
+    Repo.transact(fn ->
+      with {:ok, updated} <- user |> User.totp_changeset(enabled) |> Repo.update() do
+        if updated.totp_enabled != user.totp_enabled, do: OperatorSession.revoke_all(updated)
+        {:ok, updated}
+      end
+    end)
   end
 
   @doc """

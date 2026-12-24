@@ -74,10 +74,10 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
     dimensions =
       for field <- fields,
           is_map(values),
-          value = values[field.key],
-          is_binary(value),
+          value <- [values[field.key]],
+          is_binary(value) or is_boolean(value) or is_number(value),
           into: %{},
-          do: {field.key, value}
+          do: {field.key, to_string(value)}
 
     Map.put(params, "dimensions", dimensions)
   end
@@ -336,7 +336,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
           "occurred_at" => occurred_at && DateTime.to_iso8601(occurred_at),
           "customer_id" => Parsing.presence(params["customer_id"]),
           "dimensions" =>
-            Map.merge(latest_version.payload["dimensions"] || %{}, params["dimensions"]),
+            merge_dimensions(latest_version.payload["dimensions"] || %{}, params["dimensions"]),
           "deposit_account_id" => Parsing.presence(deposit_account_id),
           "deposit_to_account_id" => Parsing.presence(deposit_account_id),
           "reference_number" => Parsing.presence(params["reference_number"]),
@@ -362,6 +362,17 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
           error
       end
     end
+  end
+
+  # HTML inputs submit strings. Keep unchanged API values in their original JSON types.
+  defp merge_dimensions(existing, submitted) do
+    Map.merge(existing, submitted, fn
+      _key, old, value when is_boolean(old) or is_number(old) ->
+        if to_string(old) == value, do: old, else: value
+
+      _key, _old, value ->
+        value
+    end)
   end
 
   defp allocation_payloads(allocations, allocation_ids) do

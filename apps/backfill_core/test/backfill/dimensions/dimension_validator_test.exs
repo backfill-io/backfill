@@ -227,6 +227,38 @@ defmodule Backfill.DimensionValidatorTest do
   end
 
   describe "validate_snapshot/4" do
+    test "reference dimensions require UUID strings in live and captured definitions",
+         %{tenant: tenant} do
+      definition =
+        Ledger.create_dimension_definition!(
+          %{tenant_id: tenant.id, key: "campaign", label: "Campaign", type: :reference},
+          tenant: tenant.id,
+          authorize?: false
+        )
+
+      uuid = Ecto.UUID.generate()
+      valid = %{"campaign" => uuid}
+      assert :ok = DimensionValidator.validate_dimension(tenant.id, "campaign", uuid)
+      assert :ok = DimensionValidator.validate_for_posting(tenant.id, "payment", valid)
+      assert :ok = DimensionValidator.validate_snapshot([definition], "finance.payment", valid)
+
+      for value <- ["invalid", "abcdefghijklmnop", 123] do
+        error = {:type_mismatch, "campaign", :reference, value}
+        dimensions = %{"campaign" => value}
+
+        assert {:error, ^error} =
+                 DimensionValidator.validate_dimension(tenant.id, "campaign", value)
+
+        assert {:error, [^error]} =
+                 DimensionValidator.validate_for_posting(tenant.id, "payment", dimensions)
+
+        for snapshot <- [definition, %{"key" => "campaign", "type" => "reference"}] do
+          assert {:error, [^error]} =
+                   DimensionValidator.validate_snapshot([snapshot], "finance.payment", dimensions)
+        end
+      end
+    end
+
     test "canonical and short document names enforce the same live and captured requirements",
          %{tenant: tenant, required_dim: required} do
       for scope <- ["invoice", "finance.invoice"] do

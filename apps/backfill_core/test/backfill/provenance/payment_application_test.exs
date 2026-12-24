@@ -615,6 +615,43 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
              PolicyJournalApproval.approve(actor, run.journal_entry_id, review.digest)
   end
 
+  test "API payments cannot settle an invoice with an invalid reference dimension", ctx do
+    invoice = invoice!(ctx, "reference-invoice")
+
+    Ledger.create_dimension_definition!(
+      %{
+        tenant_id: ctx.tenant.id,
+        key: "project",
+        label: "Project",
+        type: :reference,
+        required_scopes: ["payment"]
+      },
+      tenant: ctx.tenant.id,
+      actor: ctx.actor
+    )
+
+    payload = payment_payload(ctx, [allocation(invoice.id, "100")])
+
+    opts = [
+      actor: ctx.actor,
+      actor_provenance: provenance(:api, :create, Ecto.UUID.generate()),
+      quarantine?: false
+    ]
+
+    invalid = Map.put(payload, "dimensions", %{"project" => "not-a-uuid"})
+
+    assert {:error, {:processing_failed, detail}} =
+             PaymentWorkflow.process(ctx.tenant, invalid, opts)
+
+    assert inspect(detail) =~ "invalid_dimensions"
+    assert tenant_count(Payment, ctx.tenant.id) == 0
+    assert_invoice_balance!(ctx.tenant.id, invoice.id, "0", "100", :unpaid)
+
+    valid = Map.put(payload, "dimensions", %{"project" => Ecto.UUID.generate()})
+    assert {:ok, _} = PaymentWorkflow.process(ctx.tenant, valid, opts)
+    assert_invoice_balance!(ctx.tenant.id, invoice.id, "100", "0", :paid)
+  end
+
   test "pending allocations apply once on confirmation", context do
     invoice = invoice!(context, "pending-application")
 

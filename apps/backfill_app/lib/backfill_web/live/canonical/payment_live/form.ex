@@ -87,6 +87,10 @@ defmodule BackfillWeb.Canonical.PaymentLive.Form do
       assigns.unresolved_allocations? ->
         {:error, "Cannot save because an existing invoice allocation could not be resolved."}
 
+      match?(%{source_system: "bank_transaction"}, assigns[:selected_payment]) and
+          is_nil(Parsing.presence(params["customer_id"])) ->
+        {:error, "Select a customer for this bank payment."}
+
       assigns.deposit_account_id in [nil, ""] ->
         {:error, "Deposit account is required"}
 

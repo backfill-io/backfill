@@ -49,6 +49,7 @@ defmodule BackfillWeb.Api.Payments.Controller do
     :payment_connection_invalid,
     :payment_customer_dependency_ambiguous,
     :payment_customer_dependency_missing,
+    :payment_customer_id_required,
     :payment_fx_dependency_invalid,
     :payment_fx_dependency_missing,
     :payment_invoice_dependency_ambiguous,

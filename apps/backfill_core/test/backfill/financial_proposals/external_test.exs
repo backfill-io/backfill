@@ -147,6 +147,16 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert [_] = Inbox.list_tasks_by_type!(:payment_review, ctx.opts)
   end
 
+  test "equal deposits to different accounts can both be staged for review", ctx do
+    command = request(ctx, :payment)
+    [cash] = Ledger.get_account_by_slot!("cash", ctx.opts)
+    other = put_in(command, ["payload", "deposit_account_id"], cash.id)
+
+    assert {:ok, _} = submit(ctx.client, command)
+    assert {:ok, _} = submit(ctx.client, other)
+    assert {:error, :duplicate_payment} = submit(ctx.client, rescan(other))
+  end
+
   test "malformed deposit amounts, dates, references and targets leave no review or source file",
        ctx do
     command = request(ctx, :payment)

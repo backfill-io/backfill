@@ -261,7 +261,8 @@ defmodule Backfill.FinancialProposals.Preview do
       Map.pop(invoice, :resolved_id, input["invoice_id"] || input["invoice_proposal_id"])
 
     amount = Decimal.normalize(Decimal.new(input["amount"]))
-    event = {:payment, invoice.customer_id, date, invoice.currency, amount}
+    account = input["deposit_account_id"] || input["deposit_to_account_id"]
+    event = {:payment, invoice.customer_id, account, date, invoice.currency, amount}
     claims = [{:invoice, target}, event]
     bank = if input["bank_transaction_id"], do: [{:bank, input["bank_transaction_id"]}], else: []
     {bank ++ claims, %{refs | invoice: invoice}}

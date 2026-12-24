@@ -2,6 +2,7 @@
 
 defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
   use BackfillWeb.ConnCase, async: false
+  use Oban.Testing, repo: Backfill.Repo
 
   import Ecto.Query
 
@@ -19,8 +20,9 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction, Invoice, Payment}
   alias Backfill.TenantsFixtures
+  alias Backfill.Workers.RunPoliciesWorker
 
-  setup do
+  setup tags do
     tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
     client = client!(tenant)
     accounts = accounts!(tenant)
@@ -38,21 +40,21 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
           name: "Checking",
           account_type: "checking",
           currency: "USD",
-          gl_account_id: accounts["bank"].id
+          gl_account_id: accounts[Map.get(tags, :deposit_slot, "bank")].id
         },
         tenant: tenant.id,
         authorize?: false
       )
 
     txn = deposit!(tenant, bank, %{reference_number: "Bank statement label"})
-    assert read!(client, "/v1/bank/accounts/#{bank.id}")["gl_account_id"] == accounts["bank"].id
+    assert read!(client, "/v1/bank/accounts/#{bank.id}")["gl_account_id"] == bank.gl_account_id
     deposit = read!(client, "/v1/bank/transactions/#{txn.id}")
 
     payload = %{
       "invoice_id" => invoice_id,
       "customer_id" => invoice["customer_id"],
       "bank_account_id" => bank.id,
-      "deposit_to_account_id" => accounts["bank"].id,
+      "deposit_to_account_id" => bank.gl_account_id,
       "amount" => "100.00",
       "currency" => "USD",
       "posted_at" => deposit["posted_at"],
@@ -165,6 +167,93 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
       end
 
       assert count_payments(ctx) == 1
+    end
+  end
+
+  for first <- [:manual, :bank] do
+    @tag deposit_slot: "cash"
+    test "omitted deposit account matches the cash slot with #{first} first", ctx do
+      other = issue!(ctx.tenant, ctx.accounts, ctx.payload["customer_id"], "approved")
+
+      case unquote(first) do
+        :manual ->
+          manual_payment(ctx, other) |> json_response(201)
+          submit(ctx, ctx.payload) |> json_response(409)
+          assert read!(ctx.client, "/v1/bank/transactions/#{ctx.txn.id}")["status"] == "pending"
+
+        :bank ->
+          submit(ctx, ctx.payload) |> json_response(200)
+          manual_payment(ctx, other) |> json_response(409)
+
+          assert read!(ctx.client, "/v1/invoices/#{other}/settlement")["payment_status"] ==
+                   "unpaid"
+      end
+
+      assert count_payments(ctx) == 1
+    end
+  end
+
+  @tag deposit_slot: "cash", sandbox_isolation: "repeatable read"
+  test "a posted receipt keeps its original account after the default cash slot moves", ctx do
+    other = issue!(ctx.tenant, ctx.accounts, ctx.payload["customer_id"], "approved")
+    manual_payment(ctx, other) |> json_response(201)
+
+    assert [job] =
+             all_enqueued(worker: RunPoliciesWorker, meta: %{document_type: "finance.payment"})
+
+    assert :ok = RunPoliciesWorker.perform(job)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      accounts = from(a in Account, where: a.tenant_id == ^ctx.tenant.id)
+
+      assert {1, _} =
+               Repo.update_all(from(a in accounts, where: a.slot == "cash"), set: [slot: nil])
+
+      assert {1, _} =
+               Repo.update_all(from(a in accounts, where: a.slot == "bank"), set: [slot: "cash"])
+    end)
+
+    submit(ctx, ctx.payload) |> json_response(409)
+    assert count_payments(ctx) == 1
+  end
+
+  for first <- [:proposal, :manual] do
+    test "manual API and proposal payments reject the same receipt with #{first} first", ctx do
+      {actor, proposal} = receipt_proposal(ctx, ctx.accounts["cash"].id)
+      approve = fn -> FinancialProposals.approve(actor, proposal.id, proposal.digest) end
+
+      case unquote(first) do
+        :proposal ->
+          assert {:ok, _} = approve.()
+
+          manual_payment(ctx, ctx.payload["invoice_id"], ctx.accounts["cash"].id)
+          |> json_response(409)
+
+        :manual ->
+          manual_payment(ctx, ctx.payload["invoice_id"]) |> json_response(201)
+          assert {:error, :duplicate_payment} = approve.()
+      end
+
+      assert count_payments(ctx) == 1
+    end
+  end
+
+  for first <- [:proposal, :bank] do
+    test "equal receipts in different accounts can settle with #{first} first", ctx do
+      {actor, proposal} = receipt_proposal(ctx, ctx.accounts["cash"].id)
+      approve = fn -> FinancialProposals.approve(actor, proposal.id, proposal.digest) end
+
+      case unquote(first) do
+        :proposal ->
+          assert {:ok, _} = approve.()
+          submit(ctx, ctx.payload) |> json_response(200)
+
+        :bank ->
+          submit(ctx, ctx.payload) |> json_response(200)
+          assert {:ok, _} = approve.()
+      end
+
+      assert count_payments(ctx) == 2
     end
   end
 
@@ -396,6 +485,49 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
 
     conn = if key, do: put_req_header(conn, "idempotency-key", key), else: conn
     post(conn, "/v1/bank/transactions/#{ctx.txn.id}/apply_payment", Jason.encode!(body))
+  end
+
+  defp receipt_proposal(ctx, account_id) do
+    {_, _, _, actor} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+    other = issue!(ctx.tenant, ctx.accounts, ctx.payload["customer_id"], "approved")
+
+    input = %{
+      "invoice_id" => other,
+      "deposit_account_id" => account_id,
+      "amount" => "100.000",
+      "currency" => "USD",
+      "payment_date" => "2026-01-20",
+      "reference" => "WIRE-1"
+    }
+
+    {:ok, proposal} =
+      FinancialProposals.submit(actor, :record_payment, input, idempotency_key: "receipt")
+
+    {actor, proposal}
+  end
+
+  defp manual_payment(ctx, invoice_id, account_id \\ nil) do
+    client = client!(ctx.tenant, ~w(finance:read finance:write))
+
+    payload = %{
+      "connection_id" => ConnectionDefaults.ensure_api_connection_id!(ctx.tenant),
+      "customer_id" => ctx.payload["customer_id"],
+      "amount" => "100",
+      "currency" => "USD",
+      "status" => "completed",
+      "occurred_at" => "2026-01-20T02:35:00Z",
+      "reference_number" => if(account_id, do: "WIRE-1", else: ctx.txn.reference_number),
+      "allocations" => [%{"invoice_id" => invoice_id, "amount" => "100"}]
+    }
+
+    payload =
+      if account_id, do: Map.put(payload, "deposit_to_account_id", account_id), else: payload
+
+    build_conn()
+    |> put_req_header("authorization", "Bearer #{client.token}")
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("idempotency-key", Ecto.UUID.generate())
+    |> post("/v1/payments", Jason.encode!(payload))
   end
 
   defp close_books(tenant, date) do

@@ -80,6 +80,16 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     refute has_element?(foreign_view, "#payment-invoices input[checked]")
   end
 
+  test "clearing the customer on a bank payment leaves the receipt unchanged", ctx do
+    payment = payment(ctx, %{"source_system" => "bank_transaction"})
+    {:ok, edit, _} = live(ctx.conn, ~p"/payments/#{payment.id}/edit")
+    send(edit.pid, {"customer_selected", %{id: ""}})
+    edit |> form("#payment-form") |> render_submit()
+
+    assert has_element?(edit, "[role=alert]", "Select a customer for this bank payment")
+    assert Finance.get_canonical_payment!(payment.id, ctx.opts).customer_id == ctx.customer.id
+  end
+
   test "changing the customer on edit keeps boolean and numeric payment dimensions", ctx do
     for {key, type} <- [{"taxable", :boolean}, {"hours", :number}, {"units", :number}] do
       Ledger.create_dimension_definition!(

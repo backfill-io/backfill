@@ -20,6 +20,7 @@ defmodule Backfill.Provenance.PaymentApplication do
 
   alias Backfill.Canonical.Payment, as: CanonicalPayment
   alias Backfill.Domains.Document
+  alias Backfill.Finance.PaymentReceipts
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Policies.PaymentPack
@@ -39,7 +40,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Provenance.Codecs.Payment, as: PaymentCodec
   alias Backfill.Provenance.Specs.Payment, as: PaymentSpec
   alias Backfill.Repo
-  alias Backfill.Resources.{CanonicalVersion, DocumentEdge, Tenant}
+  alias Backfill.Resources.{DocumentEdge, Tenant}
   alias Backfill.Resources.Finance.{Invoice, Payment}
 
   @behaviour ResourceAtomicCompanion
@@ -149,7 +150,6 @@ defmodule Backfill.Provenance.PaymentApplication do
          existing <- lock_payment_edges(context.tenant_id, payment),
          :ok <- validate_locked_payment_edges(existing, desired, impacted_ids),
          :ok <- validate_invoice_customers(payload, desired, invoices),
-         :ok <- check_bank_application(context, payment),
          :ok <- check_receipt(context, payment, payload),
          :ok <-
            SettlementValidation.allocation_units(
@@ -506,81 +506,11 @@ defmodule Backfill.Provenance.PaymentApplication do
     end
   end
 
-  defp check_bank_application(
-         %{group_kind: kind},
-         %Payment{source_system: "bank_transaction", status: :completed} = payment
-       )
+  defp check_receipt(%{group_kind: kind}, %Payment{status: :completed} = payment, payload)
        when kind in [:ui, :api, :mcp],
-       do: Backfill.FinancialProposals.Payment.check_bank_application(payment)
-
-  defp check_bank_application(_context, _payment), do: :ok
-
-  # Manual entries and bank matches have different command IDs and may lock
-  # different invoices. Serialize them by receipt, then read the winner's
-  # committed payment in a separate statement. Accepted retries bypass this
-  # companion. External webhook ingestion keeps its own identity rules.
-  defp check_receipt(
-         %{group_kind: kind},
-         %Payment{status: :completed, customer_id: customer, deposit_account_id: account} =
-           payment,
-         payload
-       )
-       when kind in [:ui, :api, :mcp] and not is_nil(customer) and not is_nil(account) do
-    date = DateTime.to_date(payment.occurred_at)
-    start = DateTime.new!(date, ~T[00:00:00])
-    cutoff = DateTime.add(start, 1, :day)
-    amount = Decimal.normalize(payment.amount)
-
-    Repo.advisory_xact_lock(
-      payment.tenant_id,
-      {:receipt, customer, account, date, payment.currency, amount}
-    )
-
-    # Two different references distinguish equal-value receipts. A missing
-    # reference (including on older bank matches) requires review.
-    reference = receipt_reference(payload["reference_number"])
-    references = other_receipt_references(payment, start, cutoff)
-
-    if Enum.any?(references, &(is_nil(reference) or receipt_reference(&1) in [nil, reference])),
-      do: {:error, :duplicate_payment},
-      else: :ok
-  end
+       do: PaymentReceipts.check(payment, payload["reference_number"])
 
   defp check_receipt(_context, _payment, _payload), do: :ok
-
-  defp other_receipt_references(payment, start, cutoff) do
-    opposite_source =
-      if payment.source_system == "bank_transaction",
-        do: dynamic([other], other.source_system != "bank_transaction"),
-        else: dynamic([other], other.source_system == "bank_transaction")
-
-    Repo.all(
-      from(other in Payment,
-        left_join: head in CanonicalVersion,
-        on:
-          head.tenant_id == other.tenant_id and head.document_id == other.id and head.latest and
-            head.document_type in ["payment", "finance.payment"],
-        where: is_nil(head.id) or head.version_type != :tombstone,
-        where: other.tenant_id == ^payment.tenant_id,
-        where: ^opposite_source,
-        where: other.status == :completed,
-        where: other.customer_id == ^payment.customer_id,
-        where: other.deposit_account_id == ^payment.deposit_account_id,
-        where: other.occurred_at >= ^start and other.occurred_at < ^cutoff,
-        where: other.currency == ^payment.currency and other.amount == ^payment.amount,
-        select: head.payload["reference_number"]
-      )
-    )
-  end
-
-  defp receipt_reference(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      reference -> String.downcase(reference)
-    end
-  end
-
-  defp receipt_reference(_value), do: nil
 
   defp exact_invoice_heads(_tenant_id, invoices) when map_size(invoices) == 0, do: {:ok, %{}}
 

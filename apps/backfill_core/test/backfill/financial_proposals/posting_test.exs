@@ -8,6 +8,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Repo, TenantsFixtures}
   alias Backfill.Domains.{Banking, Finance, Ledger}
   alias Backfill.FinancialProposals.{Posting, Workspace}
+  alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, DocumentEdge}
@@ -116,14 +117,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
       # Avoid serializing the first payment on creation of the company's API connection.
       ConnectionDefaults.ensure_api_connection_id!(ctx.tenant_id)
 
-      [original, corrected] =
-        for number <- ["F-101", "F-102"] do
-          invoice = invoice_request(ctx, number)
-          {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, invoice, number)
-          draft = Finance.get_proposal!(id, ctx.opts)
-          {:ok, issued} = FinancialProposals.approve(ctx.actor, id, draft.digest)
-          payment_request(ctx, issued.result["document_id"], "invoice_id")
-        end
+      [original, corrected] = competing_receipts(ctx)
 
       issued_jobs = jobs(ctx)
       for job <- issued_jobs, do: assert(:ok = RunPoliciesWorker.perform(job))
@@ -153,6 +147,63 @@ defmodule Backfill.FinancialProposals.PostingTest do
                end)
 
       assert_pair(entry, ctx.bank, ctx.ar)
+    end
+  end
+
+  test "equal receipts into separate accounts can be previewed and applied together", ctx do
+    [bank, second] = competing_receipts(ctx)
+    [cash] = Ledger.get_account_by_slot!("cash", ctx.opts)
+    other = put_in(second, ["payload", "deposit_account_id"], cash.id)
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Separate deposits"}, "new")
+    changes = Enum.map([bank, other], &Map.delete(&1, "batch_id"))
+    assert {:ok, batch} = edit(ctx, batch, changes)
+    selection = %{"revision" => batch.revision, "ids" => Enum.map(batch.items, & &1.id)}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    command = Map.put(selection, "fingerprint", preview.fingerprint)
+    assert {:ok, result} = Workspace.execute(ctx.actor, batch.id, command, "approve")
+    assert [%{status: "applied"}, %{status: "applied"}] = result.items
+    accounts = Enum.map(Finance.list_canonical_payments!(ctx.opts), & &1.deposit_account_id)
+    assert Enum.sort(accounts) == Enum.sort([ctx.bank, cash.id])
+  end
+
+  test "a direct payment racing a Workspace receipt cannot pay a second invoice", ctx do
+    ConnectionDefaults.ensure_api_connection_id!(ctx.tenant_id)
+    [first, second] = competing_receipts(ctx)
+    {batch, request} = private_review(ctx, first)
+    target = second["payload"]["invoice_id"]
+    execute = fn -> Workspace.execute(ctx.actor, batch.id, request, "approve") end
+
+    direct = fn ->
+      PaymentWorkflow.process(
+        ctx.actor.tenant,
+        %{
+          "customer_id" => ctx.customer,
+          "amount" => "47.250",
+          "currency" => "USD",
+          "status" => "completed",
+          "occurred_at" => "2026-09-13T12:00:00Z",
+          "deposit_to_account_id" => ctx.bank,
+          "allocations" => [%{"invoice_id" => target, "amount" => "47.25"}]
+        },
+        FinancialProposals.workflow_opts(ctx.actor, :create, "direct")
+      )
+    end
+
+    assert [{:ok, %{items: [%{status: "applied"}]}}, {:error, {:processing_failed, error}}] =
+             overlap(execute, direct)
+
+    assert inspect(error) =~ "duplicate_payment"
+    assert [_] = Finance.list_canonical_payments!(ctx.opts)
+    assert Finance.get_canonical_invoice!(target, ctx.opts).payment_status == :unpaid
+  end
+
+  defp competing_receipts(ctx) do
+    for number <- ["F-101", "F-102"] do
+      invoice = invoice_request(ctx, number)
+      {:ok, %{"id" => id}} = FinancialProposals.submit_external(ctx.client, invoice, number)
+      draft = Finance.get_proposal!(id, ctx.opts)
+      {:ok, issued} = FinancialProposals.approve(ctx.actor, id, draft.digest)
+      payment_request(ctx, issued.result["document_id"], "invoice_id")
     end
   end
 

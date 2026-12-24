@@ -123,7 +123,13 @@ defmodule Backfill.FinancialProposals.External do
   defp prepare(actor, request) do
     with {:ok, payload, result} <- build(actor, request.kind, request.payload),
          identity = identity(request.kind, payload, result),
-         :ok <- available(actor.tenant.id, request.kind, identity, request.file.sha256, nil) do
+         :ok <-
+           available(
+             actor.tenant.id,
+             %{request | payload: payload},
+             identity,
+             request.file.sha256
+           ) do
       ref = Evidence.reference(request.file)
 
       attrs = %{
@@ -184,7 +190,7 @@ defmodule Backfill.FinancialProposals.External do
 
     available(
       proposal.tenant_id,
-      proposal.kind,
+      proposal,
       proposal.evidence["identity"],
       ref["sha256"],
       proposal.id
@@ -193,20 +199,10 @@ defmodule Backfill.FinancialProposals.External do
 
   def check_reopen(_, _), do: :ok
 
-  defp available(tenant_id, kind, identity, file_hash, ignored_id) do
+  defp available(tenant_id, %{kind: kind} = request, identity, file_hash, ignored_id \\ nil) do
     :ok = Repo.advisory_xact_lock(tenant_id, identity)
-    match = dynamic([p], fragment("?->>'identity' = ?", p.evidence, ^identity))
-
-    # A single PDF represents one issued invoice even if extraction misreads
-    # the number. A bank screenshot, by contrast, can contain several deposits.
-    match =
-      if kind == :invoice_import do
-        InvoicePDF.lock!(tenant_id, file_hash)
-        pdf = InvoicePDF.matches(file_hash)
-        dynamic([p], ^match or ^pdf)
-      else
-        match
-      end
+    same_identity = dynamic([p], fragment("?->>'identity' = ?", p.evidence, ^identity))
+    match = same_event(tenant_id, request, same_identity, file_hash)
 
     query =
       from(p in Proposal,
@@ -226,6 +222,20 @@ defmodule Backfill.FinancialProposals.External do
     else
       :ok
     end
+  end
+
+  # A single PDF represents one issued invoice even if extraction misreads the number.
+  defp same_event(tenant_id, %{kind: :invoice_import}, same_identity, file_hash) do
+    InvoicePDF.lock!(tenant_id, file_hash)
+    pdf = InvoicePDF.matches(file_hash)
+    dynamic([p], ^same_identity or ^pdf)
+  end
+
+  # One screenshot can contain several deposits. Keep the original stored
+  # identity so older drafts still participate and compare the account separately.
+  defp same_event(_, %{kind: :payment, payload: payload}, same_identity, _) do
+    account = payload["deposit_account_id"]
+    dynamic([p], ^same_identity and fragment("?->>'deposit_account_id' = ?", p.payload, ^account))
   end
 
   # Nobody else can see or dismiss a private operator draft. Once its owner

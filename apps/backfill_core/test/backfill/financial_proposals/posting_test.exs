@@ -289,6 +289,79 @@ defmodule Backfill.FinancialProposals.PostingTest do
     end
   end
 
+  test "failed posting is visible until a successful retry", ctx do
+    {batch, request} = private_review(ctx, invoice_request(ctx))
+    assert {:ok, _} = Workspace.execute(ctx.actor, batch.id, request, "issue")
+    [job] = jobs(ctx)
+    required = require_invoice_region(ctx)
+
+    assert {:error, {:policy_execution_failed, _}} = RunPoliciesWorker.perform(job)
+    assert {:ok, %{items: [failed]}} = Workspace.show(ctx.actor, batch.id)
+    assert failed.status == "applied"
+    assert failed.message =~ "Posting failed"
+    refute failed.message =~ "Reload after processing"
+
+    Ledger.deactivate_dimension_definition!(required, tenant: ctx.tenant_id, authorize?: false)
+    assert :ok = RunPoliciesWorker.perform(job)
+    assert {:ok, %{items: [posted]}} = Workspace.show(ctx.actor, batch.id)
+    assert posted.message =~ "match the preview"
+  end
+
+  test "a posted invoice cannot hide its newer unprocessed or failed revision", ctx do
+    {batch, request} = private_review(ctx, invoice_request(ctx))
+    assert {:ok, %{items: [invoice]}} = Workspace.execute(ctx.actor, batch.id, request, "issue")
+    [original] = jobs(ctx)
+    assert :ok = RunPoliciesWorker.perform(original)
+
+    # Applying a payment saves a paid revision before its policy job runs.
+    payment = payment_request(ctx, invoice.document_id, "invoice_id")
+
+    {:ok, draft} =
+      FinancialProposals.submit(ctx.actor, :record_payment, payment["payload"],
+        idempotency_key: "receipt"
+      )
+
+    assert {:ok, _} = FinancialProposals.approve(ctx.actor, draft.id, draft.digest)
+    assert {:ok, %{items: [processing]}} = Workspace.show(ctx.actor, batch.id)
+    assert processing.message =~ "An earlier version remains posted"
+    refute processing.message =~ "match the preview"
+
+    require_invoice_region(ctx)
+    latest = Enum.find(jobs(ctx) -- [original], &(&1.meta["document_type"] == "finance.invoice"))
+    assert {:error, {:policy_execution_failed, _}} = RunPoliciesWorker.perform(latest)
+    assert {:ok, %{items: [failed]}} = Workspace.show(ctx.actor, batch.id)
+    assert failed.message =~ "Posting failed"
+    assert failed.message =~ "An earlier version remains posted"
+    refute failed.message =~ "match the preview"
+  end
+
+  defp require_invoice_region(ctx) do
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant_id, key: "region", label: "Region", required_scopes: ["invoice"]},
+      tenant: ctx.tenant_id,
+      authorize?: false
+    )
+  end
+
+  test "manual journal receipts compare the posted entry directly", ctx do
+    change = %{
+      "action" => "create_journal",
+      "payload" => %{
+        "entry_date" => "2026-09-15",
+        "currency" => "USD",
+        "memo" => "Freight",
+        "lines" => [
+          %{"account_id" => ctx.bank, "debit_amount" => "47.25"},
+          %{"account_id" => ctx.income, "credit_amount" => "47.25"}
+        ]
+      }
+    }
+
+    {batch, request} = private_review(ctx, change)
+    assert {:ok, %{items: [journal]}} = Workspace.execute(ctx.actor, batch.id, request, "post")
+    assert journal.message =~ "match the preview"
+  end
+
   test "reloading after policy jobs compares posted lines with the approved forecast", ctx do
     {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
     issue = Map.delete(invoice_request(ctx), "batch_id")

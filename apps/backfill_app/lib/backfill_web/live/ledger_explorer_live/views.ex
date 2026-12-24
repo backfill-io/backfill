@@ -18,6 +18,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.LedgerExplorerLive.EntryForm
+  alias BackfillWeb.LedgerExplorerLive.PolicyReview
   alias BackfillWeb.LedgerExplorerLive.TrialBalance, as: TrialBalanceView
 
   # ============================================================================
@@ -40,6 +41,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         >
           <%= if @modal.can_override do %>
             <.form id="period-unlock-form" for={%{}} as={:period_unlock} phx-submit="unlock_period_entry">
+              <input :if={@modal.action == :approve_policy_draft} type="hidden"
+                name="period_unlock[review_token]" value={@modal.review["token"]} />
               <label for="closing-date-password" class="block text-sm font-medium text-base-content/70 mb-1">
                 Closing-Date Password
               </label>
@@ -658,7 +661,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
             on_toggle_expand="toggle_detail_expand"
           >
             <:actions>
-              <%= if @selected_entry.status == :draft do %>
+              <%= if @selected_entry.status == :draft and @selected_entry.lineage_kind != :policy_run do %>
                 <button
                   phx-click="delete_entry"
                   phx-value-id={@selected_entry.id}
@@ -681,7 +684,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                   Post
                 </button>
               <% end %>
-              <%= if @selected_entry.status == :posted do %>
+              <%= if @selected_entry.status == :posted and @selected_entry.lineage_kind != :policy_run do %>
                 <button
                   phx-click="reverse_entry"
                   phx-value-id={@selected_entry.id}
@@ -692,19 +695,33 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                 </button>
               <% end %>
               <.link
+                :if={@selected_entry.status != :draft or @selected_entry.lineage_kind != :policy_run}
                 patch={~p"/ledger/entries/#{@selected_entry.id}/duplicate?#{@entry_params}"}
                 class="btn btn-ghost btn-sm"
               >
                 <.icon name="hero-document-duplicate" class="size-4" /> Duplicate
               </.link>
             </:actions>
-            <.entry_detail_content
-              entry={@selected_entry}
-              source_document={@selected_entry_source}
-              tenant={@tenant}
-              editing_memo={@editing_memo}
-              books_closed_through={@books_closed_through}
-            />
+            <%= case @policy_review do %>
+              <% {:ok, review} -> %>
+                <PolicyReview.details
+                  review={review}
+                  selected_id={@selected_entry.id}
+                  source_document={@selected_entry_source}
+                  currency={review.entry.functional_currency || @tenant.functional_currency}
+                />
+              <% notice -> %>
+                <p :if={notice} class="px-6 pt-5 text-sm text-base-content/70" role="status">
+                  {notice}
+                </p>
+                <.entry_detail_content
+                  entry={@selected_entry}
+                  source_document={@selected_entry_source}
+                  tenant={@tenant}
+                  editing_memo={@editing_memo}
+                  books_closed_through={@books_closed_through}
+                />
+            <% end %>
           </DetailPane.detail_pane>
         <% end %>
       <% end %>
@@ -766,7 +783,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         {format_amount(@totals.credit)}
       </td>
       <td class="px-4 py-3">
-        <.status_badge status={@entry.status} />
+        <%= if @entry.status == :draft and @entry.lineage_kind == :policy_run do %>
+          <span class="px-2 py-0.5 text-xs font-medium rounded bg-warning/20 text-warning">Needs approval</span>
+        <% else %>
+          <.status_badge status={@entry.status} />
+        <% end %>
       </td>
     </tr>
     """
@@ -1202,7 +1223,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       <div class="bg-base-200/30 rounded-lg border border-neutral p-4">
         <div class="flex items-center justify-between mb-2">
           <h3 class="text-sm font-medium text-base-content">Memo</h3>
-          <%= if not @editing_memo do %>
+          <%= if not @editing_memo and @entry.lineage_kind != :policy_run do %>
             <button phx-click="edit_memo" class="btn btn-ghost btn-xs gap-1">
               <.icon name="hero-pencil" class="size-3" />
               {if @entry.memo, do: "Edit", else: "Add"}

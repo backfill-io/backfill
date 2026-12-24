@@ -24,6 +24,7 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
   alias Backfill.Provenance.Digest
   alias Backfill.TokenSalts
   alias BackfillWeb.LedgerExplorerLive.Data
+  alias BackfillWeb.LedgerExplorerLive.PolicyReview
 
   @form_command_max_age 86_400
 
@@ -527,9 +528,10 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
     end
   end
 
-  def handle_unlock_period_entry(%{"period_unlock" => %{"password" => password}}, socket) do
-    case socket.assigns[:period_unlock_modal] do
-      %{action: :save_entry, params: params, can_override: true} ->
+  def handle_unlock_period_entry(%{"period_unlock" => %{"password" => password} = unlock}, socket)
+      when is_binary(password) do
+    case {socket.assigns[:period_unlock_modal], Map.fetch(unlock, "review_token")} do
+      {%{action: :save_entry, params: params, can_override: true}, :error} ->
         socket =
           socket
           |> assign(:period_unlock_modal, nil)
@@ -539,11 +541,16 @@ defmodule BackfillWeb.LedgerExplorerLive.EntryForm do
         |> Map.put("period_unlock_password", password)
         |> handle_save_entry(socket)
 
-      %{action: :post_entry, entry_id: entry_id, can_override: true} ->
+      {%{action: :post_entry, entry_id: entry_id, can_override: true}, :error} ->
         handle_unlock_period_post(entry_id, password, socket)
 
+      {%{action: :approve_policy_draft, review: %{"token" => token} = review, can_override: true},
+       {:ok, token}} ->
+        PolicyReview.approve(socket, review, password)
+
       _ ->
-        {:noreply, put_flash(socket, :error, "No locked-period entry is pending.")}
+        {:noreply,
+         put_flash(socket, :error, "Review the current entry before unlocking the period.")}
     end
   end
 

@@ -4,8 +4,8 @@ defmodule Backfill.FinancialProposals.Workspace.Store do
   @moduledoc false
 
   import Ecto.Query
-  alias Backfill.{FinancialProposals, Repo}
   alias Backfill.Accounts.User
+  alias Backfill.{FinancialProposals, Repo}
   alias Backfill.FinancialProposals.ReviewAccess
   alias Backfill.Resources.Finance.Proposal
 

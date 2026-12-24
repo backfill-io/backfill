@@ -53,9 +53,7 @@ defmodule Backfill.Accounts.TOTP do
         end
 
       with {:ok, updated} <- locked |> Ecto.Changeset.change(attrs) |> Repo.update() do
-        # A later device rotation can return totp_enabled to its previous value.
-        # Invalidate tokens under the same user lock used by operator sign-in.
-        if updated.totp_enabled != locked.totp_enabled, do: OperatorSession.revoke_all(updated)
+        OperatorSession.revoke_on_mfa_change(locked, updated)
         {:ok, updated}
       end
     else

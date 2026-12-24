@@ -365,7 +365,7 @@ defmodule Backfill.Accounts do
   def update_user_totp_status(%User{} = user, enabled) when is_boolean(enabled) do
     Repo.transact(fn ->
       with {:ok, updated} <- user |> User.totp_changeset(enabled) |> Repo.update() do
-        if updated.totp_enabled != user.totp_enabled, do: OperatorSession.revoke_all(updated)
+        OperatorSession.revoke_on_mfa_change(user, updated)
         {:ok, updated}
       end
     end)

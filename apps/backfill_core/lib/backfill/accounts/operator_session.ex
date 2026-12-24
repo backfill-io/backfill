@@ -125,9 +125,14 @@ defmodule Backfill.Accounts.OperatorSession do
     end
   end
 
-  @doc "Revoke review sessions in the same transaction as a change to the user's MFA."
-  def revoke_all(%User{id: user_id}) do
-    Repo.delete_all(from(t in sessions(), where: t.user_id == ^user_id))
+  @doc "Revoke review sessions under the same user lock as the MFA change and sign-in."
+  def revoke_on_mfa_change(%User{id: id} = previous, %User{id: id} = updated) do
+    # Device rotation can return totp_enabled to its previous value. Advancing
+    # the replay counter during normal verification should preserve sessions.
+    if previous.totp_enabled != updated.totp_enabled do
+      Repo.delete_all(from(t in sessions(), where: t.user_id == ^id))
+    end
+
     :ok
   end
 

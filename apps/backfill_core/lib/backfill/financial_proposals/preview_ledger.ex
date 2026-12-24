@@ -57,6 +57,18 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
     end
   end
 
+  @doc "Check the payment policy for an Inbox receipt without requiring a Workspace selection."
+  def check_payment(tenant, %{kind: :payment, payload: input} = proposal) do
+    with {:ok, date} <- Date.from_iso8601(input["payment_date"]),
+         {:ok, _, _, forecast, _} <- prepare(tenant, proposal, date),
+         {:ok, _lines} <- forecast.() do
+      :ok
+    else
+      {:error, :invalid_dimensions} = error -> error
+      _ -> {:error, :invalid_payment}
+    end
+  end
+
   defp prepare(tenant, proposal, date) do
     version = %{
       id: proposal.id,
@@ -93,6 +105,7 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
           "status" => "completed"
         }
 
+        version = %{version | currency: input["currency"] || version.currency}
         policy(tenant, version, "payment", PaymentPack, payload, input["amount"])
     end
   end
@@ -128,11 +141,21 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
   end
 
   defp run_policy(module, version, tenant, mode, config) do
-    case Execution.run(module, version, tenant, mode, config) do
-      {:ok, %{lines: [_ | _] = lines}} -> {:ok, lines}
+    # Draft generation only warns about missing dimensions. A reviewer cannot
+    # repair immutable policy lines, so enforce the posting rules before settlement.
+    with {:ok, %{lines: [_ | _] = lines}} <- Execution.run(module, version, tenant, mode, config),
+         :ok <- check_dimensions(mode, lines, version.document_type, config) do
+      {:ok, lines}
+    else
+      {:error, %{type: :dimension_validation}} -> {:error, :invalid_dimensions}
       _ -> {:error, :policy_execution_failed}
     end
   end
+
+  defp check_dimensions(:auto_post, _, _, _), do: :ok
+
+  defp check_dimensions(:require_approval, lines, type, config),
+    do: Execution.validate_draft_dimensions(lines, type, config)
 
   # A payment settles the invoice immediately. Its journal is a separate
   # decision governed by the resolved policy, including any policy override.

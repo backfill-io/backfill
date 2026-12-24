@@ -385,6 +385,33 @@ defmodule Backfill.FinancialProposals.PostingTest do
       assert [%{id: ^id, status: :completed}] = Finance.list_canonical_payments!(ctx.opts)
     end
 
+    @tag tenant_settings: %{
+           posting_mode: :require_approval,
+           approval_settings: %{"invoice" => false}
+         }
+    test "Workspace #{kind} blocks a journal missing a required payment dimension", ctx do
+      {batch, selection} = workspace_receipt(ctx, unquote(kind))
+      assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+      request = Map.put(selection, "fingerprint", preview.fingerprint)
+
+      Ledger.create_dimension_definition!(
+        %{tenant_id: ctx.tenant_id, key: "region", label: "Region", required_scopes: ["payment"]},
+        tenant: ctx.tenant_id,
+        authorize?: false
+      )
+
+      assert {:error, :stale_proposal} = Workspace.execute(ctx.actor, batch.id, request, "apply")
+
+      assert {:ok, %{ready: false, items: [invoice, receipt]}} =
+               Workspace.preview(ctx.actor, batch.id, selection)
+
+      assert invoice.blockers == []
+      assert :invalid_dimensions in receipt.blockers
+      assert Finance.list_canonical_invoices!(ctx.opts) == []
+      assert Finance.list_canonical_payments!(ctx.opts) == []
+      assert jobs(ctx) == []
+    end
+
     @tag tenant_settings: %{posting_mode: :require_approval}
     test "Workspace #{kind} cannot settle an invoice awaiting company approval", ctx do
       {batch, selection} = workspace_receipt(ctx, unquote(kind))

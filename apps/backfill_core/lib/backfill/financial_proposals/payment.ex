@@ -8,7 +8,7 @@ defmodule Backfill.FinancialProposals.Payment do
   import Ecto.Query
 
   alias Backfill.Domains.{Finance, Ledger}
-  alias Backfill.FinancialProposals.Submitter
+  alias Backfill.FinancialProposals.{Preview, Submitter}
   alias Backfill.Inbound.Finance.PaymentWorkflow
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{BankAccount, BankTransaction}
@@ -33,7 +33,8 @@ defmodule Backfill.FinancialProposals.Payment do
 
     with {:ok, invoice} <- valid_payment(actor, input, :commit),
          :ok <- check_evidence_credit(proposal, actor, invoice.customer_id),
-         true <- digest(invoice_summary(invoice)) == proposal.result["invoice_digest"] do
+         true <- digest(invoice_summary(invoice)) == proposal.result["invoice_digest"],
+         :ok <- Preview.Ledger.check_payment(actor.tenant, proposal) do
       occurred_at = input["payment_date"] <> "T00:00:00Z"
 
       payload = %{

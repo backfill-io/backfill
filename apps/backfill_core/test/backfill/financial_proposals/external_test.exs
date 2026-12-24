@@ -222,6 +222,22 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert financial_state(ctx) == before
   end
 
+  test "Inbox skips settlement when a required dimension would prevent journal approval", ctx do
+    payment = stage!(ctx, request(ctx, :payment))
+    require_approval!(ctx)
+
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant.id, key: "region", label: "Region", required_scopes: ["all"]},
+      tenant: ctx.tenant.id,
+      authorize?: false
+    )
+
+    before = financial_state(ctx)
+    assert {:error, :invalid_dimensions} = approve(ctx, payment)
+    assert financial_state(ctx) == before
+    assert_pending(ctx, payment)
+  end
+
   test "manual payment approval checks the digest and cannot approve the journal", ctx do
     input = request(ctx, :payment)["payload"]
 

@@ -532,6 +532,10 @@ defmodule Backfill.FinancialProposals do
   def error_message(:invoice_not_ready),
     do: "Import and approve the linked invoice before recording this payment."
 
+  def error_message(:invalid_dimensions),
+    do:
+      "The journal needs valid reporting dimensions. Check the company’s dimension requirements before recording the payment."
+
   def error_message(:invalid_selection),
     do: "Select up to 100 open invoice and payment proposals."
 

@@ -198,7 +198,7 @@ defmodule Backfill.FinancialProposals.Preview.References do
 
     with %Proposal{} <- parent,
          true <- parent.digest == FinancialProposals.digest(parent.payload),
-         true <- is_nil(p.result["parent_digest"]) or parent.digest == p.result["parent_digest"] do
+         true <- p.kind == :bank_deposit or Deposit.linked?(p, parent) do
       input = parent.payload
       # Bind the invoice facts the reviewer saw across import, never an arbitrary
       # newly created invoice with the same total.

@@ -159,6 +159,13 @@ defmodule Backfill.FinancialProposals.Deposit do
   defp link(input, id),
     do: input |> Map.delete("invoice_proposal_id") |> Map.put("invoice_id", id)
 
+  # The invoice payload binds the customer ID. Its displayed name is stored
+  # separately, so it must match the receipt at preview and execution too.
+  def linked?(receipt, parent) do
+    receipt.result["parent_digest"] == parent.digest and
+      receipt.result["customer_name"] == parent.result["customer_name"]
+  end
+
   defp resolve(%{payload: %{"invoice_id" => _}} = proposal, _actor), do: {:ok, proposal}
 
   defp resolve(proposal, actor) do
@@ -166,7 +173,7 @@ defmodule Backfill.FinancialProposals.Deposit do
       parent(actor.tenant.id, proposal.api_client_id, proposal.payload["invoice_proposal_id"])
 
     with %Proposal{status: :complete} <- parent,
-         true <- parent.digest == proposal.result["parent_digest"],
+         true <- linked?(proposal, parent),
          true <- parent.digest == FinancialProposals.digest(parent.payload),
          input = link(proposal.payload, parent.result["document_id"]),
          {:ok, invoice} <-

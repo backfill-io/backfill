@@ -115,6 +115,20 @@ defmodule Backfill.FinancialProposals.PreviewTest do
     assert two.blockers == [:conflicting_selection]
   end
 
+  test "a receipt with a stale customer name blocks preview before and after import", ctx do
+    invoice = invoice(ctx)
+    receipt = payment(ctx, invoice)
+    stale = %{receipt | result: Map.put(receipt.result, "customer_name", "Former name")}
+
+    assert {:ok, %{ready?: false, items: [_, %{blockers: [:stale_invoice_dependency]}]}} =
+             Preview.build(ctx.actor, [invoice, stale])
+
+    assert {:ok, _} = FinancialProposals.approve(ctx.actor, invoice.id, invoice.digest)
+
+    assert {:ok, %{ready?: false, items: [%{blockers: [:stale_invoice_dependency]}]}} =
+             Preview.build(ctx.actor, [stale])
+  end
+
   test "a matching bank credit holds a screenshot-backed receipt", ctx do
     invoice = invoice(ctx)
     receipt = payment(ctx, invoice)

@@ -387,6 +387,38 @@ defmodule Backfill.FinancialProposals.PostingTest do
     assert {:error, _} = edit(ctx, posted, [assign])
   end
 
+  test "a revenue edit after a customer rename keeps the invoice and receipt in sync", ctx do
+    {:ok, invoice} = FinancialProposals.submit_external(ctx.client, invoice_request(ctx), "issue")
+    receipt = payment_request(ctx, invoice["id"])
+    {:ok, payment} = FinancialProposals.submit_external(ctx.client, receipt, "receive")
+    ids = [invoice["id"], payment["id"]]
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Sales"}, "create")
+    {:ok, batch} = edit(ctx, batch, Enum.map(ids, &%{"action" => "include", "id" => &1}))
+
+    customer = Finance.get_canonical_customer!(ctx.customer, ctx.opts)
+    Ash.update!(customer, %{name: "New name"}, [action: :update] ++ ctx.opts)
+    [revenue] = Ledger.get_account_by_slot!("revenue", ctx.opts)
+
+    change = %{
+      "action" => "set_invoice_accounts",
+      "id" => invoice["id"],
+      "account_ids" => [revenue.id]
+    }
+
+    {:ok, batch} = edit(ctx, batch, [change])
+    assert Enum.map(batch.items, & &1.customer_name) == ["New name", "New name"]
+
+    selection = %{"revision" => batch.revision, "ids" => ids}
+    assert {:ok, %{ready: true} = preview} = Workspace.preview(ctx.actor, batch.id, selection)
+    command = Map.put(selection, "fingerprint", preview.fingerprint)
+    assert {:ok, result} = Workspace.execute(ctx.actor, batch.id, command, "execute")
+
+    assert [%{status: "applied", document_id: inv}, %{status: "applied", document_id: deposit}] =
+             result.items
+
+    assert_paid(ctx, {inv, deposit})
+  end
+
   test "invalid account changes roll back the whole edit and preserve the original preview",
        ctx do
     [revenue] = Ledger.get_account_by_slot!("revenue", ctx.opts)

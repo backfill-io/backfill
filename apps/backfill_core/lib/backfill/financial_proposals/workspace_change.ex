@@ -175,7 +175,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
          attrs = %{payload: payload, digest: FinancialProposals.digest(payload), result: result},
          {:ok, updated} <- Finance.update_proposal(p, attrs, FinancialProposals.opts(actor)),
          :ok <- update_review_digest(actor, p, updated.digest) do
-      rebind_receipts(actor, items, p, updated.digest)
+      rebind_receipts(actor, items, p, updated)
     end
   end
 
@@ -197,16 +197,21 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
 
   # A receipt in this same locked review can follow an account-only edit.
   # Never refresh an already stale link or reach into a different batch.
-  defp rebind_receipts(actor, items, invoice, digest) do
+  defp rebind_receipts(actor, items, invoice, updated) do
+    link = %{
+      "parent_digest" => updated.digest,
+      "customer_name" => updated.result["customer_name"]
+    }
+
     items
     |> Enum.filter(
       &(&1.status == :draft and &1.kind == :payment and
           &1.payload["invoice_proposal_id"] == invoice.id)
     )
     |> Enum.reduce_while(:ok, fn payment, :ok ->
-      attrs = %{result: Map.put(payment.result, "parent_digest", digest)}
+      attrs = %{result: Map.merge(payment.result, link)}
 
-      with true <- payment.result["parent_digest"] == invoice.digest,
+      with true <- Deposit.linked?(payment, invoice),
            {:ok, _} <- Finance.update_proposal(payment, attrs, FinancialProposals.opts(actor)) do
         {:cont, :ok}
       else

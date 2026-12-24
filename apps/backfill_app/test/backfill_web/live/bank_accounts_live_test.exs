@@ -12,7 +12,7 @@ defmodule BackfillWeb.BankAccountsLiveTest do
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Platform
   alias Backfill.Inbound.Finance.{ExpenseWorkflow, InvoiceWorkflow, VendorBillWorkflow}
-  alias Backfill.Matching.BillMatcher
+  alias Backfill.Matching.{BillMatcher, InvoiceMatcher}
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Provenance.BankTransactionMutationAttempt
   alias Backfill.Repo
@@ -1167,6 +1167,43 @@ defmodule BackfillWeb.BankAccountsLiveTest do
       assert Enum.any?(attempt.authority["state"]["resource_heads"], fn head ->
                head["document_id"] == invoice.id and is_binary(head["content_hash"])
              end)
+    end
+
+    test "matching a second deposit displays and allocates only the remaining balance",
+         %{conn: conn, tenant: tenant} = context do
+      actor = conn.assigns.actor
+      invoice = create_invoice!(tenant, actor, context.revenue_gl_account.id, Decimal.new("100"))
+
+      [first, second] =
+        for amount <- ["40", "60"] do
+          {:ok, transaction: deposit} =
+            context
+            |> Map.put(:transaction_categorization, nil)
+            |> Map.put(:bank_transaction_attrs, %{amount: Decimal.new(amount)})
+            |> create_bank_transaction()
+
+          deposit
+        end
+
+      assert {:ok, _} =
+               InvoiceMatcher.link_to_invoice(first, tenant, %{invoice.id => first.amount},
+                 actor: actor
+               )
+
+      {:ok, view, _html} =
+        live(conn, ~p"/banking/#{context.bank_account.id}/transactions/#{second.id}")
+
+      view |> render_hook("update_categorize_form", %{"transaction_type" => "invoice_payment"})
+      assert has_element?(view, "#detail-pane tr td.font-mono", "$60.00")
+
+      view |> element("input[phx-value-source-id='#{invoice.id}']") |> render_click()
+      allocations = :sys.get_state(view.pid).socket.assigns.invoice_allocations
+      assert Decimal.eq?(allocations[invoice.id], second.amount)
+
+      assert view |> render_hook("post_transaction", %{"id" => second.id}) =~
+               "Payment recorded and invoices updated"
+
+      assert TenantRecords.get!(tenant.id, Invoice, invoice.id).payment_status == :paid
     end
 
     test "closing categorization cannot carry an invoice selection to another transaction",

@@ -227,6 +227,71 @@ defmodule Backfill.DimensionValidatorTest do
   end
 
   describe "validate_snapshot/4" do
+    test "canonical and short document names enforce the same live and captured requirements",
+         %{tenant: tenant, required_dim: required} do
+      for scope <- ["invoice", "finance.invoice"] do
+        expected = {:error, [{:missing_required, "cost_center"}]}
+        assert DimensionValidator.validate_for_posting(tenant.id, scope, %{}) == expected
+        assert DimensionValidator.validate_snapshot([required], scope, %{}) == expected
+
+        assert ["cost_center"] =
+                 DimensionValidator.find_missing_required_for_scope(tenant.id, scope, %{})
+
+        dimensions = %{"cost_center" => "cc-100"}
+        assert :ok = DimensionValidator.validate_for_posting(tenant.id, scope, dimensions)
+        assert :ok = DimensionValidator.validate_snapshot([required], scope, dimensions)
+      end
+    end
+
+    test "blank dimensions cannot satisfy a requirement, while false and zero can" do
+      definitions = [
+        %{key: "region", type: :string, required_scopes: ["all"]},
+        %{key: "taxable", type: :boolean, required_scopes: ["all"]},
+        %{key: "units", type: :number, required_scopes: ["all"]}
+      ]
+
+      assert {:error, [{:missing_required, "region"}]} =
+               DimensionValidator.validate_snapshot(definitions, "finance.invoice", %{
+                 "region" => "  ",
+                 "taxable" => false,
+                 "units" => 0
+               })
+    end
+
+    test "all scopes apply independently of payment-specific requirements" do
+      definitions = [
+        %{"key" => "department", "type" => :string, "required_scopes" => ["all"]},
+        %{key: "project", type: :string, required_scopes: ["finance.payment"]}
+      ]
+
+      for scope <- ["payment", "finance.payment"] do
+        assert {:error, [{:missing_required, "department"}]} =
+                 DimensionValidator.validate_snapshot(definitions, scope, %{"project" => "alpha"})
+
+        assert {:warn, [{:missing_required, "project"}]} =
+                 DimensionValidator.validate_snapshot(
+                   definitions,
+                   scope,
+                   %{"department" => "ops"},
+                   mode: :warn
+                 )
+
+        assert :ok =
+                 DimensionValidator.validate_snapshot(definitions, scope, %{
+                   "department" => "ops",
+                   "project" => "alpha"
+                 })
+      end
+
+      assert {:error, [{:missing_required, "department"}]} =
+               DimensionValidator.validate_snapshot(definitions, "finance.bill_payment", %{})
+
+      assert :ok =
+               DimensionValidator.validate_snapshot(definitions, "bill_payment", %{
+                 "department" => "ops"
+               })
+    end
+
     test "validates required keys, enum values, and types from captured definitions" do
       definitions = [
         %{

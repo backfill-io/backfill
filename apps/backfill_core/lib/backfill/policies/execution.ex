@@ -91,6 +91,11 @@ defmodule Backfill.Policies.Execution do
   defp value(other, _tenant, _canonical_version, _config),
     do: {:error, {:invalid_policy_execution_result, other}}
 
+  @doc "Enforce the posting requirements that were warnings while generating a draft."
+  def validate_draft_dimensions(lines, type, config) do
+    validate_dimensions(%{lines: lines}, type, :auto_post, config)
+  end
+
   defp validate_dimensions(:no_lines, _document_type, _posting_mode, _config), do: :ok
 
   defp validate_dimensions(%{lines: lines}, document_type, posting_mode, config) do

@@ -195,6 +195,7 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
   def validate_snapshot(definitions, scope, dimensions, opts \\ [])
       when is_list(definitions) and is_binary(scope) and is_map(dimensions) do
     mode = Keyword.get(opts, :mode, :strict)
+    scope = posting_scope(scope)
     definitions_by_key = Map.new(definitions, &{snapshot_field(&1, :key), &1})
     defined_keys = MapSet.new(Map.keys(definitions_by_key))
 
@@ -204,7 +205,7 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
         definition
         |> snapshot_field(:required_scopes)
         |> List.wrap()
-        |> Enum.any?(&(to_string(&1) == scope))
+        |> Enum.any?(&(posting_scope(to_string(&1)) in [scope, "all"]))
       end)
       |> MapSet.new(&snapshot_field(&1, :key))
 
@@ -223,12 +224,16 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
   end
 
   defp load_required_definitions(tenant_id, scope, actor) do
-    Ledger.list_dimensions_required_for_scope(scope,
+    Ledger.list_dimensions_required_for_scope(posting_scope(scope),
       tenant: tenant_id,
       actor: actor,
       authorize?: false
     )
   end
+
+  # Dimension definitions use short names even when a canonical version uses finance.*.
+  defp posting_scope("finance." <> scope), do: scope
+  defp posting_scope(scope), do: scope
 
   defp find_unknown_keys(dimensions, defined_keys) when is_map(dimensions) do
     dimensions
@@ -237,11 +242,13 @@ defmodule Backfill.Ledger.Reports.DimensionValidator do
   end
 
   defp find_missing_required(dimensions, required_keys) when is_map(dimensions) do
-    provided_keys = MapSet.new(Map.keys(dimensions))
-
-    required_keys
-    |> MapSet.difference(provided_keys)
-    |> MapSet.to_list()
+    Enum.filter(required_keys, fn key ->
+      case Map.get(dimensions, key) do
+        nil -> true
+        value when is_binary(value) -> String.trim(value) == ""
+        _ -> false
+      end
+    end)
   end
 
   defp validate_enum_values(tenant_id, dimensions, enum_defs, actor) do

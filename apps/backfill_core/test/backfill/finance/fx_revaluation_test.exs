@@ -7,9 +7,11 @@ defmodule Backfill.Finance.FxRevaluationTest do
   @moduletag sandbox_isolation: "SERIALIZABLE"
 
   alias Ash.Resource.Info, as: ResourceInfo
+  alias Backfill.AccountsFixtures
   alias Backfill.ApiClients
   alias Backfill.Domains.{Banking, Finance, Ledger, Platform}
   alias Backfill.Finance.{FxExposures, FxRevaluation, FxRevaluationOperator}
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Money.CurrencyCapability
   alias Backfill.Notifiers.AuditNotifier
@@ -385,6 +387,20 @@ defmodule Backfill.Finance.FxRevaluationTest do
       )
 
     assert entry.status == :draft
+
+    {_, _, _, reviewer} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+    assert {:error, :unsupported_workflow} = PolicyJournalApproval.review(reviewer, entry.id)
+
+    assert {:error, :unsupported_workflow} =
+             PolicyJournalApproval.approve(reviewer, entry.id, "unreviewed")
+
+    assert Ledger.read_one_journal_entry!(entry.id, authorize?: false, tenant: tenant.id).status ==
+             :draft
+
+    assert [%{status: :pending_approval}] =
+             Ledger.list_fx_revaluation_runs!(authorize?: false, tenant: tenant.id)
+
+    refute_enqueued(worker: FxRevaluationReversalWorker, args: %{tenant_id: tenant.id})
   end
 
   test "rolls back the occurrence when reversal scheduling fails", %{

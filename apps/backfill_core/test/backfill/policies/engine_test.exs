@@ -7,9 +7,11 @@ defmodule Backfill.Policies.EngineTest do
 
   @moduletag sandbox_isolation: "REPEATABLE READ"
 
+  alias Backfill.AccountsFixtures
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Workflow
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Policies.Engine
   alias Backfill.Policies.Registry
   alias Backfill.Resources.CanonicalVersion
@@ -1413,7 +1415,7 @@ defmodule Backfill.Policies.EngineTest do
       refute Map.has_key?(policy_result, :run_id)
     end
 
-    test "creates JE for approved document when approval is required", %{tenant: tenant} do
+    test "an approved invoice still needs a human to post its policy journal", %{tenant: tenant} do
       unique = System.unique_integer([:positive])
 
       {:ok, doc} =
@@ -1435,9 +1437,20 @@ defmodule Backfill.Policies.EngineTest do
       assert [{:ok, run}] = results
       assert run.status == :completed
       assert run.journal_entry_id
+
+      {_, _, _, reviewer} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+      assert {:ok, review} = PolicyJournalApproval.review(reviewer, run.journal_entry_id)
+      assert review.entry.status == :draft
+
+      assert {:ok, posted} =
+               PolicyJournalApproval.approve(reviewer, run.journal_entry_id, review.digest)
+
+      assert posted.id == run.journal_entry_id
+      assert posted.status == :posted
+      assert posted.canonical_document_version_id == version.id
     end
 
-    test "carries the original posted entry into one approval set across a third version", %{
+    test "keeps the original run and one pending correction through a fourth version", %{
       tenant: tenant
     } do
       unique = System.unique_integer([:positive])
@@ -1465,61 +1478,74 @@ defmodule Backfill.Policies.EngineTest do
       original = Ledger.read_one_journal_entry!(first_run.journal_entry_id, tenant: tenant.id)
       assert original.status == :posted
 
-      Repo.with_tenant(tenant.id, fn ->
-        assert {1, _} =
-                 Repo.update_all(where(CanonicalVersion, id: ^first.id), set: [latest: false])
-      end)
-
       {:ok, approval_tenant} =
         Backfill.Tenants.update_tenant(auto_post_tenant, %{
           approval_settings: %{"invoice" => true}
         })
 
-      second = create_invoice_version(approval_tenant, doc, %{"approval_status" => "approved"})
-      assert {:ok, [{:ok, second_run}]} = Engine.run_for_canonical(second)
+      {corrections, fourth} =
+        Enum.map_reduce(2..4, first, fn revision, previous ->
+          Repo.with_tenant(tenant.id, fn ->
+            assert {1, _} =
+                     Repo.update_all(where(CanonicalVersion, id: ^previous.id),
+                       set: [latest: false]
+                     )
+          end)
 
-      Repo.with_tenant(tenant.id, fn ->
-        assert {1, _} =
-                 Repo.update_all(where(CanonicalVersion, id: ^second.id), set: [latest: false])
-      end)
+          version =
+            create_invoice_version(approval_tenant, doc, %{
+              "approval_status" => "approved",
+              "memo" => "Revision #{revision}"
+            })
 
-      pending_original = Ledger.read_one_journal_entry!(original.id, tenant: tenant.id)
-      old_approval_set_id = pending_original.approval_set_id
-      assert pending_original.status == :pending_reversal
-      assert is_binary(old_approval_set_id)
+          assert {:ok, [{:ok, run}]} = Engine.run_for_canonical(version)
+          pending = Ledger.read_one_journal_entry!(original.id, tenant: tenant.id)
+          assert pending.status == :pending_reversal
+          assert is_binary(pending.approval_set_id)
+          {{run, pending.approval_set_id}, version}
+        end)
 
-      third = create_invoice_version(approval_tenant, doc, %{"approval_status" => "approved"})
-      assert {:ok, [{:ok, third_run}]} = Engine.run_for_canonical(third)
-
-      carried_original = Ledger.read_one_journal_entry!(original.id, tenant: tenant.id)
-      refute carried_original.approval_set_id == old_approval_set_id
-      assert carried_original.status == :pending_reversal
-
-      new_drafts =
-        JournalEntry
-        |> Ash.Query.filter(
-          approval_set_id == ^carried_original.approval_set_id and status == :draft
-        )
-        |> Ash.read!(tenant: tenant.id, authorize?: false)
-
-      assert length(new_drafts) == 2
-      assert Enum.any?(new_drafts, &(&1.reverses_entry_id == original.id))
-      assert Enum.any?(new_drafts, &(&1.canonical_document_version_id == third.id))
-
-      old_drafts =
-        JournalEntry
-        |> Ash.Query.filter(approval_set_id == ^old_approval_set_id)
-        |> Ash.read!(tenant: tenant.id, authorize?: false)
-
-      assert Enum.all?(old_drafts, &(&1.status == :superseded))
+      assert {:ok, [{:ok, :already_processed}]} = Engine.run_for_canonical(first)
 
       assert Ash.get!(PolicyRun, first_run.id, tenant: tenant.id, authorize?: false).status ==
-               :superseded
+               :pending_reversal
 
-      assert Ash.get!(PolicyRun, second_run.id, tenant: tenant.id, authorize?: false).status ==
-               :superseded
+      assert length(Enum.uniq_by(corrections, &elem(&1, 1))) == 3
 
-      assert third_run.status == :completed
+      for {run, group} <- Enum.take(corrections, 2) do
+        assert Ash.get!(PolicyRun, run.id, tenant: tenant.id, authorize?: false).status ==
+                 :superseded
+
+        obsolete =
+          JournalEntry
+          |> Ash.Query.filter(approval_set_id == ^group)
+          |> Ash.read!(tenant: tenant.id, authorize?: false)
+
+        assert length(obsolete) == 2
+        assert Enum.all?(obsolete, &(&1.status == :superseded))
+      end
+
+      {latest_run, group} = List.last(corrections)
+      assert latest_run.status == :completed
+
+      drafts =
+        JournalEntry
+        |> Ash.Query.filter(canonical_document_id == ^doc.id and status == :draft)
+        |> Ash.read!(tenant: tenant.id, authorize?: false)
+
+      assert length(drafts) == 2
+
+      assert Enum.all?(
+               drafts,
+               &(&1.approval_set_id == group and &1.canonical_document_version_id == fourth.id)
+             )
+
+      assert Enum.any?(
+               drafts,
+               &(&1.reverses_entry_id == original.id and &1.policy_id == first_run.id)
+             )
+
+      assert Enum.any?(drafts, &(&1.id == latest_run.journal_entry_id))
     end
 
     test "creates JE for draft document when approval is NOT required" do

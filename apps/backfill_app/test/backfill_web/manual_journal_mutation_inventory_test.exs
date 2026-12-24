@@ -21,6 +21,8 @@ defmodule BackfillWeb.ManualJournalMutationInventoryTest do
     "apps/backfill_core/lib/backfill/ledger/balance_adjustment.ex" =>
       :non_claimed_resource_command_derived_effect,
     "apps/backfill_core/lib/backfill/policies/engine.ex" => :policy_resource_derived_effect,
+    "apps/backfill_core/lib/backfill/ledger/policy_journal_approval.ex" =>
+      :human_approval_of_policy_effects,
     "apps/backfill_core/lib/backfill/workers/fx_revaluation_reversal_worker.ex" =>
       :system_adjustment_derived_effect
   }

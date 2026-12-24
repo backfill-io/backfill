@@ -403,7 +403,6 @@ defmodule Backfill.Resources.Finance.InvoiceTest do
     end
 
     test "resolves customer_id from customer_name", %{tenant: tenant} do
-      # Create a customer first
       {:ok, customer} =
         Finance.create_canonical_customer(
           %{

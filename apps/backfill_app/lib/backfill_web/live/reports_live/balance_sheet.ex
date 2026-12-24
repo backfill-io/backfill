@@ -671,15 +671,11 @@ defmodule BackfillWeb.ReportsLive.BalanceSheet do
   end
 
   defp bs_filter_sections(sections, keys) do
-    Enum.flat_map(keys, fn key ->
-      case Map.get(sections, key) do
-        %{rows: rows, total: total} = section ->
-          if rows != [] or not Decimal.eq?(total, Decimal.new(0)), do: [{key, section}], else: []
-
-        _ ->
-          []
-      end
-    end)
+    for key <- keys,
+        %{rows: rows, total: total} = section <- [Map.get(sections, key)],
+        rows != [] or not Decimal.eq?(total, 0) do
+      {key, section}
+    end
   end
 
   defp bs_sum_sections(sections, keys) do

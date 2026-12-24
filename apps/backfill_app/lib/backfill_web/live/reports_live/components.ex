@@ -227,10 +227,10 @@ defmodule BackfillWeb.ReportsLive.Components do
   defp filter_params(preset, method, year) do
     %{}
     |> then(fn p ->
-      if preset not in [nil, "this_month"], do: Map.put(p, :preset, preset), else: p
+      if preset in [nil, "this_month"], do: p, else: Map.put(p, :preset, preset)
     end)
     |> then(fn p ->
-      if method not in [nil, "accrual"], do: Map.put(p, :method, method), else: p
+      if method in [nil, "accrual"], do: p, else: Map.put(p, :method, method)
     end)
     |> then(fn p ->
       if year, do: Map.put(p, :year, year), else: p

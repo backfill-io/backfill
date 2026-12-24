@@ -28,7 +28,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
   alias Backfill.Policies.Execution
 
   @active_run_statuses [:pending, :running, :completed, :pending_reversal]
-  @idempotent_run_statuses [:pending, :running, :completed, :reversed, :superseded]
+  @idempotent_run_statuses @active_run_statuses ++ [:reversed, :superseded]
   @payment_document_types ["payment", "finance.payment", "bill_payment", "finance.bill_payment"]
   @cross_document_keys ["allocations", "applications", "applied_documents", "applied_to"]
   @statuses_by_string %{
@@ -495,7 +495,10 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
         end
       end)
 
-    execute_replacement(prepared, version, bundle, policy_id, posting_mode, approval_group_ref)
+    # An outstanding reversal and its replacement still require joint approval
+    # if the company has since switched to auto-posting.
+    mode = if approval_group_ref, do: :require_approval, else: posting_mode
+    execute_replacement(prepared, version, bundle, policy_id, mode, approval_group_ref)
   end
 
   defp exact_version_run(context, version, policy_id) do
@@ -600,7 +603,6 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
         status: :pending_reversal,
         approval_group_ref: approval_ref
       })
-      |> transition_run(run, :superseded)
       |> add_approval_outcome(
         version,
         run.policy_id,

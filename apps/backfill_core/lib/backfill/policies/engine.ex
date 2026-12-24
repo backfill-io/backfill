@@ -839,8 +839,8 @@ defmodule Backfill.Policies.Engine do
       %{status: :completed} = _run ->
         {:ok, :already_processed}
 
-      %{status: status} = _run when status in [:pending, :running] ->
-        # Version already being processed
+      %{status: status} when status in [:pending, :running, :pending_reversal] ->
+        # Replaying the original must not replace its pending correction.
         {:ok, :already_processed}
 
       %{status: :failed} = failed_run ->
@@ -950,7 +950,7 @@ defmodule Backfill.Policies.Engine do
         )
 
       :pending_reversal ->
-        handle_pending_reversal_entry(journal_entry, run, canonical_version, tenant_id)
+        handle_pending_reversal_entry(journal_entry, canonical_version, tenant_id)
 
       :reversed ->
         # Guard: JE already reversed; supersede run so it doesn't stay active
@@ -1015,16 +1015,15 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  defp handle_pending_reversal_entry(journal_entry, run, canonical_version, tenant_id) do
-    # Edge case: Another version arrived while reversal pending
-    # Supersede the draft entries, carry forward original to new approval set
+  defp handle_pending_reversal_entry(journal_entry, canonical_version, tenant_id) do
+    # Only the drafts are obsolete. The original run must stay pending until
+    # approval links it to the reversal that actually posts.
     old_approval_set_id = journal_entry.approval_set_id
 
     # Find the original posted JE that this reversal targets
     original_posted_je = find_original_posted_je(journal_entry, tenant_id)
 
-    with :ok <- supersede_approval_set_drafts(old_approval_set_id, tenant_id),
-         :ok <- supersede_run(run, tenant_id) do
+    with :ok <- supersede_approval_set_drafts(old_approval_set_id, tenant_id) do
       # Create new approval set with reversal for original
       new_approval_set_id = Ecto.UUID.generate()
 
@@ -1924,7 +1923,9 @@ defmodule Backfill.Policies.Engine do
       from(r in PolicyRun,
         where:
           r.tenant_id == ^version.tenant_id and r.canonical_document_version_id == ^version.id,
-        where: r.policy_id in ^policy_ids and r.status in [:completed, :reversed, :superseded],
+        where:
+          r.policy_id in ^policy_ids and
+            r.status in [:completed, :pending_reversal, :reversed, :superseded],
         select: r.policy_id,
         distinct: true
       )

@@ -221,7 +221,41 @@ defmodule Backfill.LedgerCI.TransitionPlannerTest do
     carried = Enum.find(result.resulting_entries, &(&1.id == @entry1_id))
     assert carried.status == :pending_reversal
     assert carried.approval_group_ref == new_group
-    assert Enum.count(result.run_transitions, &(&1.to == :superseded)) == 2
+    assert Enum.count(result.run_transitions, &(&1.to == :superseded)) == 1
+    assert Enum.find(result.resulting_runs, &(&1.id == @run1_id)).status == :pending_reversal
+    assert Enum.find(result.resulting_runs, &(&1.id == @run2_id)).status == :superseded
+
+    assert {:ok, retry} =
+             plan(version(@v1_id), bundle(), [original_run, replacement_run], [
+               original,
+               draft_reversal,
+               old_replacement
+             ])
+
+    assert [%{outcome: :already_processed}] = retry.policy_outcomes
+    assert retry.entries_created == []
+    assert retry.entries_superseded == []
+  end
+
+  test "switching to auto-post cannot split an outstanding approval set" do
+    original_run = run(@run1_id, @v1_id, :pending_reversal, @entry1_id)
+    original = entry(@entry1_id, original_run, :pending_reversal, "100.00", "approval:old")
+
+    reversal =
+      entry(@entry2_id, original_run, :draft, "100.00", "approval:old",
+        reverses_entry_id: @entry1_id
+      )
+
+    assert {:ok, result} =
+             plan(version(@v3_id), bundle(), [original_run], [original, reversal])
+
+    assert [%{approval_group_ref: group}] = result.approval_outcomes
+    assert length(result.entries_created) == 2
+
+    assert Enum.all?(
+             result.entries_created,
+             &(&1.status == :draft and &1.approval_group_ref == group)
+           )
   end
 
   test "no-lines and policy failures remain explicit outcomes after lifecycle planning" do

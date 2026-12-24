@@ -707,7 +707,9 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     end)
 
     # The file cleanup is queued with the row deletion and leaves company files.
-    assert [job] = all_enqueued(worker: TenantDeletionCleanupWorker)
+    assert [job] =
+             all_enqueued(worker: TenantDeletionCleanupWorker, args: %{scope_id: ctx.tenant.id})
+
     assert :ok = TenantDeletionCleanupWorker.perform(job)
 
     for {id, key} <- before do

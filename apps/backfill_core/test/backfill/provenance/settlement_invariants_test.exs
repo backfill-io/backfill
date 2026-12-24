@@ -9,6 +9,7 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
 
   alias Backfill.Inbound.Finance.{
     BillPaymentWorkflow,
+    CreditMemoWorkflow,
     InvoiceWorkflow,
     PaymentWorkflow,
     VendorBillWorkflow
@@ -30,6 +31,7 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
   alias Backfill.Resources.Finance.{
     Account,
     BillPayment,
+    CreditMemo,
     Invoice,
     JournalEntry,
     JournalEntryLine,
@@ -523,6 +525,147 @@ defmodule Backfill.Provenance.SettlementInvariantsTest do
     check = ar_check(c, cutoff)
     assert check["status"] == "passed"
     assert Decimal.eq?(check["actual"]["unapplied_payments"], "0")
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "AR offsets only the unused approved memo at each application and withdrawal cutoff", c do
+    invoice = create_document(c, :invoice)
+    assert :ok = run_policy(head(c, invoice.id))
+    date = Enum.max([~D[2026-10-01], Date.utc_today()], Date)
+
+    memo = issue_credit_memo(c, date, "USD")
+    id = memo.id
+    # A missing posting must still fail even when aging agrees with the invoice.
+    assert ar_check(c, date)["status"] == "failed"
+    assert :ok = run_policy(head(c, id))
+
+    dated = fn action, days ->
+      at = DateTime.new!(Date.add(date, days), ~T[12:00:00.000000])
+      put_in(options(c, action, id), [:actor_provenance, :accepted_at], at)
+    end
+
+    assert {:ok, applied} =
+             CreditMemoWorkflow.apply_credit(
+               c.tenant,
+               memo,
+               %{invoice.id => "20"},
+               dated.(:apply, 1)
+             )
+
+    assert {:ok, withdrawn} =
+             CreditMemoWorkflow.unapply_credit(c.tenant, applied, invoice.id, dated.(:unapply, 2))
+
+    assert {:ok, _} =
+             CreditMemoWorkflow.apply_credit(
+               c.tenant,
+               withdrawn,
+               %{invoice.id => "30"},
+               dated.(:apply, 3)
+             )
+
+    for {days, gross, unused} <- [{0, 100, 30}, {1, 80, 10}, {2, 100, 30}, {3, 70, 0}] do
+      check = ar_check(c, Date.add(date, days))
+      assert check["status"] == "passed", inspect({days, check})
+      assert Decimal.eq?(check["actual"]["aging_total"], gross)
+      assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], unused)
+      assert Decimal.eq?(check["actual"]["net_receivables"], 70)
+    end
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "voiding a memo removes its offset without rewriting earlier balances", c do
+    date = Date.utc_today()
+    memo = issue_credit_memo(c, date, "USD")
+    assert :ok = run_policy(head(c, memo.id))
+    assert ar_check(c, date)["status"] == "passed"
+
+    tomorrow = Date.add(date, 1)
+
+    opts =
+      put_in(
+        options(c, :void, memo.id),
+        [:actor_provenance, :accepted_at],
+        DateTime.new!(tomorrow, ~T[12:00:00.000000])
+      )
+
+    assert {:ok, _} = CreditMemoWorkflow.perform_action(c.tenant, memo, :void, opts)
+    assert :ok = run_policy(head(c, memo.id))
+    assert Decimal.eq?(ar_check(c, date)["actual"]["unapplied_credit_memos"], 30)
+    check = ar_check(c, tomorrow)
+    assert check["status"] == "passed", inspect(check)
+    assert Decimal.eq?(check["actual"]["unapplied_credit_memos"], 0)
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "an unvalued foreign credit cannot offset functional AR", c do
+    date = Date.utc_today()
+    issue_credit_memo(c, date, "EUR")
+    assert ar_check(c, Date.add(date, -1))["status"] == "passed"
+    check = ar_check(c, date)
+    assert check["status"] == "failed"
+    refute check["actual"]["functional_totals_complete"]
+    assert is_nil(check["actual"]["net_receivables"])
+  end
+
+  @tag sandbox_isolation: "REPEATABLE READ"
+  test "approved memos without retained versions make the AR offset unknown", c do
+    for status <- ~w(draft pending_approval rejected approved) do
+      Backfill.FinanceFixtures.create_canonical_credit_memo!(
+        %{
+          tenant_id: c.tenant.id,
+          customer_id: c.customer.id,
+          source_system: "test",
+          source_id: Ecto.UUID.generate(),
+          status: status,
+          currency: "USD",
+          total_amount: Decimal.new(30)
+        },
+        tenant: c.tenant.id,
+        authorize?: false
+      )
+
+      check = ar_check(c, Date.utc_today())
+
+      if status == "approved" do
+        assert check["status"] == "failed"
+        refute check["actual"]["functional_totals_complete"]
+        assert is_nil(check["actual"]["net_receivables"])
+      else
+        assert check["status"] == "passed"
+      end
+    end
+  end
+
+  defp issue_credit_memo(c, date, currency) do
+    payload = %{
+      "document_number" => "AR-MEMO",
+      "customer_id" => c.customer.id,
+      "status" => "open",
+      "approval_status" => "approved",
+      "currency" => currency,
+      "total_amount" => "30",
+      "subtotal" => "30",
+      "document_date" => Date.to_iso8601(date),
+      "effective_date" => Date.to_iso8601(date),
+      "issued_at" => Date.to_iso8601(date) <> "T08:00:00Z",
+      "lines" => [
+        %{
+          "line_key" => "credit",
+          "line_ref" => "credit",
+          "line_type" => "product",
+          "account_id" => c.revenue.id,
+          "amount" => "30",
+          "quantity" => "1",
+          "unit_amount" => "30",
+          "description" => "Customer credit"
+        }
+      ]
+    }
+
+    assert {:ok, %{document_id: id}} =
+             CreditMemoWorkflow.process(c.tenant, payload, options(c, :create))
+
+    get(c, CreditMemo, id)
   end
 
   defp ar_check(c, date) do

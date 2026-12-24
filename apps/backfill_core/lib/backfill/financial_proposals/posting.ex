@@ -3,12 +3,13 @@
 defmodule Backfill.FinancialProposals.Posting do
   @moduledoc """
   Compare the signed-off accounts and amounts with current posted entries.
-  An invoice may still be waiting for company approval. A document receipt
-  can also arrive before its policy jobs create a journal.
+  Document approval, policy processing and journal approval are distinct
+  stages. Only posted lines count towards the comparison.
   """
 
   import Ecto.Query
   alias Backfill.{FinancialProposals, Repo}
+  alias Backfill.Resources.CanonicalVersion
   alias Backfill.Resources.Finance.{Invoice, JournalEntry, JournalEntryLine}
 
   def expected(impact) do
@@ -48,12 +49,31 @@ defmodule Backfill.FinancialProposals.Posting do
         )
         |> Map.new()
 
-      posted = entries(tenant_id, ids)
-      Enum.map(items, &annotate_item(&1, outcomes, invoices, posted))
+      entries = Map.merge(pending_journals(tenant_id, ids), posted_lines(tenant_id, ids))
+      Enum.map(items, &annotate_item(&1, outcomes, invoices, entries))
     end
   end
 
-  defp entries(tenant_id, ids) do
+  # Processing is asynchronous. Report a draft only once the policy has
+  # created it for the current document version, regardless of today's mode.
+  defp pending_journals(tenant_id, ids) do
+    Repo.all(
+      from(j in JournalEntry,
+        join: v in CanonicalVersion,
+        on:
+          v.tenant_id == ^tenant_id and v.id == j.canonical_document_version_id and
+            v.document_id == j.canonical_document_id and v.latest,
+        where: j.tenant_id == ^tenant_id and j.canonical_document_id in ^ids,
+        where: j.lineage_kind == :policy_run and j.status == :draft,
+        where: j.approval_status in [:draft, :pending_approval] and is_nil(j.superseded_at),
+        where: is_nil(j.reverses_entry_id) and is_nil(j.posted_at),
+        select: j.canonical_document_id
+      )
+    )
+    |> Map.new(&{&1, :awaiting_approval})
+  end
+
+  defp posted_lines(tenant_id, ids) do
     Repo.all(
       from(j in JournalEntry,
         join: l in JournalEntryLine,
@@ -75,15 +95,18 @@ defmodule Backfill.FinancialProposals.Posting do
          %{status: "applied", document_id: id, action: action} = item,
          outcomes,
          invoices,
-         posted
+         entries
        )
        when action != "categorize" do
     prefix = if action == "import_invoice", do: invoice_status(invoices[id]), else: ""
 
     message =
-      case {invoices[id], posted[id], get_in(outcomes, [item.id, "line_signature"])} do
+      case {invoices[id], entries[id], get_in(outcomes, [item.id, "line_signature"])} do
         {{:pending_approval, _}, _, _} ->
           "Company approval required before posting."
+
+        {_, :awaiting_approval, _} ->
+          "Awaiting journal approval in Ledger Explorer."
 
         {_, nil, _} ->
           "No current posted entry. Reload after processing."

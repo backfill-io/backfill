@@ -8,6 +8,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
   alias Backfill.{AccountsFixtures, Actor, FinancialProposals, Repo, TenantsFixtures}
   alias Backfill.Domains.{Banking, Finance, Ledger}
   alias Backfill.FinancialProposals.{Posting, Workspace}
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Platform.ConnectionDefaults
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion, DocumentEdge}
   alias Backfill.Test.TenantRecords
@@ -16,7 +17,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
   @moduletag production_shaped: true, tmp_dir: true
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     for {key, value} <- [storage_backend: :local, local_storage_path: dir] do
       previous = Application.fetch_env(:backfill_core, key)
       Application.put_env(:backfill_core, key, value)
@@ -32,7 +33,8 @@ defmodule Backfill.FinancialProposals.PostingTest do
     :ok = Sandbox.mode(Repo, :auto)
     on_exit(fn -> Sandbox.mode(Repo, :manual) end)
 
-    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    settings = Map.get(tags, :tenant_settings, %{})
+    tenant = TenantsFixtures.tenant_fixture(Map.put(settings, :with_default_chart, true))
     {user, _, _, actor} = AccountsFixtures.member_fixture(%{tenant: tenant})
 
     on_exit(fn ->
@@ -159,6 +161,17 @@ defmodule Backfill.FinancialProposals.PostingTest do
 
   defp competing_payments(:bank, ctx, original, corrected) do
     # A bank credit and a manually entered receipt reach different approval paths.
+    change = bank_request(ctx, original["payload"]["invoice_id"], "invoice_id")
+    {batch, request} = private_review(ctx, change)
+    payload = Map.put(corrected["payload"], "amount", "47.250")
+
+    {:ok, incoming} =
+      FinancialProposals.submit(ctx.actor, :record_payment, payload, idempotency_key: "manual")
+
+    {batch, request, incoming}
+  end
+
+  defp bank_request(ctx, id, target) do
     bank =
       Banking.create_bank_account!(
         %{
@@ -192,7 +205,7 @@ defmodule Backfill.FinancialProposals.PostingTest do
         ctx.opts
       )
 
-    change = %{
+    %{
       "action" => "apply_deposit",
       "payload" => %{
         "bank_transaction_id" => txn.id,
@@ -200,19 +213,11 @@ defmodule Backfill.FinancialProposals.PostingTest do
         "currency" => txn.currency,
         "amount" => "47.25",
         "posted_at" => "2026-09-14T01:30:00+02:00",
-        "invoice_id" => original["payload"]["invoice_id"],
+        target => id,
         "customer_id" => ctx.customer,
         "deposit_to_account_id" => ctx.bank
       }
     }
-
-    {batch, request} = private_review(ctx, change)
-    payload = Map.put(corrected["payload"], "amount", "47.250")
-
-    {:ok, incoming} =
-      FinancialProposals.submit(ctx.actor, :record_payment, payload, idempotency_key: "manual")
-
-    {batch, request, incoming}
   end
 
   defp private_review(ctx, original) do
@@ -325,6 +330,95 @@ defmodule Backfill.FinancialProposals.PostingTest do
              end)
 
     assert mismatch.message =~ "differ from the preview"
+  end
+
+  for kind <- [:payment, :bank_deposit] do
+    @tag tenant_settings: %{
+           posting_mode: :require_approval,
+           approval_settings: %{"invoice" => false}
+         }
+    test "Workspace #{kind} needs journal approval before its ledger matches the preview", ctx do
+      {batch, selection} = workspace_receipt(ctx, unquote(kind))
+      assert {:ok, preview} = Workspace.preview(ctx.actor, batch.id, selection)
+      assert preview.ready, inspect(preview.items)
+      [issue, receipt] = preview.items
+      assert issue.warnings == []
+      assert receipt.kind == unquote(kind)
+      assert :journal_approval_required in receipt.warnings
+      assert Finance.list_canonical_payments!(ctx.opts) == []
+
+      request = Map.put(selection, "fingerprint", preview.fingerprint)
+      assert {:ok, result} = Workspace.execute(ctx.actor, batch.id, request, "apply")
+
+      assert [%{status: "applied", document_id: inv}, %{status: "applied", document_id: id}] =
+               result.items
+
+      assert Enum.all?(result.items, &(&1.message =~ "Reload after processing"))
+
+      assert [%{id: ^inv, approval_status: :approved, payment_status: :paid}] =
+               Finance.list_canonical_invoices!(ctx.opts)
+
+      pending = jobs(ctx)
+      for job <- pending, do: assert(:ok = RunPoliciesWorker.perform(job))
+      assert {:ok, %{items: [issued, awaiting]}} = Workspace.show(ctx.actor, batch.id)
+      assert issued.message =~ "match the preview"
+      assert awaiting.message =~ "Awaiting journal approval"
+      refute awaiting.message =~ "match the preview"
+      assert [%{status: :draft} = draft] = payment_entries(ctx, id)
+      assert {:ok, review} = PolicyJournalApproval.review(ctx.actor, draft.id)
+      assert_pair(review.entry, ctx.bank, ctx.ar)
+
+      assert {:error, :forbidden} =
+               PolicyJournalApproval.approve(ctx.client, draft.id, review.digest)
+
+      assert {:ok, %{status: :posted, approval_status: :approved}} =
+               PolicyJournalApproval.approve(ctx.actor, draft.id, review.digest)
+
+      assert {:ok, posted} = Workspace.show(ctx.actor, batch.id)
+      assert Enum.all?(posted.items, &(&1.message =~ "match the preview"))
+      assert {:ok, ^posted} = Workspace.execute(ctx.actor, batch.id, request, "apply")
+      assert jobs(ctx) == pending
+      for job <- pending, do: assert(:ok = RunPoliciesWorker.perform(job))
+      assert [%{status: :posted} = entry] = payment_entries(ctx, id)
+      assert entry.id == draft.id
+      assert_pair(entry, ctx.bank, ctx.ar)
+      assert [%{id: ^id, status: :completed}] = Finance.list_canonical_payments!(ctx.opts)
+    end
+
+    @tag tenant_settings: %{posting_mode: :require_approval}
+    test "Workspace #{kind} cannot settle an invoice awaiting company approval", ctx do
+      {batch, selection} = workspace_receipt(ctx, unquote(kind))
+      assert {:ok, preview} = Workspace.preview(ctx.actor, batch.id, selection)
+      refute preview.ready
+      [invoice, receipt] = preview.items
+      assert :invoice_approval_required in invoice.warnings
+      assert :invoice_approval_required in receipt.blockers
+      request = Map.put(selection, "fingerprint", preview.fingerprint)
+      assert {:error, :stale_proposal} = Workspace.execute(ctx.actor, batch.id, request, "apply")
+      assert Finance.list_canonical_invoices!(ctx.opts) == []
+      assert Finance.list_canonical_payments!(ctx.opts) == []
+      assert jobs(ctx) == []
+    end
+  end
+
+  defp workspace_receipt(ctx, kind) do
+    {:ok, batch} = Workspace.create(ctx.actor, %{"title" => "Freight"}, "new")
+    {:ok, issued} = edit(ctx, batch, [Map.delete(invoice_request(ctx), "batch_id")])
+    [invoice] = issued.items
+
+    receipt =
+      case kind do
+        :payment -> Map.delete(payment_request(ctx, invoice.id), "batch_id")
+        :bank_deposit -> bank_request(ctx, invoice.id, "invoice_proposal_id")
+      end
+
+    {:ok, batch} = edit(ctx, issued, [receipt])
+    {batch, %{"revision" => batch.revision, "ids" => Enum.map(batch.items, & &1.id)}}
+  end
+
+  defp payment_entries(ctx, id) do
+    Ledger.list_journal_entries!(ctx.opts ++ [load: [:lines]])
+    |> Enum.filter(&(&1.canonical_document_id == id))
   end
 
   test "changing the revenue line invalidates approval and keeps the linked Inbox receipt payable",

@@ -9,8 +9,12 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
   alias BackfillWeb.FinancialProposals.{Cards, Details}
   alias BackfillWeb.Helpers.DimensionLoader
 
+  defguardp editable_journal?(proposal, batch_only)
+            when proposal.kind == :journal_entry and proposal.status == :draft and not batch_only
+
   @impl true
-  def update(%{selection: {event, %{id: value, transaction_id: index}}}, socket) do
+  def update(%{selection: {event, %{id: value, transaction_id: index}}}, socket)
+      when editable_journal?(socket.assigns.proposal, socket.assigns.batch_only) do
     lines =
       case line_index(index) do
         nil ->
@@ -31,6 +35,8 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
        to_form(Map.put(socket.assigns.form.params, "lines", lines), as: :entry)
      )}
   end
+
+  def update(%{selection: _}, socket), do: {:ok, socket}
 
   def update(assigns, socket) do
     socket =
@@ -78,7 +84,7 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
     <div id={@id} class="min-w-0">
       <p :if={@error} role="alert" class="px-6 py-4 text-sm text-error">{@error}</p>
       <%= if @proposal do %>
-        <%= if @proposal.kind == :journal_entry and @proposal.status == :draft and not @batch_only do %>
+        <%= if editable_journal?(@proposal, @batch_only) do %>
           <BackfillWeb.LedgerExplorerLive.Views.entry_inline_form
             panel_mode={:edit} form_id="journal-draft-editor" event_target={@myself}
             select_recipient={{__MODULE__, @id}} recover_event="validate_form"
@@ -107,6 +113,11 @@ defmodule BackfillWeb.FinancialProposals.ReviewComponent do
   @impl true
   def handle_event(_event, _params, %{assigns: %{proposal: proposal}} = socket)
       when is_nil(proposal) or proposal.status != :draft, do: {:noreply, socket}
+
+  def handle_event(event, _params, socket)
+      when event in ~w(validate_form add_line remove_line save_entry) and
+             not editable_journal?(socket.assigns.proposal, socket.assigns.batch_only),
+      do: {:noreply, socket}
 
   def handle_event("validate_form", params, socket),
     do:

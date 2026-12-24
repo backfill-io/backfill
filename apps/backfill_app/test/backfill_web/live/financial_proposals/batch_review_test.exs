@@ -231,6 +231,21 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     refute has_element?(view, "#{card} button[phx-click=approve_proposal]")
   end
 
+  test "journal editor events cannot change or interrupt a payment review", ctx do
+    payment = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
+    {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{payment.id}")
+    review = with_target(view, "[id^='inbox-draft-review-#{payment.id}-']")
+
+    for event <- ~w(add_line remove_line validate_form save_entry) do
+      render_click(review, event, %{"index" => "0", "lines" => %{"0" => %{}}})
+      assert has_element?(view, "#proposal-#{payment.id}", "Record payment")
+      refute has_element?(view, "#journal-draft-editor")
+    end
+
+    assert Finance.get_proposal!(payment.id, ctx.opts).status == :draft
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+  end
+
   test "a changed balance leaves that payment open and reports the independent success", ctx do
     stale = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
     valid = deposit(ctx, %{"invoice_id" => ctx.ar.second}, "50.00")

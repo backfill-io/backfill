@@ -18,6 +18,8 @@ defmodule Backfill.Matching.InvoiceMatcher do
   Matches are returned as suggestions - the user must confirm the link.
   """
 
+  import Ash.Expr, only: [expr: 1]
+
   alias Backfill.Finance.BankTransactionMutationService
   alias Backfill.Resources.Finance.BankTransaction
 
@@ -132,31 +134,26 @@ defmodule Backfill.Matching.InvoiceMatcher do
   end
 
   defp get_unpaid_invoices_in_range(read_opts, start_date, end_date, lower_bound, upper_bound) do
-    # Query for invoices that:
-    # 1. Have an outstanding balance
-    # 2. Were created within the date window
-    # 3. Have a total that matches our amount range
+    due = expr(balance_due || total_amount - (amount_paid || 0))
+
     query =
       Backfill.Resources.Finance.Invoice
-      |> Ash.Query.filter(
-        approval_status in ["draft", "approved"] and
-          document_date >= ^start_date and
-          document_date <= ^end_date and
-          total_amount >= ^lower_bound and
-          total_amount <= ^upper_bound
-      )
+      |> Ash.Query.filter(approval_status in [:draft, :approved])
+      |> Ash.Query.filter(is_nil(payment_status) or payment_status in [:unpaid, :partially_paid])
+      |> Ash.Query.filter(document_date >= ^start_date and document_date <= ^end_date)
+      |> Ash.Query.filter(^due > 0 and ^due >= ^lower_bound and ^due <= ^upper_bound)
       |> Ash.Query.load([:customer])
       |> Ash.Query.sort(document_date: :desc)
 
     Ash.read(query, read_opts)
   end
 
-  defp score_match(txn, invoice, tolerance) do
-    reasons = []
-    confidence = 0.0
+  defp amount_due(invoice),
+    do: invoice.balance_due || Decimal.sub(invoice.total_amount, invoice.amount_paid || 0)
 
+  defp score_match(txn, invoice, tolerance) do
     txn_amount = Decimal.abs(txn.amount)
-    invoice_amount = invoice.total_amount || invoice.outstanding_amount
+    invoice_amount = amount_due(invoice)
 
     # Exact amount match gets highest score
     amount_diff = Decimal.abs(Decimal.sub(txn_amount, invoice_amount))
@@ -166,15 +163,15 @@ defmodule Backfill.Matching.InvoiceMatcher do
       cond do
         Decimal.equal?(amount_diff, Decimal.new(0)) ->
           # Exact match
-          {confidence + 0.5, [:exact_amount | reasons]}
+          {0.5, [:exact_amount]}
 
         amount_diff_pct <= tolerance / 2 ->
           # Very close match
-          {confidence + 0.4, [:close_amount | reasons]}
+          {0.4, [:close_amount]}
 
         true ->
           # Within tolerance but not close
-          {confidence + 0.2, [:amount_in_range | reasons]}
+          {0.2, [:amount_in_range]}
       end
 
     # Date proximity scoring
@@ -183,11 +180,11 @@ defmodule Backfill.Matching.InvoiceMatcher do
 
     {confidence, reasons} =
       cond do
-        days_apart >= 0 and days_apart <= 7 ->
+        days_apart in 0..7 ->
           # Very recent invoice
           {confidence + 0.3, [:recent_invoice | reasons]}
 
-        days_apart >= 0 and days_apart <= 14 ->
+        days_apart in 0..14 ->
           # Moderately recent
           {confidence + 0.2, [:within_two_weeks | reasons]}
 
@@ -205,6 +202,7 @@ defmodule Backfill.Matching.InvoiceMatcher do
 
     %{
       invoice: invoice,
+      amount_due: invoice_amount,
       confidence: min(confidence, 1.0),
       match_reasons: reasons,
       amount_difference: amount_diff,

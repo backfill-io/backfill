@@ -995,6 +995,7 @@ defmodule Backfill.Finance.BankTransactionMutationService do
         "currency" => transaction.currency,
         "status" => "completed",
         "payment_method" => "bank_deposit",
+        "reference_number" => transaction.reference_number,
         "occurred_at" => transaction.posted_at,
         "customer_id" => customer_id,
         "deposit_to_account_id" => bank_account.gl_account_id,

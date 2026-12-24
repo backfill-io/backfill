@@ -118,6 +118,11 @@ defmodule Backfill.FinancialProposals.Payment do
 
   defp valid_input?(_), do: false
 
+  # A proposed receipt settles an issued invoice. Applying an advance requires
+  # a different workflow from recording a payment against receivables.
+  def valid_date?(%Date{} = received, %Date{} = issued), do: Date.compare(received, issued) != :lt
+  def valid_date?(_, _), do: false
+
   defp valid_payment(actor, input, mode) do
     query = if mode == :commit, do: [lock: :for_update], else: []
 
@@ -130,7 +135,8 @@ defmodule Backfill.FinancialProposals.Payment do
          # Settling into receivables would debit and credit the same account.
          {:ok, %{active: true, type: "asset", slot: slot}} when slot != "ar" <-
            Ledger.get_canonical_account(input["deposit_account_id"], read_opts(actor)),
-         {:ok, _} <- Date.from_iso8601(input["payment_date"]),
+         {:ok, date} <- Date.from_iso8601(input["payment_date"]),
+         true <- valid_date?(date, invoice.document_date),
          {amount, ""} <- Decimal.parse(input["amount"]),
          true <- Decimal.positive?(amount),
          true <- input["currency"] == invoice.currency,

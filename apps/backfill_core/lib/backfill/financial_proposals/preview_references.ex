@@ -271,7 +271,7 @@ defmodule Backfill.FinancialProposals.Preview.References do
     customer_id = p.payload["customer_id"] || p.result["customer_id"]
 
     if invoice.customer_id == customer_id and invoice.currency == p.payload["currency"] and
-         Date.compare(date, invoice.document_date) != :lt and
+         Payment.valid_date?(date, invoice.document_date) and
          covers?(p.kind, amount, invoice) do
       :ok
     else

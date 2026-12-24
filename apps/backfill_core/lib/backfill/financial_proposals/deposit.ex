@@ -127,6 +127,9 @@ defmodule Backfill.FinancialProposals.Deposit do
     amount = Decimal.new(input["amount"])
 
     with true <- invoice["currency"] == input["currency"],
+         {:ok, issued} <- Date.from_iso8601(invoice["document_date"]),
+         {:ok, received} <- Date.from_iso8601(input["payment_date"]),
+         true <- Payment.valid_date?(received, issued),
          true <- Decimal.compare(amount, Decimal.new(invoice["total_amount"])) != :gt,
          :ok <- Payment.check_duplicate(actor, invoice["customer_id"], input) do
       {:ok, input,

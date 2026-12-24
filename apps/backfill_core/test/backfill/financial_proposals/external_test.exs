@@ -171,6 +171,25 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert financial_state(ctx) == before
   end
 
+  test "receipts cannot predate the proposed or imported invoice", ctx do
+    invoice = stage!(ctx, request(ctx, :invoice))
+    early = payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-10-31")
+    before = financial_state(ctx)
+    assert {:error, :invalid_payment} = submit(ctx.client, early)
+    assert financial_state(ctx) == before
+
+    assert {:ok, issued} = approve(ctx, invoice)
+    direct = payment_request(ctx, %{"invoice_id" => issued.result["document_id"]}, "2026-10-31")
+    before = financial_state(ctx)
+    assert {:error, :invalid_payment} = submit(ctx.client, early)
+    assert {:error, :invalid_payment} = submit(ctx.client, direct)
+    assert financial_state(ctx) == before
+
+    same_day = put_in(direct, ["payload", "payment_date"], invoice.payload["document_date"])
+    assert {:ok, _} = approve(ctx, stage!(ctx, same_day))
+    assert [_] = Finance.list_canonical_payments!(ctx.opts)
+  end
+
   test "a payment made during review prevents approval and new proposals against the paid invoice",
        ctx do
     command = request(ctx, :payment)
@@ -905,18 +924,21 @@ defmodule Backfill.FinancialProposals.ExternalTest do
   defp request(ctx, :payment) do
     invoice_draft = stage!(ctx, request(ctx, :invoice))
     assert {:ok, invoice} = approve(ctx, invoice_draft)
+    payment_request(ctx, %{"invoice_id" => invoice.result["document_id"]}, "2026-11-10")
+  end
 
+  defp payment_request(ctx, target, date) do
     %{
       "action" => "record_payment",
       "evidence" => [file("bank.jpg", "image/jpeg", <<255, 216, 255, "Bank deposits">>)],
-      "payload" => %{
-        "invoice_id" => invoice.result["document_id"],
-        "deposit_account_id" => ctx.bank,
-        "payment_date" => "2026-11-10",
-        "reference" => "Bank transfer",
-        "currency" => "USD",
-        "amount" => "40.00"
-      }
+      "payload" =>
+        Map.merge(target, %{
+          "deposit_account_id" => ctx.bank,
+          "payment_date" => date,
+          "reference" => "Bank transfer",
+          "currency" => "USD",
+          "amount" => "40.00"
+        })
     }
   end
 

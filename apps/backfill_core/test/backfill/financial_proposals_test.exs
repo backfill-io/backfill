@@ -100,6 +100,20 @@ defmodule Backfill.FinancialProposalsTest do
     assert {:error, _} = FinancialProposals.dismiss(reviewer, draft.id)
   end
 
+  test "a receipt predating the invoice cannot be staged or approved from a saved draft", ctx do
+    early = %{ctx.input | "payment_date" => "2026-08-31"}
+    assert {:error, :invalid_payment} = submit(ctx.actor, early)
+
+    # Simulate a draft saved before intake enforced the invoice date.
+    {:ok, draft} = submit(ctx.actor, ctx.input)
+    digest = FinancialProposals.digest(early)
+    Finance.update_proposal!(draft, %{payload: early, digest: digest}, ctx.opts)
+
+    assert {:error, :invalid_payment} = FinancialProposals.approve(ctx.actor, draft.id, digest)
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+    assert Inbox.get_task!(draft.result["task_id"], ctx.opts).status == :open
+  end
+
   test "approval rejects a stale digest or a changed invoice balance", ctx do
     {:ok, draft} = submit(ctx.actor, ctx.input)
     assert {:error, :stale_proposal} = FinancialProposals.approve(ctx.actor, draft.id, "wrong")

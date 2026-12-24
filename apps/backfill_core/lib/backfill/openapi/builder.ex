@@ -55,7 +55,7 @@ defmodule Backfill.OpenAPI.Builder do
             "type" => "http",
             "scheme" => "bearer",
             "description" =>
-              "Ten-minute human review token from POST /v1/operator/session. API keys are rejected."
+              "Fifteen-minute human review token from POST /v1/operator/session. API keys are rejected."
           }
         },
         "schemas" => schemas

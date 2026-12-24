@@ -53,7 +53,7 @@ defmodule BackfillWeb.Api.Operator.SessionControllerTest do
     stored = Repo.get_by!(UserToken, user_id: ctx.user.id)
     assert stored.token == :crypto.hash(:sha256, token)
     assert {:ok, expires, 0} = DateTime.from_iso8601(data["expires_at"])
-    assert DateTime.diff(expires, stored.inserted_at) == 600
+    assert DateTime.diff(expires, stored.inserted_at) == 900
 
     request = authorize(bearer(token))
     refute request.halted
@@ -66,7 +66,7 @@ defmodule BackfillWeb.Api.Operator.SessionControllerTest do
     assert TenantContext.current() == nil
 
     stored
-    |> Ecto.Changeset.change(inserted_at: DateTime.add(DateTime.utc_now(:second), -10, :minute))
+    |> Ecto.Changeset.change(inserted_at: DateTime.add(DateTime.utc_now(:second), -15, :minute))
     |> Repo.update!()
 
     assert json_response(authorize(bearer(token)), 401)["code"] == "unauthorized"

@@ -13,7 +13,7 @@ defmodule Backfill.FinancialProposals.Workspace do
 
   @invalid {:error, :invalid_selection}
   @stale {:error, :stale_proposal}
-  @preview_ttl 600
+  @preview_ttl 900
 
   def list(actor), do: run(actor, &list_owned/1)
 

@@ -16,7 +16,7 @@ defmodule Backfill.Accounts.OperatorSession do
   alias Backfill.FinancialProposals.ReviewAccess
 
   @purpose "operator:proposals:"
-  @minutes 10
+  @minutes 15
 
   def create(
         %{"email" => email, "password" => password, "tenant_id" => tenant} = params,

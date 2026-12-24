@@ -43,7 +43,7 @@ defmodule Backfill.OpenAPI.Operator do
     %{
       "/v1/operator/session" => %{
         "post" =>
-          operation("createOperatorSession", "Sign in for ten minutes of human review",
+          operation("createOperatorSession", "Sign in for 15 minutes of human review",
             body: login(),
             success: "201",
             response: session(),

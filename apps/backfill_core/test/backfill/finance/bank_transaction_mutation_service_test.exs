@@ -1243,6 +1243,41 @@ defmodule Backfill.Finance.BankTransactionMutationServiceTest do
     assert TenantRecords.get!(context.tenant.id, Invoice, other.id).payment_status == :paid
   end
 
+  test "bulk assignment cannot move an applied receipt onto an existing bank match", ctx do
+    first = invoice!(ctx, "bank-bulk")
+    second = invoice!(ctx, "manual-bulk")
+    deposit = bank_transaction!(ctx, amount: "100", reference_number: "ACH-45")
+    assert {:ok, _} = apply_deposit(ctx, deposit, first)
+    cash = account_by_slot!(ctx.tenant.id, "cash")
+
+    assert {:ok, %{document_id: id}} =
+             record_receipt(
+               %{ctx | bank_account_gl: cash},
+               second,
+               "ACH-45",
+               workflow_provenance(:create, "manual-bulk")
+             )
+
+    payment = TenantRecords.get!(ctx.tenant.id, Payment, id)
+
+    provenance =
+      workflow_provenance(:bulk_assign_deposit_account, "reassign") |> Keyword.put(:surface, :ui)
+
+    assert {:ok, %{failure_count: 1, results: [%{result: {:error, reason}}]}} =
+             PaymentWorkflow.perform_bulk_action(
+               ctx.tenant,
+               [payment],
+               :assign_deposit_account,
+               ctx.bank_account_gl.id,
+               actor: ctx.actor,
+               actor_provenance: provenance
+             )
+
+    assert inspect(reason) =~ "duplicate_payment"
+    assert TenantRecords.get!(ctx.tenant.id, Payment, id).deposit_account_id == cash.id
+    assert TenantRecords.get!(ctx.tenant.id, Invoice, second.id).payment_status == :paid
+  end
+
   test "a missing reference does not bypass cross-channel duplicate detection", context do
     invoice = invoice!(context, "manual-no-ref")
     other = invoice!(context, "bank-no-ref")

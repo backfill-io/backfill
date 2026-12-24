@@ -601,7 +601,15 @@ defmodule Backfill.Inbound.Finance.PaymentWorkflow do
     # User/API commands own both the Payment and its invoice applications. A
     # caller must not silently omit settlement merely by leaving out an option.
     # Context-free connector ingestion does not pass through this boundary.
-    if actor_event.route_action in [:create, :update, :apply, :complete, :void, :delete] do
+    if actor_event.route_action in [
+         :create,
+         :update,
+         :apply,
+         :complete,
+         :void,
+         :delete,
+         :bulk_assign_deposit_account
+       ] do
       companion =
         PaymentApplication.new(
           actor_event.mutation_context,

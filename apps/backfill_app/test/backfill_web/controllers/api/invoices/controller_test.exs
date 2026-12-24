@@ -14,6 +14,27 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.AuditLogWorker
 
+  test "settlement and draft posting reject malformed invoice IDs" do
+    client = api_client_fixture()
+
+    for id <- ["bad-id", "sixteenbyteinput"] do
+      path = "/v1/invoices/" <> id
+
+      assert %{"code" => "not_found"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> get(path <> "/settlement")
+               |> json_response(404)
+
+      assert %{"code" => "not_found"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> put_req_header("idempotency-key", Ecto.UUID.generate())
+               |> post(path <> "/post", %{"expected_updated_at" => "2026-07-23T12:00:00Z"})
+               |> json_response(404)
+    end
+  end
+
   describe "reviewed invoice approval" do
     setup do
       tenant =

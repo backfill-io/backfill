@@ -49,6 +49,30 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
     assert_route_authorization(route, "bank_transfer")
   end
 
+  test "an unparsed body is rejected before claiming the key" do
+    for {path, scopes} <- [
+          {"/v1/invoices/#{Ecto.UUID.generate()}/post", ["finance:write"]},
+          {"/v1/proposals", ["proposals:write"]}
+        ] do
+      client = ApiClientsFixtures.api_client_fixture(%{scopes: scopes})
+      key = Ecto.UUID.generate()
+
+      rejected =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{client.token}")
+        |> put_req_header("content-type", "text/plain")
+        |> put_req_header("idempotency-key", key)
+        |> post(path, "{}")
+
+      assert json_response(rejected, 400)["code"] == "invalid_request_body"
+      assert get_resp_header(rejected, "idempotency-replayed") == []
+
+      corrected = request(client, :post, path, key, "{}")
+      assert get_resp_header(corrected, "idempotency-replayed") == ["false"]
+      assert corrected.status == 422
+    end
+  end
+
   test "scope restoration preserves a real response without reexecuting and revocation still denies" do
     client = ApiClientsFixtures.api_client_fixture(%{scopes: ["connectors:write"]})
     key = "webhook-#{Ecto.UUID.generate()}"

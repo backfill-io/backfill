@@ -29,6 +29,7 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   plug(:audit_reviewed_approval when action == :approve)
   plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_approve when action == :approve)
   plug(:reviewed_approval when action == :approve)
+  plug(:validate_invoice_id when action in [:settlement, :post_draft])
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
@@ -270,6 +271,13 @@ defmodule BackfillWeb.Api.Invoices.Controller do
 
   defp update_request_payload(invoice, accepted_payload, _latest_payload, params),
     do: InvoicesControllerParams.normalize_retry_payload(invoice, accepted_payload, params)
+
+  defp validate_invoice_id(%{path_params: %{"id" => id}} = conn, _opts) do
+    case Ecto.UUID.dump(id) do
+      {:ok, _} -> conn
+      :error -> conn |> ResponseHelpers.not_found("Invoice not found") |> halt()
+    end
+  end
 
   @doc "Read the persisted payment state separately from the approval status."
   def settlement(conn, %{"id" => id}) do

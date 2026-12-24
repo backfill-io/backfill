@@ -7,7 +7,8 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
 
   alias Backfill.Repo
   alias Backfill.Resources.Finance.{Account, JournalEntry}
-  alias Backfill.Test.TenantRecords
+  alias Backfill.TenantsFixtures
+  alias Backfill.Test.{PolicyJournalFixtures, TenantRecords}
 
   describe "GET /v1/journal_entries" do
     test "returns empty list when no journal entries", %{conn: conn} do
@@ -431,6 +432,29 @@ defmodule BackfillWeb.Api.JournalEntries.ControllerTest do
   end
 
   describe "POST /v1/journal_entries/:id/confirm" do
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a finance writer cannot confirm a policy draft through the manual endpoint", %{
+      conn: conn
+    } do
+      tenant =
+        TenantsFixtures.tenant_fixture(with_default_chart: true, posting_mode: :require_approval)
+
+      client = api_client_fixture(%{tenant: tenant, scopes: ["finance:read", "finance:write"]})
+      entry = PolicyJournalFixtures.payment_draft!(tenant)
+      assert %{lineage_kind: :policy_run, status: :draft} = entry
+
+      conn =
+        conn
+        |> bearer_auth(client)
+        |> post("/v1/journal_entries/#{entry.id}/confirm", %{})
+
+      assert %{"status" => "error", "code" => "not_found"} = json_response(conn, 404)
+      saved = TenantRecords.get!(tenant.id, JournalEntry, entry.id)
+      assert saved.status == :draft
+      assert saved.approval_status == entry.approval_status
+      assert is_nil(saved.posted_at)
+    end
+
     test "posts a manual draft through the authenticated command", %{conn: conn} do
       client = api_client_fixture()
       entry = journal_entry_fixture(client.tenant)

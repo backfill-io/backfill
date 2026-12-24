@@ -7,9 +7,11 @@ defmodule Backfill.Policies.EngineTest do
 
   @moduletag sandbox_isolation: "REPEATABLE READ"
 
+  alias Backfill.AccountsFixtures
   alias Backfill.Domains.Ledger
   alias Backfill.Domains.Workflow
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Policies.Engine
   alias Backfill.Policies.Registry
   alias Backfill.Resources.CanonicalVersion
@@ -1413,7 +1415,7 @@ defmodule Backfill.Policies.EngineTest do
       refute Map.has_key?(policy_result, :run_id)
     end
 
-    test "creates JE for approved document when approval is required", %{tenant: tenant} do
+    test "an approved invoice still needs a human to post its policy journal", %{tenant: tenant} do
       unique = System.unique_integer([:positive])
 
       {:ok, doc} =
@@ -1435,6 +1437,17 @@ defmodule Backfill.Policies.EngineTest do
       assert [{:ok, run}] = results
       assert run.status == :completed
       assert run.journal_entry_id
+
+      {_, _, _, reviewer} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+      assert {:ok, review} = PolicyJournalApproval.review(reviewer, run.journal_entry_id)
+      assert review.entry.status == :draft
+
+      assert {:ok, posted} =
+               PolicyJournalApproval.approve(reviewer, run.journal_entry_id, review.digest)
+
+      assert posted.id == run.journal_entry_id
+      assert posted.status == :posted
+      assert posted.canonical_document_version_id == version.id
     end
 
     test "keeps the original run and one pending correction through a fourth version", %{

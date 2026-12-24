@@ -473,7 +473,15 @@ defmodule Backfill.Provenance.Adapters.VendorBill do
 
   @impl true
   def enqueue_policies(version, tenant_id, opts) do
-    Versioning.enqueue_policies(version, tenant_id, opts)
+    # A single Post records both submission and approval. Keep both versions,
+    # but only the approval should dispatch ledger work. Otherwise its job can
+    # overtake the submission and turn that intermediate state into late data.
+    if opts[:command_action] == :post and opts[:semantic_action] == :submit and
+         version.payload["approval_status"] == "pending_approval" do
+      {:ok, version}
+    else
+      Versioning.enqueue_policies(version, tenant_id, opts)
+    end
   end
 
   defp prepare_native_attestation(opts) do

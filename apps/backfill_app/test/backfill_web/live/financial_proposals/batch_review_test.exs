@@ -246,24 +246,49 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     assert Finance.list_canonical_payments!(ctx.opts) == []
   end
 
-  test "mandatory approval leaves receipts readable but unavailable to record", ctx do
+  test "a reviewer can record a receipt and see that journal approval is separate", ctx do
     payment = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
-    tenant = ctx.reviewer.tenant
-    {_, _, _, admin} = AccountsFixtures.admin_fixture(%{tenant: tenant})
-
-    assert {:ok, _} =
-             Tenants.update_tenant(tenant, %{posting_mode: :require_approval}, actor: admin)
+    require_approval!(ctx)
 
     {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{payment.id}")
-    assert has_element?(view, "#proposal-#{payment.id} [role=status]", "requires approval")
-    refute has_element?(view, "button[phx-click=approve_proposal]")
-    assert has_element?(view, "#proposal-#{payment.id} a", "deposit.png")
+    card = "#proposal-#{payment.id}"
+    assert has_element?(view, "#{card} [role=status]", "separately in Ledger Explorer")
+    assert has_element?(view, "#{card} a", "deposit.png")
+    assert Finance.list_canonical_payments!(ctx.opts) == []
 
+    view
+    |> element("#{card} button[phx-click=approve_proposal]", "Record payment")
+    |> render_click()
+
+    refute has_element?(view, "#{card} button[phx-click=approve_proposal]")
+    assert has_element?(view, "#{card} [role=status]", "Payment recorded")
+    assert Inbox.get_task!(payment.result["task_id"], ctx.opts).status == :resolved
+    assert [recorded] = Finance.list_canonical_payments!(ctx.opts)
+    assert recorded.invoice_id == ctx.ar.first
+    assert Decimal.equal?(recorded.amount, "40")
+  end
+
+  test "bulk review imports an invoice awaiting approval and leaves its receipt open", ctx do
+    invoice = issued_invoice(ctx)
+    payment = deposit(ctx, %{"invoice_proposal_id" => invoice.id}, "85.00")
+    require_approval!(ctx)
     {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
-    view |> element("#inbox-table-row-#{payment.result["task_id"]} input") |> render_click()
+    view |> element("#inbox-table input[phx-click=select_all]") |> render_click()
     view |> element("button[phx-click=review_selected]") |> render_click()
-    refute has_element?(view, "#approve-selected")
-    assert render(view) =~ FinancialProposals.error_message(:payment_approval_required)
+    assert has_element?(view, "#proposal-review", "journal drafts separately in Ledger Explorer")
+    assert has_element?(view, "#approve-selected", "Approve 2 proposals")
+    view |> element("#approve-selected") |> render_click()
+
+    assert has_element?(view, "#proposal-review-results", "1 approved · 1 failed")
+
+    assert has_element?(
+             view,
+             "#proposal-error-#{payment.id}",
+             FinancialProposals.error_message(:invoice_not_ready)
+           )
+
+    imported = Finance.get_proposal!(invoice.id, ctx.opts)
+    assert imported.result["posting"] == "pending_approval"
     assert Inbox.get_task!(payment.result["task_id"], ctx.opts).status == :open
     assert Finance.list_canonical_payments!(ctx.opts) == []
   end
@@ -271,6 +296,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
   test "a changed balance leaves that payment open and reports the independent success", ctx do
     stale = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
     valid = deposit(ctx, %{"invoice_id" => ctx.ar.second}, "50.00")
+    require_approval!(ctx)
     {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
     view |> element("#inbox-table input[phx-click=select_all]") |> render_click()
     view |> element("button[phx-click=review_selected]") |> render_click()
@@ -347,6 +373,14 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     refute has_element?(view, "#approve-selected")
     render_click(view, "approve_selected", %{"token" => Ecto.UUID.generate()})
     assert Finance.list_canonical_payments!(ctx.opts) == []
+  end
+
+  defp require_approval!(ctx) do
+    tenant = ctx.reviewer.tenant
+    {_, _, _, admin} = AccountsFixtures.admin_fixture(%{tenant: tenant})
+
+    assert {:ok, _} =
+             Tenants.update_tenant(tenant, %{posting_mode: :require_approval}, actor: admin)
   end
 
   defp assert_evidence(conn, view, proposal, bytes) do

@@ -19,6 +19,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
   alias Backfill.Domains.{Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
+  alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Privacy.Deletion
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
   alias Backfill.Resources.Finance.Proposal
@@ -172,8 +173,34 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert financial_state(ctx) == before
   end
 
-  test "a new approval requirement blocks a reviewed selection before importing its invoice",
-       ctx do
+  test "Inbox approval records a linked payment but leaves its journal for human review", ctx do
+    invoice = stage!(ctx, request(ctx, :invoice))
+    input = payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-11-10")
+    payment = stage!(ctx, input)
+    tasks = [payment.result["task_id"], invoice.result["task_id"]]
+    assert {:ok, reviewed} = FinancialProposals.preview_selected(ctx.reviewer, tasks)
+    revisions = Enum.map(reviewed, &{&1.id, &1.digest})
+
+    require_approval!(ctx)
+    assert {:ok, [_, _]} = FinancialProposals.preview_selected(ctx.reviewer, tasks)
+
+    assert [{_, {:ok, imported}}, {_, {:ok, recorded}}] =
+             FinancialProposals.approve_selected(ctx.reviewer, revisions)
+
+    assert recorded.result["invoice_id"] == imported.result["document_id"]
+    assert Enum.all?(tasks, &(Inbox.get_task!(&1, ctx.opts).status == :resolved))
+    assert [issued] = Finance.list_canonical_invoices!(ctx.opts)
+    assert Decimal.equal?(issued.balance_due, "60.00")
+    assert_payment_draft(ctx, recorded)
+
+    before = financial_state(ctx)
+    assert {:ok, replay} = approve(ctx, payment)
+    assert replay.result == recorded.result
+    assert {:error, :duplicate_payment} = submit(ctx.client, rescan(input))
+    assert financial_state(ctx) == before
+  end
+
+  test "single and bulk approval leave the payment open until its invoice is approved", ctx do
     invoice = stage!(ctx, request(ctx, :invoice))
     input = payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-11-10")
     payment = stage!(ctx, input)
@@ -181,31 +208,22 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert {:ok, reviewed} = FinancialProposals.preview_selected(ctx.reviewer, tasks)
     revisions = Enum.map(reviewed, &{&1.id, &1.digest})
 
-    require_approval!(ctx)
-    before = financial_state(ctx)
+    require_approval!(ctx, true)
 
-    assert {:error, :payment_approval_required} =
-             FinancialProposals.preview_selected(ctx.reviewer, tasks)
-
-    assert {:error, :payment_approval_required} =
+    assert [{_, {:ok, imported}}, {_, {:error, :invoice_not_ready}}] =
              FinancialProposals.approve_selected(ctx.reviewer, revisions)
 
-    assert financial_state(ctx) == before
-    assert_pending(ctx, invoice)
-    assert_pending(ctx, payment)
-
-    assert {:ok, [_]} = FinancialProposals.preview_selected(ctx.reviewer, [hd(tasks)])
-    assert [{_, {:ok, _}}] = FinancialProposals.approve_selected(ctx.reviewer, [hd(revisions)])
+    assert imported.result["posting"] == "pending_approval"
+    assert [%{approval_status: :pending_approval}] = Finance.list_canonical_invoices!(ctx.opts)
     before = financial_state(ctx)
-    assert {:error, :payment_approval_required} = approve(ctx, payment)
-    assert financial_state(ctx) == before
+    assert {:error, :invoice_not_ready} = approve(ctx, payment)
     assert_pending(ctx, payment)
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+    assert financial_state(ctx) == before
   end
 
-  test "manual payments stay open for dismissal and completed receipts remain replayable", ctx do
-    receipt = stage!(ctx, request(ctx, :payment))
-    assert {:ok, recorded} = approve(ctx, receipt)
-    input = Map.put(receipt.payload, "amount", "10.00")
+  test "manual payment approval checks the digest and cannot approve the journal", ctx do
+    input = request(ctx, :payment)["payload"]
 
     assert {:ok, manual} =
              FinancialProposals.submit(ctx.reviewer, :record_payment, input,
@@ -214,15 +232,18 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     require_approval!(ctx)
     before = financial_state(ctx)
-    assert {:error, :payment_approval_required} = approve(ctx, manual)
+
+    assert {:error, :stale_proposal} =
+             FinancialProposals.approve(ctx.reviewer, manual.id, "stale")
+
     assert_pending(ctx, manual)
-
-    assert [{_, {:ok, replay}}] =
-             FinancialProposals.approve_selected(ctx.reviewer, [{receipt.id, receipt.digest}])
-
+    assert financial_state(ctx) == before
+    assert {:ok, recorded} = approve(ctx, manual)
+    assert_payment_draft(ctx, recorded)
+    before = financial_state(ctx)
+    assert {:ok, replay} = approve(ctx, manual)
     assert replay.result == recorded.result
     assert financial_state(ctx) == before
-    assert {:ok, %{status: :dismissed}} = FinancialProposals.dismiss(ctx.reviewer, manual.id)
   end
 
   test "receipts cannot predate the proposed or imported invoice", ctx do
@@ -1026,11 +1047,33 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert Inbox.get_task!(draft.result["task_id"], ctx.opts).status == :open
   end
 
-  defp require_approval!(ctx) do
+  defp assert_payment_draft(ctx, recorded) do
+    assert recorded.status == :complete
+    assert [payment] = Finance.list_canonical_payments!(ctx.opts)
+    assert payment.id == recorded.result["document_id"]
+    assert payment.status == :completed
+
+    query = where(CanonicalVersion, document_id: ^payment.id, latest: true)
+    version = TenantRecords.one!(ctx.tenant.id, query)
+
+    assert [job] = all_enqueued(worker: RunPoliciesWorker, args: %{version_id: version.id})
+    assert :ok = RunPoliciesWorker.perform(job)
+    assert :ok = RunPoliciesWorker.perform(job)
+    assert [draft] = Ledger.list_journal_entries!(ctx.opts)
+    assert draft.canonical_document_id == payment.id
+    assert draft.status == :draft
+    assert is_nil(draft.posted_at)
+    assert {:ok, _} = PolicyJournalApproval.review(ctx.reviewer, draft.id)
+  end
+
+  defp require_approval!(ctx, invoice_approval? \\ false) do
     assert {:ok, _} =
              Tenants.update_tenant(
                ctx.tenant,
-               %{posting_mode: :require_approval, approval_settings: %{"invoice" => false}},
+               %{
+                 posting_mode: :require_approval,
+                 approval_settings: %{"invoice" => invoice_approval?}
+               },
                FinancialProposals.opts(admin(ctx.tenant))
              )
   end

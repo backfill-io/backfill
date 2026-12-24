@@ -11,7 +11,6 @@ defmodule BackfillWeb.FinancialProposals.Details do
   attr(:accounts, :map, required: true)
   attr(:target, :any, required: true)
   attr(:batch_only, :boolean, required: true)
-  attr(:payment_blocked, :boolean, required: true)
 
   def details(%{proposal: %{payload: payload, result: result}} = assigns) do
     account_id =
@@ -20,7 +19,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
 
     assigns =
       assign(assigns,
-        note: review_note(assigns.proposal, assigns.batch_only, assigns.payment_blocked),
+        note: review_note(assigns.proposal, assigns.batch_only),
         payload: payload,
         result: result,
         amount: payload["total_amount"] || payload["amount"],
@@ -35,7 +34,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
           <p class="text-base-content/60">{label(@proposal.kind)}</p>
           <p class="mt-1 text-3xl font-semibold tabular-nums text-base-content">{money(@amount, @payload)}</p>
         </div>
-        <button :if={not @batch_only and not @payment_blocked and @proposal.status == :draft and @proposal.kind in [:payment, :invoice_import]} type="button"
+        <button :if={not @batch_only and @proposal.status == :draft and @proposal.kind in [:payment, :invoice_import]} type="button"
           phx-click="approve_proposal" phx-target={@target} phx-value-id={@proposal.id} phx-value-digest={@proposal.digest}
           phx-disable-with="Saving…" class="btn btn-primary">
           {if @proposal.kind == :payment, do: "Record payment", else: "Import invoice"}
@@ -162,16 +161,17 @@ defmodule BackfillWeb.FinancialProposals.Details do
   defp label(:bank_deposit), do: "Bank deposit"
   defp label(:bank_category), do: "Bank category"
 
-  defp review_note(%{kind: kind}, true, _) when kind in [:invoice_import, :payment],
+  defp review_note(%{kind: kind}, true) when kind in [:invoice_import, :payment],
     do: Backfill.FinancialProposals.error_message(:workspace_required)
 
-  defp review_note(_, _, true),
-    do: Backfill.FinancialProposals.error_message(:payment_approval_required)
+  defp review_note(proposal, _), do: note(proposal)
 
-  defp review_note(proposal, _, _), do: note(proposal)
+  defp note(%{status: :draft, kind: :payment}),
+    do:
+      "This updates the invoice balance. Approve any journal draft separately in Ledger Explorer."
 
   defp note(%{status: :complete, kind: :payment}),
-    do: "Payment recorded. Ledger processing may still be in progress."
+    do: "Payment recorded. Check Ledger Explorer for any journal awaiting approval."
 
   defp note(%{status: :complete, result: %{"posting" => "pending_approval"}}),
     do: "This invoice was imported for approval. Check its status before recording payments."

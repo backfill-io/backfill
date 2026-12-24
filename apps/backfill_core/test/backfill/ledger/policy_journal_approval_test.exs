@@ -43,6 +43,38 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
     assert TenantRecords.count(ctx.tenant.id, JournalEntryLine) == 2
   end
 
+  test "an all-document requirement blocks a payment missing the dimension", ctx do
+    require_region!(ctx, "all")
+    draft = PolicyJournalFixtures.payment_draft!(ctx.tenant)
+    assert_missing_dimension(ctx, draft)
+  end
+
+  test "invoice requirements apply to finance.invoice and can be met on the source", ctx do
+    require_region!(ctx, "invoice")
+
+    payload = %{
+      "invoice_id" => "invoice-region",
+      "issued_at" => ctx.payload["occurred_at"],
+      "customer_name" => "Services",
+      "total_amount" => "100.00",
+      "currency" => "USD",
+      "approval_status" => "approved",
+      "source_system" => "test",
+      "connection_id" => ctx.payload["connection_id"],
+      "lines" => [%{"amount" => "100.00", "description" => "Consulting"}]
+    }
+
+    draft = PolicyJournalFixtures.generate!(payload, ctx.tenant, InvoiceReactor)
+    assert_missing_dimension(ctx, draft)
+
+    corrected = Map.put(payload, "dimensions", %{"region" => "west"})
+    replacement = PolicyJournalFixtures.generate!(corrected, ctx.tenant, InvoiceReactor)
+    assert entry(ctx, draft.id).status == :superseded
+    assert {:ok, review} = Approval.review(ctx.actor, replacement.id)
+    assert Enum.all?(review.entry.lines, &(&1.dimensions["region"] == "west"))
+    assert {:ok, %{status: :posted}} = Approval.approve(ctx.actor, replacement.id, review.digest)
+  end
+
   test "approves a EUR receipt with a realized USD gain using functional totals", ctx do
     draft = settlement!(ctx, "EUR", "100.00", "1.20")
     assert {:ok, review} = Approval.review(ctx.actor, draft.id)
@@ -271,6 +303,23 @@ defmodule Backfill.Ledger.PolicyJournalApprovalTest do
     assert {:error, :invalid_draft} = Approval.review(ctx.actor, replacement.id)
     assert entry(ctx, replacement.id).status == :draft
     assert entry(ctx, pair.reversal.id).status == :draft
+  end
+
+  defp require_region!(ctx, scope) do
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant.id, key: "region", label: "Region", required_scopes: [scope]},
+      tenant: ctx.tenant.id,
+      authorize?: false
+    )
+  end
+
+  defp assert_missing_dimension(ctx, draft) do
+    assert {:error, :invalid_dimensions} = Approval.review(ctx.actor, draft.id)
+
+    assert {:error, :invalid_dimensions} =
+             Approval.approve(ctx.actor, draft.id, ctx.review.digest)
+
+    assert entry(ctx, draft.id).status == :draft
   end
 
   defp foreign_posting!(tenant_id, currency, rate) do

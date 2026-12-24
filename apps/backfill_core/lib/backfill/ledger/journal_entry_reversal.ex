@@ -13,6 +13,7 @@ defmodule Backfill.Ledger.JournalEntryReversal do
 
   import Backfill.MapUtils, only: [maybe_put: 3]
 
+  alias Backfill.Ledger.DeferredPosting
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Ledger.PostingPeriod
 
@@ -22,7 +23,7 @@ defmodule Backfill.Ledger.JournalEntryReversal do
   ## Options
 
     * `:status` — reversal status atom (default: `:posted`)
-    * `:entry_date` — date for the reversal (default: original entry's `entry_date`)
+    * `:entry_date` — date for the reversal (default: the original entry's accounting date)
     * `:approval_set_id` — optional approval set id
 
   Nil-valued optional fields (`policy_id`, `canonical_document_version_id`,
@@ -32,7 +33,9 @@ defmodule Backfill.Ledger.JournalEntryReversal do
   @spec build_reversal_attrs(Ash.Resource.record(), String.t(), keyword()) :: map()
   def build_reversal_attrs(original_je, tenant_id, opts \\ []) do
     status = Keyword.get(opts, :status, :posted)
-    requested_entry_date = Keyword.get(opts, :entry_date, original_je.entry_date)
+
+    requested_entry_date =
+      Keyword.get(opts, :entry_date, DeferredPosting.accounting_date(original_je))
 
     entry_date =
       if Keyword.get(opts, :steer_to_open_period?, true) do

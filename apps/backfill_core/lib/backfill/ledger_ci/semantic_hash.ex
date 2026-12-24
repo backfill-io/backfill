@@ -80,6 +80,28 @@ defmodule Backfill.LedgerCI.SemanticHash do
     |> Enum.sort_by(&CanonicalJSON.encode!/1)
   end
 
+  @posting_fields ~w(
+    account_id direction amount transaction_currency transaction_debit_amount
+    transaction_credit_amount functional_currency functional_debit_amount
+    functional_credit_amount entity_id class_id location_id dimensions
+  )
+
+  @doc """
+  Returns the sorted accounting effect of journal lines. It leaves out source
+  references and rate evidence, which differ between versions of one document.
+  """
+  @spec posting_lines([semantic_line() | map()]) :: [String.t()]
+  def posting_lines(lines) when is_list(lines) do
+    lines
+    |> Enum.map(fn line ->
+      line
+      |> canonicalize_line()
+      |> Map.take(@posting_fields)
+      |> CanonicalJSON.encode!()
+    end)
+    |> Enum.sort()
+  end
+
   @doc "Compares two entry collections by semantic digest."
   @spec equal?([semantic_entry() | map()], [semantic_entry() | map()]) :: boolean()
   def equal?(left, right), do: hash(left) == hash(right)

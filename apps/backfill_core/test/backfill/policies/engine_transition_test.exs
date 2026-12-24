@@ -8,6 +8,7 @@ defmodule Backfill.Policies.EngineTransitionTest do
   import Backfill.TenantsFixtures
 
   alias Backfill.LedgerCI.{DriftAnalysis, ExecutionManifests, SnapshotTransaction}
+  alias Backfill.LedgerCI.TransitionPlanner
   alias Backfill.LedgerCI.TransitionPlanner.Preparation
   alias Backfill.Policies.{AccountingPolicy, AppliedVoid, Config, Engine, Registry}
   alias Backfill.Repo
@@ -95,6 +96,64 @@ defmodule Backfill.Policies.EngineTransitionTest do
     assert :ok = perform(replacement)
     assert primary_entry(replacement).status == :posted
     assert_complete_replacement(context, original, replacement)
+  end
+
+  for {mode, status} <- [auto_post: :posted, require_approval: :draft] do
+    @tag :production_shaped
+    test "an unchanged #{status} replacement leaves a closed period, but an edit cannot",
+         context do
+      first = version!(context, 1, "100.00")
+      assert :ok = perform(first)
+      close!(context, first.document_date)
+
+      {:ok, _tenant} = Tenants.update_tenant(context.tenant, %{posting_mode: unquote(mode)})
+      settled = version!(context, 2, "100.00")
+      planned = planned_dates(settled)
+      assert :ok = perform(settled)
+
+      entry = primary_entry(settled)
+      open_date = Date.add(first.document_date, 1)
+      assert entry.status == unquote(status)
+      assert entry.entry_date == open_date
+      assert entry.posting_period == "2026-07"
+      assert entry.metadata["deferred_from"] == Date.to_iso8601(first.document_date)
+      assert planned == [replacement: open_date, reversal: open_date]
+      assert entry_dates(settled) == planned
+      assert_no_drift(context, settled)
+
+      edited = version!(context, 3, "125.00")
+      assert {:error, {:policy_execution_failed, _reason}} = perform(edited)
+      assert primary_entry(settled).status == unquote(status)
+
+      # Reopened books accept the edit on the document's own date.
+      close!(context, ~D[2026-06-30])
+      planned = planned_dates(edited)
+      assert :ok = perform(edited)
+      assert Keyword.get(planned, :replacement) == first.document_date
+      assert primary_entry(edited).entry_date == first.document_date
+      assert entry_dates(edited) == planned
+      assert_no_drift(context, edited)
+    end
+  end
+
+  @tag :production_shaped
+  test "a late version is skipped only when its journal is already recorded", context do
+    [same, different, newest] =
+      for {amount, index} <- Enum.with_index(["150.00", "125.00", "150.00"], 1),
+          do: version!(context, index, amount)
+
+    assert :ok = perform(newest)
+    assert {:ok, :skipped_superseded_version} = Engine.run_for_canonical(same)
+
+    independently(context.tenant.id, fn -> refute Repo.exists?(QuarantineRecord) end)
+
+    assert {:ok, :late_data_quarantined} = Engine.run_for_canonical(different)
+    assert primary_entry(newest).status == :posted
+
+    independently(context.tenant.id, fn ->
+      assert Repo.one!(QuarantineRecord).details["incoming_version_id"] == different.id
+      assert Repo.one!(PolicyRun).canonical_document_version_id == newest.id
+    end)
   end
 
   for stage <- [
@@ -680,6 +739,52 @@ defmodule Backfill.Policies.EngineTransitionTest do
                  )
       end)
     end
+  end
+
+  defp close!(context, through) do
+    assert {:ok, _tenant} =
+             Tenants.set_closing_date(context.tenant, %{
+               books_closed_through: through,
+               closing_date_enforcement: :hard_block
+             })
+  end
+
+  defp planned_dates(version) do
+    {:ok, dates} =
+      SnapshotTransaction.run(version.tenant_id, fn ->
+        runs = Repo.all(from(r in PolicyRun, where: r.tenant_id == ^version.tenant_id))
+
+        entries =
+          from(e in JournalEntry, where: e.tenant_id == ^version.tenant_id)
+          |> Repo.all()
+          |> Ash.load!(:lines, tenant: version.tenant_id, authorize?: false)
+
+        {:ok, bundles} = Preparation.prepare(version)
+
+        assert {:ok, %{status: :planned} = plan} =
+                 TransitionPlanner.plan_transition(version, bundles, runs, entries, [])
+
+        plan.entries_created |> Enum.map(&{&1.role, &1.entry_date}) |> Enum.sort()
+      end)
+
+    dates
+  end
+
+  defp entry_dates(version) do
+    independently(version.tenant_id, fn ->
+      from(e in JournalEntry, where: e.canonical_document_version_id == ^version.id)
+      |> Repo.all()
+      |> Enum.map(&{if(&1.reverses_entry_id, do: :reversal, else: :replacement), &1.entry_date})
+      |> Enum.sort()
+    end)
+  end
+
+  defp assert_no_drift(context, version) do
+    assert {:ok, %{body: body, status: :reported}} =
+             DriftAnalysis.run(context.tenant.id, [version.id])
+
+    report = Jason.decode!(body)
+    assert [%{"policy_id" => _}] = report["no_drift"], inspect(report, pretty: true)
   end
 
   defp invoice_policy!(tenant_id, name, priority) do

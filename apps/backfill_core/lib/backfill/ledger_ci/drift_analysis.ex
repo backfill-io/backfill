@@ -12,6 +12,7 @@ defmodule Backfill.LedgerCI.DriftAnalysis do
   """
 
   alias Backfill.Domains.{Ledger, Workflow}
+  alias Backfill.Ledger.DeferredPosting
   alias Backfill.LedgerCI.{Comparator, DriftReport, ExecutionManifests, LedgerState}
   alias Backfill.LedgerCI.{SemanticHash, SnapshotTransaction}
   alias Backfill.Policies.{Execution, Registry}
@@ -144,6 +145,7 @@ defmodule Backfill.LedgerCI.DriftAnalysis do
         replay_entry =
           entry
           |> Execution.journal_entry_attributes(run, version)
+          |> DeferredPosting.replay_dates(run.journal_entry)
           |> Map.put(:lines, lines)
 
         [SemanticHash.from_journal_entry(replay_entry, run)]

@@ -13,7 +13,9 @@ defmodule Backfill.Policies.PaymentPack do
 
   @behaviour Backfill.Policies.Registry
 
+  alias Backfill.LedgerCI.ExecutionManifests
   alias Backfill.Policies.DimensionExtractor
+  alias Backfill.Policies.Execution
   alias Backfill.Policies.JournalParty
   alias Backfill.Policies.SettlementPolicyLines
   import Backfill.Policies.PackHelpers
@@ -135,6 +137,17 @@ defmodule Backfill.Policies.PaymentPack do
 
   defp validate_policy_balance(lines, :legacy), do: validate_balance(lines)
   defp validate_policy_balance(_lines, :settlement), do: :ok
+
+  @doc "Check the common payment dimensions before accepting a receipt, even for draft journals."
+  def validate_dimensions(tenant_id, payload) do
+    config = %{dimension_definitions: ExecutionManifests.dimension_definitions(tenant_id)}
+    line = %{dimensions: build_dimensions(%{payload: payload})}
+
+    case Execution.validate_draft_dimensions([line], "finance.payment", config) do
+      :ok -> :ok
+      {:error, %{type: :dimension_validation}} -> {:error, :invalid_dimensions}
+    end
+  end
 
   defp build_dimensions(canonical_version) do
     # Include invoice reference if available for tracking

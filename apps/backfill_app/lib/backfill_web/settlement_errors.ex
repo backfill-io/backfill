@@ -36,6 +36,8 @@ defmodule BackfillWeb.SettlementErrors do
     payment_allocation_currency_mismatch:
       {:invalid_payload,
        %{allocations: "Payment and invoice currencies must match the company currency."}},
+    invalid_dimensions:
+      {:invalid_payload, %{dimensions: "Enter valid values for all required payment dimensions."}},
     bill_payment_allocation_currency_mismatch:
       {:invalid_payload,
        %{allocations: "Payment and bill currencies must match the company currency."}},
@@ -76,6 +78,7 @@ defmodule BackfillWeb.SettlementErrors do
     case fetch(reason) do
       {:ok, {:conflict, message}} -> message
       {:ok, {:invalid_payload, %{allocations: message}}} -> message
+      {:ok, {:invalid_payload, %{dimensions: message}}} -> message
       :error -> fallback
     end
   end

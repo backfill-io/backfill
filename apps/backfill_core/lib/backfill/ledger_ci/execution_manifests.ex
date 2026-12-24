@@ -312,7 +312,8 @@ defmodule Backfill.LedgerCI.ExecutionManifests do
     |> Enum.sort_by(& &1.id)
   end
 
-  defp dimension_definitions(tenant_id) do
+  @doc "Loads the active definitions and values used by policy execution and settlement checks."
+  def dimension_definitions(tenant_id) do
     Ledger.list_active_dimension_definitions!(tenant: tenant_id, authorize?: false)
     |> Enum.map(fn definition ->
       values =

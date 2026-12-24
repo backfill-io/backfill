@@ -14,7 +14,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
   alias Ash.Query
   alias Backfill.Contracts.Surface.PaymentProjectionData
   alias Backfill.Documents.ListPage
-  alias Backfill.Domains.{Document, Finance}
+  alias Backfill.Domains.{Document, Finance, Ledger}
   alias Backfill.Finance.CashList
   alias Backfill.Finance.PaymentApplications
   alias Backfill.Inbound.Finance.PaymentWorkflow
@@ -159,6 +159,35 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
     assign(socket, :deposit_account_options, options)
   end
 
+  def load_payment_dimensions(socket) do
+    opts = [tenant: socket.assigns.tenant.id, actor: socket.assigns.actor]
+
+    fields =
+      Ledger.list_dimensions_required_for_scope!("payment", opts)
+      |> Enum.sort_by(&{&1.sort_order, &1.label})
+      |> Enum.map(fn definition ->
+        {type, options} = dimension_input(definition, opts)
+        %{key: definition.key, label: definition.label, type: type, options: options}
+      end)
+
+    assign(socket, :payment_dimensions, fields)
+  end
+
+  defp dimension_input(%{type: :enum, config: %{"use_value_set" => true}, id: id}, opts) do
+    options =
+      Ledger.list_active_dimension_values_for_definition!(id, opts)
+      |> Enum.sort_by(&{&1.sort_order, &1.label})
+      |> Enum.map(&{&1.label, &1.value})
+
+    {"select", options}
+  end
+
+  defp dimension_input(%{type: :boolean}, _opts),
+    do: {"select", [{"Yes", "true"}, {"No", "false"}]}
+
+  defp dimension_input(%{type: :number}, _opts), do: {"number", []}
+  defp dimension_input(_definition, _opts), do: {"text", []}
+
   def load_payment_for_edit(socket, payment_id) do
     case Finance.get_canonical_payment(payment_id,
            tenant: socket.assigns.tenant.id,
@@ -219,6 +248,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Data do
       "occurred_at" =>
         payment.occurred_at && Date.to_iso8601(DateTime.to_date(payment.occurred_at)),
       "customer_id" => payment.customer_id,
+      "dimensions" => latest_payload["dimensions"] || %{},
       "reference_number" =>
         latest_payload["reference_number"] ||
           get_in(payment.metadata || %{}, ["reference_number"])

@@ -184,6 +184,7 @@ defmodule BackfillWeb.Canonical.PaymentLive.Views do
   attr(:deposit_account_id, :string, default: nil)
   attr(:deposit_account_options, :list, default: [])
   attr(:payment_form_command_token, :string, required: true)
+  attr(:payment_dimensions, :list, required: true)
 
   def payment_form(assigns) do
     payment_form_template(assigns)

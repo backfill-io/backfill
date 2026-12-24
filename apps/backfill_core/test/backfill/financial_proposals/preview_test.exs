@@ -168,7 +168,7 @@ defmodule Backfill.FinancialProposals.PreviewTest do
     refute issued.fingerprint == before.fingerprint
   end
 
-  test "requiring approval blocks both forms of payment even when invoices are exempt", ctx do
+  test "both receipt types warn about journal review when invoices are exempt", ctx do
     {_, _, _, admin} = AccountsFixtures.admin_fixture(%{tenant: ctx.tenant})
     invoice = invoice(ctx)
     receipt = payment(ctx, invoice)
@@ -180,6 +180,17 @@ defmodule Backfill.FinancialProposals.PreviewTest do
         "customer_id" => ctx.customer
       })
 
+    receipts = [receipt, deposit]
+
+    previews =
+      for item <- receipts do
+        assert {:ok, %{ready?: true, items: [_, auto]}} =
+                 Preview.build(ctx.actor, [invoice, item])
+
+        assert auto.warnings == []
+        auto
+      end
+
     assert {:ok, _} =
              Tenants.update_tenant(
                ctx.tenant,
@@ -187,12 +198,14 @@ defmodule Backfill.FinancialProposals.PreviewTest do
                FinancialProposals.opts(admin)
              )
 
-    for item <- [receipt, deposit] do
-      assert {:ok, %{ready?: false, items: [issued, blocked]}} =
+    for {item, auto} <- Enum.zip(receipts, previews) do
+      assert {:ok, %{ready?: true, items: [issued, pending]}} =
                Preview.build(ctx.actor, [invoice, item])
 
-      assert issued.blockers == []
-      assert :payment_approval_required in blocked.blockers
+      assert issued.warnings == []
+      assert pending.warnings == [:journal_approval_required]
+      assert pending.lines == auto.lines
+      refute pending.fingerprint == auto.fingerprint
     end
   end
 

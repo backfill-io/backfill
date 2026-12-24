@@ -108,22 +108,22 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
     doc = Map.take(version, [:document_type, :tenant_id, :id])
     policies = Registry.list_applicable_to_document(doc) |> Registry.resolve_conflicts(doc)
 
-    with [%{module: ^module} = policy] <- policies,
-         mode = Config.get_posting_mode(policy, tenant, type),
-         {:ok, warnings} <- approvals(tenant, type, mode) do
-      resolved = ExecutionManifests.resolve(version, policy, tenant, mode)
+    case policies do
+      [%{module: ^module} = policy] ->
+        mode = Config.get_posting_mode(policy, tenant, type)
+        resolved = ExecutionManifests.resolve(version, policy, tenant, mode)
 
-      bundle = %{
-        manifest: resolved.components,
-        policy_meta: policy,
-        execution_config: resolved.execution_config
-      }
+        bundle = %{
+          manifest: resolved.components,
+          policy_meta: policy,
+          execution_config: resolved.execution_config
+        }
 
-      forecast = fn -> run_policy(module, version, tenant, mode, resolved.execution_config) end
-      {:ok, version, [bundle], forecast, warnings}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :unsupported_policy}
+        forecast = fn -> run_policy(module, version, tenant, mode, resolved.execution_config) end
+        {:ok, version, [bundle], forecast, approval_warnings(tenant, type, mode)}
+
+      _ ->
+        {:error, :unsupported_policy}
     end
   end
 
@@ -134,19 +134,18 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
     end
   end
 
-  defp approvals(tenant, type, mode) do
+  # A payment settles the invoice immediately. Its journal is a separate
+  # decision governed by the resolved policy, including any policy override.
+  defp approval_warnings(tenant, type, mode) do
     cond do
       type == "invoice" and ApprovalSettings.requires_approval?(tenant, type) ->
-        {:ok, [:invoice_approval_required]}
-
-      type == "payment" and ApprovalSettings.requires_approval?(tenant, type) ->
-        {:error, :payment_approval_required}
+        [:invoice_approval_required]
 
       mode == :require_approval ->
-        {:ok, [:journal_approval_required]}
+        [:journal_approval_required]
 
       true ->
-        {:ok, []}
+        []
     end
   end
 

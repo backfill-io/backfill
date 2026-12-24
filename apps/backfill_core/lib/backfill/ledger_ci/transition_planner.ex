@@ -20,6 +20,7 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
   for one version execute in registry priority order, matching the real engine.
   """
 
+  alias Backfill.ApprovalSettings
   alias Backfill.Ledger.JournalEntryReversal
   alias Backfill.Ledger.PostingPeriod
   alias Backfill.LedgerCI.{CanonicalJSON, SemanticHash}
@@ -972,14 +973,11 @@ defmodule Backfill.LedgerCI.TransitionPlanner do
         :error -> posting_mode(bundle) == :require_approval
       end
 
-    if approval_required? and
-         get(version, :document_type) != "fx_revaluation" do
-      payload = get(version, :payload) || %{}
-      status = get(payload, :approval_status) || get(payload, :status)
-      not is_nil(status) and to_string(status) != "approved"
-    else
-      false
-    end
+    ApprovalSettings.unapproved_document?(
+      get(version, :document_type),
+      get(version, :payload),
+      approval_required?
+    )
   end
 
   defp posting_mode(bundle) do

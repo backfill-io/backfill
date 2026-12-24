@@ -28,6 +28,27 @@ defmodule Backfill.ApprovalSettings do
     posting_mode_for(tenant, document_type) == :require_approval
   end
 
+  @doc """
+  Whether the source document must wait before running its posting policy.
+
+  On customer receipts, status describes payment completion. Only an explicit
+  approval_status can hold the source document for review. The posting mode
+  still determines whether the resulting journal is a draft.
+  """
+  def unapproved_document?("fx_revaluation", _, _), do: false
+  def unapproved_document?(_, _, false), do: false
+
+  def unapproved_document?(type, payload, true) do
+    approval = payload[:approval_status] || payload["approval_status"]
+
+    status =
+      if type in ["payment", "finance.payment"],
+        do: approval,
+        else: approval || payload[:status] || payload["status"]
+
+    status not in [nil, "approved", :approved]
+  end
+
   @doc "Choose the workflow action for a user submitting a draft."
   def submit_action(tenant, document_type) do
     if requires_approval?(tenant, document_type), do: :submit, else: :post

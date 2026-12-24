@@ -214,15 +214,12 @@ defmodule Backfill.Policies.Engine do
     end
   end
 
-  defp approval_required_but_not_approved?(tenant, canonical_version) do
-    if canonical_version.document_type != "fx_revaluation" and
-         ApprovalSettings.requires_approval?(tenant, canonical_version.document_type) do
-      payload = canonical_version.payload || %{}
-      status = payload["approval_status"] || payload["status"]
-      status != nil and status != "approved"
-    else
-      false
-    end
+  defp approval_required_but_not_approved?(tenant, version) do
+    ApprovalSettings.unapproved_document?(
+      version.document_type,
+      version.payload,
+      ApprovalSettings.requires_approval?(tenant, version.document_type)
+    )
   end
 
   defp reverse_document_postings(canonical_version, outcome) do

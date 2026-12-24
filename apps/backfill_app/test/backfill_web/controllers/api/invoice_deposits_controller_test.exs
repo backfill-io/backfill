@@ -5,11 +5,14 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
 
   import Ecto.Query
 
+  alias Backfill.AccountsFixtures
   alias Backfill.Actor
   alias Backfill.ApiClients
   alias Backfill.ApiClientsFixtures
   alias Backfill.BookkeepingAccess
   alias Backfill.Domains.Finance
+  alias Backfill.Domains.Ledger
+  alias Backfill.FinancialProposals
   alias Backfill.Inbound.Finance.InvoiceWorkflow
   alias Backfill.Permissions
   alias Backfill.Platform.ConnectionDefaults
@@ -41,7 +44,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
         authorize?: false
       )
 
-    txn = deposit!(tenant, bank)
+    txn = deposit!(tenant, bank, %{reference_number: "Bank statement label"})
     assert read!(client, "/v1/bank/accounts/#{bank.id}")["gl_account_id"] == accounts["bank"].id
     deposit = read!(client, "/v1/bank/transactions/#{txn.id}")
 
@@ -107,6 +110,82 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
     |> json_response(409)
 
     assert count_payments(ctx) == 1
+  end
+
+  for first <- [:inbox, :api] do
+    test "one receipt targeting two invoices is applied once with #{first} first", ctx do
+      {_, _, _, actor} = AccountsFixtures.member_fixture(%{tenant: ctx.tenant})
+      other_id = issue!(ctx.tenant, ctx.accounts, ctx.payload["customer_id"], "approved")
+
+      input = %{
+        "invoice_id" => other_id,
+        "deposit_account_id" => ctx.payload["deposit_to_account_id"],
+        "amount" => "100.000",
+        "currency" => "USD",
+        "payment_date" => "2026-01-20",
+        "reference" => "Receipt from Inbox"
+      }
+
+      assert {:ok, proposal} =
+               FinancialProposals.submit(actor, :record_payment, input, idempotency_key: "inbox")
+
+      approve = fn -> FinancialProposals.approve(actor, proposal.id, proposal.digest) end
+      key = Ecto.UUID.generate()
+      apply_deposit = fn status -> submit(ctx, ctx.payload, key) |> json_response(status) end
+
+      case unquote(first) do
+        :inbox ->
+          assert {:ok, %{status: :complete}} = approve.()
+          assert {:ok, %{status: :complete}} = approve.()
+          assert apply_deposit.(409)["message"] =~ "already recorded"
+          assert read!(ctx.client, "/v1/bank/transactions/#{ctx.txn.id}")["status"] == "pending"
+
+          assert read!(ctx.client, "/v1/invoices/#{ctx.payload["invoice_id"]}/settlement")[
+                   "payment_status"
+                 ] == "unpaid"
+
+        :api ->
+          assert apply_deposit.(200) == apply_deposit.(200)
+          assert {:error, :duplicate_payment} = approve.()
+
+          assert read!(ctx.client, "/v1/invoices/#{other_id}/settlement")["payment_status"] ==
+                   "unpaid"
+      end
+
+      assert count_payments(ctx) == 1
+    end
+  end
+
+  test "distinct reviewed bank credits of equal value can settle different invoices", ctx do
+    other = issue!(ctx.tenant, ctx.accounts, ctx.payload["customer_id"], "approved")
+    invoice = read!(ctx.client, "/v1/invoices/#{other}/settlement")
+    second = deposit!(ctx.tenant, ctx.bank, %{reference_number: "different bank receipt"})
+
+    payload = %{
+      ctx.payload
+      | "invoice_id" => other,
+        "expected_invoice_updated_at" => invoice["updated_at"]
+    }
+
+    submit(ctx, ctx.payload) |> json_response(200)
+    submit(%{ctx | txn: second}, payload) |> json_response(200)
+    assert count_payments(ctx) == 2
+  end
+
+  test "a missing payment dimension leaves the bank credit and invoice untouched", ctx do
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant.id, key: "region", label: "Region", required_scopes: ["payment"]},
+      tenant: ctx.tenant.id,
+      authorize?: false
+    )
+
+    assert (submit(ctx, ctx.payload) |> json_response(409))["message"] =~ "dimension"
+    assert count_payments(ctx) == 0
+    assert read!(ctx.client, "/v1/bank/transactions/#{ctx.txn.id}")["status"] == "pending"
+
+    assert read!(ctx.client, "/v1/invoices/#{ctx.payload["invoice_id"]}/settlement")[
+             "payment_status"
+           ] == "unpaid"
   end
 
   test "rejects stale or mismatched fields, partial deposits and draft invoices", ctx do
@@ -354,8 +433,6 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
   end
 
   defp invoice!(tenant, accounts, approval \\ "approved") do
-    connection_id = ConnectionDefaults.ensure_api_connection_id!(tenant)
-
     customer =
       Finance.create_canonical_customer!(
         %{
@@ -371,6 +448,11 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
         authorize?: false
       )
 
+    issue!(tenant, accounts, customer.id, approval)
+  end
+
+  defp issue!(tenant, accounts, customer_id, approval) do
+    connection_id = ConnectionDefaults.ensure_api_connection_id!(tenant)
     source_id = Ecto.UUID.generate()
 
     assert {:ok, %{document_id: invoice_id}} =
@@ -381,7 +463,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsControllerTest do
                  "source_id" => source_id,
                  "source_system" => "api",
                  "connection_id" => connection_id,
-                 "customer_id" => customer.id,
+                 "customer_id" => customer_id,
                  "document_number" => source_id,
                  "status" => approval,
                  "approval_status" => approval,

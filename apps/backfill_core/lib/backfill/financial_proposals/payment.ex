@@ -166,11 +166,11 @@ defmodule Backfill.FinancialProposals.Payment do
   end
 
   def check_duplicate(actor, customer_id, input, mode \\ :preview)
-      when mode in [:preview, :commit] do
+      when mode in [:preview, :commit, :bank_application] do
     # Different invoice locks can protect proposals for the same receipt.
     # Take the staging lock after the invoice lock, then read committed payments
     # in a new statement so an approval that waited sees the winner's payment.
-    if mode == :commit do
+    if mode in [:commit, :bank_application] do
       :ok = Repo.advisory_xact_lock(actor.tenant.id, identity(customer_id, input))
     end
 
@@ -188,11 +188,22 @@ defmodule Backfill.FinancialProposals.Payment do
 
     with {:ok, payments} <-
            Finance.list_canonical_payments(Keyword.put(read_opts(actor), :query, filter: filter)) do
-      if Enum.any?(payments, &(&1.status not in [:void, :voided, "void", "voided"])),
+      if Enum.any?(payments, &duplicate?(&1, mode)),
         do: {:error, :duplicate_payment},
         else: :ok
     end
   end
+
+  defp duplicate?(%{status: status}, _) when status in [:void, :voided, "void", "voided"],
+    do: false
+
+  # Reviewed proposals use a conservative identity even if the reference changes.
+  # Other receipts are checked by the payment writer against the bank evidence.
+  # Two different feed rows need not represent the same receipt.
+  defp duplicate?(payment, :bank_application),
+    do: is_binary(payment.metadata["financial_proposal_id"])
+
+  defp duplicate?(_payment, _mode), do: true
 
   def invoice_summary(invoice) do
     Map.take(invoice, [

@@ -11,6 +11,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   import Ecto.Query, only: [from: 2]
 
   alias Backfill.BookkeepingAccess
+  alias Backfill.FinancialProposals.Payment
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Matching.InvoiceMatcher
   alias Backfill.Platform.ConnectionDefaults
@@ -20,6 +21,7 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
   alias BackfillWeb.Api.ControllerHelpers, as: H
   alias BackfillWeb.Api.ResponseHelpers
   alias BackfillWeb.Plugs.RequireScope
+  alias BackfillWeb.SettlementErrors
 
   plug(BackfillWeb.Plugs.RequireScope, scope: "finance:read")
   plug(BackfillWeb.Plugs.RequireScope, scope: "banking:read")
@@ -137,7 +139,10 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
            {:ok, gl} <- locked(Account, body["deposit_to_account_id"], read),
            :ok <- check_bank(bank, gl),
            {:ok, invoice} <- locked(Invoice, body["invoice_id"], read),
-           :ok <- check_invoice(invoice, txn, body, amount) do
+           :ok <- check_invoice(invoice, txn, body, amount),
+           receipt =
+             Map.put(body, "payment_date", Date.to_iso8601(DateTime.to_date(txn.posted_at))),
+           :ok <- Payment.check_duplicate(actor, invoice.customer_id, receipt, :bank_application) do
         actor = BookkeepingAccess.bind_invoice_deposit(actor, txn, invoice)
 
         opts =
@@ -145,15 +150,41 @@ defmodule BackfillWeb.Api.InvoiceDepositsController do
 
         # A company's first native payment may be this one.
         ConnectionDefaults.ensure_api_connection_id!(tenant)
-        InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts)
+        # Propagate the mutation's reason before a nested rollback turns it
+        # into a generic :rollback at the outer transaction boundary.
+        case InvoiceMatcher.link_to_invoice(txn, tenant, %{invoice.id => amount}, opts) do
+          {:ok, _} = applied -> applied
+          {:error, reason} -> Repo.rollback(reason)
+        end
       end
     end)
     |> case do
-      {:ok, result} -> {:ok, result}
-      {:error, {:not_found, _} = reason} -> {:error, reason}
-      {:error, {:conflict, _} = reason} -> {:error, reason}
-      {:error, %PeriodLock.PeriodClosedError{} = reason} -> {:error, reason}
-      {:error, _} -> conflict("Could not apply the reviewed deposit. Refresh both records.")
+      {:ok, result} ->
+        {:ok, result}
+
+      {:error, {:not_found, _} = reason} ->
+        {:error, reason}
+
+      {:error, {:conflict, _} = reason} ->
+        {:error, reason}
+
+      {:error, %PeriodLock.PeriodClosedError{} = reason} ->
+        {:error, reason}
+
+      {:error, :duplicate_payment} ->
+        conflict("This payment was already recorded. Review the existing receipt.")
+
+      {:error, reason} ->
+        case SettlementErrors.fetch(reason) do
+          {:ok, {:conflict, _} = error} ->
+            {:error, error}
+
+          {:ok, {:invalid_payload, %{dimensions: _}}} ->
+            conflict("Record this receipt manually with the required payment dimensions.")
+
+          _ ->
+            conflict("Could not apply the reviewed deposit. Refresh both records.")
+        end
     end
   end
 

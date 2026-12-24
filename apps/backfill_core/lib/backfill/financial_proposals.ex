@@ -363,6 +363,7 @@ defmodule Backfill.FinancialProposals do
   def evidence_upload(actor, proposal_id, upload_id) do
     with {:ok, actor} <- refresh_actor(actor),
          {:ok, proposal} <- get(actor, proposal_id),
+         true <- proposal.origin != :api or ReviewAccess.allowed?(actor, proposal.kind),
          attachment when is_map(attachment) <-
            Enum.find(proposal.evidence["attachments"] || [], &(&1["id"] == upload_id)),
          {:ok, upload} <-

@@ -52,6 +52,31 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     }
   end
 
+  test "only invoice and payment reviewers can download API evidence", ctx do
+    invoice = issued_invoice(ctx)
+    payment = deposit(ctx, %{"invoice_proposal_id" => invoice.id}, "85.00")
+    claim(ctx, [%{"action" => "include", "id" => invoice.id}])
+    assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, payment.id)
+
+    readers =
+      for role <- [:viewer, :accountant] do
+        {user, tenant, membership, _} =
+          AccountsFixtures.user_with_role_fixture(role, %{tenant: ctx.reviewer.tenant})
+
+        log_in_user(build_conn(), user, tenant, membership)
+      end
+
+    for {proposal, bytes} <- [{invoice, @pdf}, {payment, @png}] do
+      [file] = proposal.evidence["attachments"]
+      path = "/assistant/evidence/#{proposal.id}/#{file["id"]}"
+      assert response(get(ctx.conn, path), 200) == bytes
+
+      for conn <- readers do
+        assert response(get(conn, path), 404) == "File unavailable"
+      end
+    end
+  end
+
   test "claimed submissions stay readable but approval moves to the reviewing batch", ctx do
     invoice = issued_invoice(ctx)
     payment = deposit(ctx, %{"invoice_proposal_id" => invoice.id}, "85.00")

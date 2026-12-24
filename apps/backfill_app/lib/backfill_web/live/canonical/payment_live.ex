@@ -123,6 +123,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           return_to = params["return_to"]
 
           socket
+          |> Data.load_payment_dimensions()
           |> assign(:form_mode, :new)
           |> assign(
             :form,
@@ -143,6 +144,7 @@ defmodule BackfillWeb.Canonical.PaymentLive do
           payment_id = params["id"]
 
           socket
+          |> Data.load_payment_dimensions()
           |> Data.load_payment_for_edit(payment_id)
 
         :index ->

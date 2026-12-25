@@ -123,15 +123,11 @@ defmodule Backfill.Policies.SettlementPostingTest do
       original = active_entry!(context, document)
       close!(context)
 
-      # The receivables audit does not yet subtract unused credit memos.
-      audits =
-        if unquote(kind) == :invoice, do: @audits -- ["subledger.ar_reconciles"], else: @audits
-
       apply_credit!(context, unquote(kind), credit, document, "20", ~D[2026-02-10])
-      assert_settled!(context, original, document, audits)
+      assert_settled!(context, original, document)
 
       void_credit!(context, unquote(kind), credit, ~D[2026-02-12])
-      assert_settled!(context, original, document, audits)
+      assert_settled!(context, original, document)
     end
 
     test "another settlement posts after a second close for a #{kind}", context do
@@ -205,7 +201,7 @@ defmodule Backfill.Policies.SettlementPostingTest do
 
   # The invoice or bill still nets to one January posting, and the latest
   # version owns the entry that carries it.
-  defp assert_settled!(context, original, document, audits \\ @audits) do
+  defp assert_settled!(context, original, document) do
     drain!(context)
     entry = active_entry!(context, document)
     head = TenantRecords.one!(context.tenant.id, head_query(document))
@@ -226,7 +222,7 @@ defmodule Backfill.Policies.SettlementPostingTest do
     end
 
     for date <- [@cutoff, ~D[2026-02-28]] do
-      report = Audit.run(context.tenant, audits, as_of: date)
+      report = Audit.run(context.tenant, @audits, as_of: date)
       failed = Enum.reject(report["checks"], &(&1["status"] == "passed"))
       assert failed == [], inspect({date, failed}, pretty: true)
     end

@@ -1,6 +1,56 @@
 # API changelog
 
-## Unreleased
+## Backfill 0.5.0
+
+### Proposals and restricted keys
+
+A client with `proposals:write` can submit a sales invoice or customer payment
+for human review with `POST /v1/proposals` and check its status with
+`GET /v1/proposals/{id}`. Submission requires an `Idempotency-Key` and records
+nothing in the books. A signed-in person reviews and executes proposals in the
+Finance Inbox or through `/v1/operator/session` and `/v1/proposal_batches`.
+API keys cannot approve proposals.
+
+New keys can be limited to specific access. `GET /v1/access` returns the key's
+type and its read, summary and proposal access. Keys created before this
+release keep their scopes. The five action scopes at the end of this table
+also need `finance:read`, and matching deposits needs `banking:read`.
+
+| Scope | Access |
+| --- | --- |
+| `reports:summary` | Report totals under `/v1/summary/reports`, without names |
+| `finance:activity` | Individual amounts and dates under `/v1/summary/activity`, without names |
+| `proposals:write` | Submit invoices and payments for review |
+| `receivables:write` | Create customer invoices and record payments |
+| `receivables:approve` | Approve invoices waiting for approval |
+| `journals:create` | Create draft or posted journal entries |
+| `banking:categorize` | Categorize pending bank withdrawals |
+| `banking:apply_payment` | Match a USD deposit to one unpaid invoice |
+
+### Other new endpoints
+
+- `GET /v1/book` identifies the company and its posting settings.
+- `GET /v1/invoices/{id}/settlement` returns approval and payment status.
+- `POST /v1/invoices/{id}/post` submits and approves a reviewed draft.
+- `POST /v1/bank/transactions/{id}/apply_payment` applies a pending USD
+  deposit to one unpaid invoice in full.
+
+The OpenAPI document at `/openapi.json` describes these endpoints. Version
+0.1.0 of `@backfill-io/api-client` on npm predates them.
+
+### Payments and credit memos
+
+- Creating a completed payment, or confirming a pending one, returns
+  `422 period_closed` when its date is in a closed period. Retrying a request
+  that already succeeded still returns the original result.
+- A completed payment that lacks a required dimension returns
+  `422 validation_error`.
+- A payment that matches a deposit already recorded through bank matching
+  returns `409 conflict`.
+- Rejecting a draft credit memo returns `409 conflict` instead of
+  `500 server_error`.
+
+### Tax identifiers and Form 1099
 
 Customer and vendor responses now return `null` for `data.tax_ids`, including
 on retries. Customer responses also return `null` for

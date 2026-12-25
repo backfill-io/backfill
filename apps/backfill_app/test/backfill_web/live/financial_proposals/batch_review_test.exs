@@ -279,7 +279,7 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     assert has_element?(view, "#approve-selected", "Approve 2 proposals")
     view |> element("#approve-selected") |> render_click()
 
-    assert has_element?(view, "#proposal-review-results", "1 approved · 1 failed")
+    assert has_element?(view, "#proposal-review-results", "1 approved, 1 not approved")
 
     assert has_element?(
              view,
@@ -305,8 +305,16 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     assert {:ok, _} = FinancialProposals.approve(ctx.reviewer, other.id, other.digest)
     view |> element("#approve-selected") |> render_click()
 
-    assert has_element?(view, "#proposal-review-results", "1 approved · 1 failed")
-    assert has_element?(view, "#proposal-error-#{stale.id} a", "INV-3")
+    assert has_element?(view, "#proposal-review-results", "1 approved, 1 not approved")
+    assert has_element?(view, "#proposal-error-#{stale.id}", "INV-3")
+
+    assert has_element?(
+             view,
+             "#proposal-error-#{stale.id} a[href^='/inbox/#{stale.result["task_id"]}']",
+             "Open proposal"
+           )
+
+    assert has_element?(view, "#approved-proposals a[href^='/payments/']", "Payment for invoice")
 
     assert has_element?(
              view,

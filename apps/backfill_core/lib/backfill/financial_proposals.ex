@@ -512,6 +512,27 @@ defmodule Backfill.FinancialProposals do
     Phoenix.PubSub.broadcast(Backfill.PubSub, "inbox:#{actor.tenant.id}", {:inbox_updated, nil})
   end
 
+  @doc """
+  Explains to a reviewer why approval failed, naming the invoice balance when
+  the payment no longer fits. API clients keep receiving the general reason.
+  """
+  def failure_message(actor, id, :invalid_payment) do
+    with {:ok, %{kind: :payment, payload: %{"invoice_id" => invoice_id} = payload}} <-
+           get(actor, id),
+         {:ok, invoice} <- Finance.get_canonical_invoice(invoice_id, opts(actor)),
+         %Decimal{} = balance <- Payment.invoice_balance(invoice),
+         :gt <- Decimal.compare(Decimal.new(payload["amount"]), balance) do
+      if Decimal.positive?(balance),
+        do:
+          "This payment is more than the invoice still owes, which is #{invoice.currency} #{balance}. Dismiss it and submit the right amount.",
+        else: "This invoice is already fully paid. If this payment is a duplicate, dismiss it."
+    else
+      _ -> error_message(:invalid_payment)
+    end
+  end
+
+  def failure_message(_actor, _id, reason), do: error_message(reason)
+
   def error_message(:forbidden), do: "Your current access does not allow this action."
 
   def error_message(:workspace_required),

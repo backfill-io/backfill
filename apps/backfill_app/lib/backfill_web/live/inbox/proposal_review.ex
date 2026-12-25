@@ -9,6 +9,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
   alias Backfill.FinancialProposals
   alias BackfillWeb.Components.Modal
   alias BackfillWeb.FinancialProposals.Cards
+  alias BackfillWeb.Helpers.Formatting
   alias BackfillWeb.InboxLive.{TaskActions, TaskFiltering}
 
   def open(socket) do
@@ -22,7 +23,10 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
              %{
                digest: proposal.digest,
                task_id: proposal.result["task_id"],
-               label: label(proposal)
+               kind: proposal.kind,
+               customer: proposal.result["customer_name"],
+               invoice: proposal.result["invoice_number"],
+               amount: amount(proposal)
              }}
           end)
 
@@ -81,15 +85,21 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
   end
 
   defp report(socket, entries, results) do
+    actor = socket.assigns.actor
+
     failures =
-      for {id, {:error, reason}} <- results, into: %{} do
-        {id, Map.put(entries[id], :message, FinancialProposals.error_message(reason))}
+      for {id, {:error, reason}} <- results do
+        message = FinancialProposals.failure_message(actor, id, reason)
+        Map.merge(entries[id], %{id: id, message: message})
       end
 
-    approved = length(results) - map_size(failures)
+    approved =
+      for {id, {:ok, saved}} <- results do
+        Map.merge(entries[id], %{id: id, path: document_path(saved)})
+      end
 
-    if map_size(failures) == 0 do
-      {:noreply, put_flash(socket, :success, "Approved #{proposal_count(approved)}")}
+    if failures == [] do
+      {:noreply, put_flash(socket, :success, "Approved #{proposal_count(length(approved))}")}
     else
       {:noreply, assign(socket, :proposal_review, %{approved: approved, failures: failures})}
     end
@@ -100,19 +110,39 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
 
   def dialog(%{review: %{failures: _}} = assigns) do
     ~H"""
-    <Modal.modal id="proposal-review-results" title="Approval results" size="xl"
-      subtitle={"#{@review.approved} approved · #{map_size(@review.failures)} failed"} on_close="close_proposal_review">
-      <ul class="max-h-[50vh] overflow-y-auto divide-y divide-neutral text-sm">
-        <li :for={{id, failure} <- @review.failures} id={"proposal-error-#{id}"} class="space-y-1 py-3 break-words">
-          <.link navigate={~p"/inbox/#{failure.task_id}?type=drafts"} class="link text-primary">
-            {failure.label}
-          </.link>
-          <p class="text-error">{failure.message}</p>
-        </li>
-      </ul>
+    <Modal.modal id="proposal-review-results" title={results_title(@review)} size="xl"
+      subtitle={results_subtitle(@review.failures)} on_close="close_proposal_review">
+      <div class="max-h-[55vh] space-y-5 overflow-y-auto text-sm">
+        <section class="space-y-2">
+          <h3 class="font-medium text-base-content">Not approved</h3>
+          <ul class="space-y-2">
+            <li :for={failure <- @review.failures} id={"proposal-error-#{failure.id}"}
+              class="flex gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
+              <.icon name="hero-exclamation-triangle" class="mt-0.5 size-5 shrink-0 text-warning" />
+              <div class="min-w-0 flex-1 space-y-2">
+                <.result_summary entry={failure} />
+                <p class="break-words text-base-content">{failure.message}</p>
+                <.link navigate={~p"/inbox/#{failure.task_id}?type=drafts"} class="btn btn-sm btn-outline"
+                  aria-label={"Open proposal for invoice #{failure.invoice}"}>
+                  Open proposal
+                </.link>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <section :if={@review.approved != []} id="approved-proposals" class="space-y-2">
+          <h3 class="font-medium text-base-content">Approved</h3>
+          <ul class="divide-y divide-neutral rounded-lg border border-neutral">
+            <li :for={entry <- @review.approved} class="flex gap-3 p-3">
+              <.icon name="hero-check-circle" class="mt-0.5 size-5 shrink-0 text-success" />
+              <div class="min-w-0 flex-1"><.result_summary entry={entry} /></div>
+            </li>
+          </ul>
+        </section>
+      </div>
       <:footer>
-        <button id="close-proposal-results" type="button" class="btn btn-sm" phx-click="close_proposal_review">
-          Back to Inbox
+        <button id="close-proposal-results" type="button" class="btn btn-sm btn-primary" phx-click="close_proposal_review">
+          Done
         </button>
       </:footer>
     </Modal.modal>
@@ -154,11 +184,44 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
     """
   end
 
-  defp label(proposal) do
-    amount = proposal.payload["amount"] || proposal.payload["total_amount"]
+  attr(:entry, :map, required: true)
 
-    "#{action(proposal.kind)} · #{proposal.result["customer_name"]} · " <>
-      "Invoice #{proposal.result["invoice_number"]} · #{proposal.payload["currency"]} #{amount}"
+  defp result_summary(assigns) do
+    ~H"""
+    <div class="flex items-start justify-between gap-4">
+      <div class="min-w-0">
+        <.link :if={@entry[:path]} navigate={@entry.path} class="font-medium text-base-content hover:underline">
+          {result_name(@entry)}
+        </.link>
+        <p :if={!@entry[:path]} class="font-medium text-base-content">{result_name(@entry)}</p>
+        <p class="truncate text-xs text-base-content/60">{@entry.customer}</p>
+      </div>
+      <span class="shrink-0 font-medium tabular-nums text-base-content">{@entry.amount}</span>
+    </div>
+    """
+  end
+
+  defp result_name(%{kind: :payment, invoice: number}), do: "Payment for invoice #{number}"
+  defp result_name(%{invoice: number}), do: "Invoice #{number}"
+
+  defp results_title(%{approved: [], failures: failures}),
+    do: "#{proposal_count(length(failures))} not approved"
+
+  defp results_title(%{approved: approved, failures: failures}),
+    do: "#{length(approved)} approved, #{length(failures)} not approved"
+
+  defp results_subtitle([_]),
+    do: "Nothing was recorded for the one that wasn’t approved. It’s still in your Inbox."
+
+  defp results_subtitle(_),
+    do: "Nothing was recorded for the ones that weren’t approved. They’re still in your Inbox."
+
+  defp document_path(%{result: %{"document_id" => id}, kind: :payment}), do: ~p"/payments/#{id}"
+  defp document_path(%{result: %{"document_id" => id}}), do: ~p"/invoices/#{id}"
+  defp document_path(_), do: nil
+
+  defp amount(%{payload: payload}) do
+    Formatting.format_currency(payload["amount"] || payload["total_amount"], payload["currency"])
   end
 
   defp action(:invoice_import), do: "Import invoice"

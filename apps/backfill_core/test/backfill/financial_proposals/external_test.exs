@@ -307,6 +307,9 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     before = financial_state(ctx)
     assert {:error, :invalid_payment} = approve(ctx, draft)
 
+    assert FinancialProposals.failure_message(ctx.reviewer, draft.id, :invalid_payment) =~
+             "already fully paid"
+
     assert {:error, :invalid_payment} =
              submit(ctx.client, put_in(command, ["payload", "amount"], "1"))
 

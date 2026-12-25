@@ -13,6 +13,7 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
   """
 
   alias Backfill.ApprovalSettings
+  alias Backfill.FinancialProposals.InvoiceImport
   alias Backfill.Ledger.{PeriodLock, PostingPeriod}
   alias Backfill.LedgerCI.{CanonicalJSON, ExecutionManifests, Invariants, SemanticHash}
   alias Backfill.LedgerCI.TransitionPlanner.ReadSet
@@ -88,7 +89,7 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
         {:ok, version, [], fn -> journal(proposal.payload["lines"], version.currency) end, []}
 
       :invoice_import ->
-        lines = Enum.map(proposal.payload["lines"], &Map.put(&1, "line_type", "line_item"))
+        lines = InvoiceImport.document_lines(proposal.payload["lines"])
         payload = Map.put(proposal.payload, "lines", lines)
         policy(tenant, version, "invoice", InvoicePack, payload, payload["total_amount"])
 

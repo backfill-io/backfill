@@ -6,6 +6,10 @@
   and in `/v1/proposal_batches`. Omit the field when there is no original file.
   A supplied file is checked as before, and the reviewer sees when there is none.
   `GET /v1/book` lists `batch_files_optional` when the server supports this.
+- Invoice lines in proposals accept an optional `item_id`, the ID of an active
+  product or service from `GET /v1/items` that is sold to customers. The created
+  invoice is linked to it, and the reviewer sees its name. `item_names` in a
+  proposal batch lists those names. `GET /v1/book` lists `invoice_line_items`.
 
 ## Backfill 0.5.0
 

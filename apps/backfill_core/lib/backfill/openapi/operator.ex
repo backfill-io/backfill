@@ -227,6 +227,11 @@ defmodule Backfill.OpenAPI.Operator do
         "original_accounts" => Map.put(array(@uuid, 1), "type", ["array", "null"]),
         "customer_id" => Map.put(@uuid, "type", ["string", "null"]),
         "customer_name" => %{"type" => ["string", "null"]},
+        "item_names" => %{
+          "type" => ["object", "null"],
+          "additionalProperties" => @string,
+          "description" => "Names of the products and services on an invoice, by item ID."
+        },
         "payload" => %{"type" => "object", "additionalProperties" => true},
         "status" => %{
           "type" => "string",
@@ -236,7 +241,7 @@ defmodule Backfill.OpenAPI.Operator do
         "message" => %{"type" => ["string", "null"]},
         "evidence" => Map.put(object(@evidence), "type", ["object", "null"])
       },
-      ~w(document_id message evidence draft_key original_accounts customer_id customer_name)
+      ~w(document_id message evidence draft_key original_accounts customer_id customer_name item_names)
     )
   end
 

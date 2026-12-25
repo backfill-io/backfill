@@ -58,6 +58,7 @@ defmodule Backfill.FinancialProposals.Workspace.Change do
       customer_id:
         if(p.kind == :invoice_import, do: p.payload["customer_id"], else: p.result["customer_id"]),
       customer_name: p.result["customer_name"],
+      item_names: p.result["item_names"],
       document_id: p.result["document_id"],
       draft_key: draft_key(p),
       original_accounts: p.result["original_accounts"],

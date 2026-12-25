@@ -16,13 +16,13 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     UserManagement
   }
 
-  alias Backfill.Domains.{Finance, Inbox, Ledger}
+  alias Backfill.Domains.{Document, Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
   alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Privacy.Deletion
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
-  alias Backfill.Resources.Finance.Proposal
+  alias Backfill.Resources.Finance.{Item, Proposal}
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.{RunPoliciesWorker, TenantDeletionCleanupWorker}
 
@@ -1029,6 +1029,114 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert {:ok, %{status: :complete}} = approve(ctx, draft)
     assert [%{attachment_filename: nil}] = Finance.list_canonical_invoices!(ctx.opts)
     assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+  end
+
+  test "an invoice keeps its products, hours and rates from draft to posted invoice", ctx do
+    item = item!(ctx, "Design work")
+
+    lines = [
+      item_line(ctx, item, "Page layout", "2.5", "80.00", "200.00"),
+      item_line(ctx, item, "Logo sketches", "3", "80.00", "240.00")
+    ]
+
+    command = invoice_with(ctx, lines, "440.00")
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Hours"}, "hours")
+    assert {:ok, batch} = change(ctx.reviewer, batch, [command], "stage")
+    names = %{item.id => "Design work"}
+    assert [%{id: id, item_names: ^names}] = batch.items
+
+    # Changing the revenue account keeps the product.
+    [shipping] = Ledger.get_account_by_slot!("shipping_income", ctx.opts)
+    accounts = [shipping.id, ctx.income]
+    edit = %{"action" => "set_invoice_accounts", "id" => id, "account_ids" => accounts}
+    assert {:ok, batch} = change(ctx.reviewer, batch, [edit], "accounts")
+    assert [%{item_names: ^names, payload: %{"lines" => [%{"item_id" => _} | _]}}] = batch.items
+
+    command = preview!(ctx.reviewer, batch, [id])
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(ctx.reviewer, batch.id, command, "approve")
+
+    [invoice] = Finance.list_canonical_invoices!(ctx.opts)
+    detail = Document.load_document_detail!(invoice.id, %{include_related?: false}, ctx.opts)
+
+    assert [{"Page layout", "2.5"}, {"Logo sketches", "3"}] ==
+             for(l <- detail.lines, do: {l.description, to_string(Decimal.normalize(l.quantity))})
+
+    for line <- detail.lines do
+      assert line.dimensions["product_id"] == item.id
+      assert Decimal.equal?(line.dimensions["unit_amount"], "80")
+    end
+  end
+
+  test "only active products that this company sells can be used", ctx do
+    item = item!(ctx, "Design work")
+    line = &item_line(ctx, &1, "Work", "1", "100.00", "100.00")
+    ok = invoice_with(ctx, [line.(item)], "100.00")
+
+    other = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    {_, _, _, stranger} = AccountsFixtures.member_fixture(%{tenant: other})
+    other_opts = FinancialProposals.opts(stranger)
+    [income] = Ledger.get_account_by_slot!("revenue", other_opts)
+    foreign = item!(%{tenant: other, opts: other_opts, income: income.id}, "Foreign")
+
+    for id <- [foreign.id, Ecto.UUID.generate(), "Design work", "", nil, 7] do
+      bad = put_in(ok, ["payload", "lines", Access.at(0), "item_id"], id)
+      assert {:error, {:invalid_proposal, _}} = submit(ctx.client, bad)
+    end
+
+    draft = stage!(ctx, ok)
+
+    for {field, off, on} <- [{:active, false, true}, {:is_sold, false, true}] do
+      set_item!(item, [{field, off}])
+      assert {:error, :stale_proposal} = approve(ctx, draft)
+      set_item!(item, [{field, on}])
+    end
+
+    # The reviewer approved a name. A renamed product needs another look.
+    set_item!(item, name: "Hardware")
+    assert {:error, :stale_proposal} = approve(ctx, draft)
+    assert_pending(ctx, draft)
+    set_item!(item, name: "Design work")
+    assert {:ok, %{status: :complete}} = approve(ctx, draft)
+  end
+
+  defp item!(ctx, name) do
+    Finance.create_canonical_item!(
+      %{
+        tenant_id: ctx.tenant.id,
+        canonical: %{
+          "source_system" => "manual",
+          "source_id" => Ecto.UUID.generate(),
+          "name" => name,
+          "item_type" => "service",
+          "is_sold" => true,
+          "is_purchased" => false,
+          "revenue_account_id" => ctx.income
+        }
+      },
+      ctx.opts
+    )
+  end
+
+  defp set_item!(item, changes),
+    do: {1, _} = Repo.update_all(from(i in Item, where: i.id == ^item.id), set: changes)
+
+  defp item_line(ctx, item, description, quantity, price, amount) do
+    %{
+      "item_id" => item.id,
+      "account_id" => ctx.income,
+      "description" => description,
+      "quantity" => quantity,
+      "unit_price" => price,
+      "amount" => amount
+    }
+  end
+
+  defp invoice_with(ctx, lines, total) do
+    request(ctx, :invoice)
+    |> Map.drop(["batch_id", "evidence"])
+    |> update_in(["payload"], &Map.merge(&1, %{"lines" => lines, "total_amount" => total}))
   end
 
   test "an empty file list is refused, and a lost file never counts as optional", ctx do

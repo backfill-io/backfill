@@ -1728,12 +1728,14 @@ export interface Components {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity?: never;
           unit_price?: never;
         } | {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity: string;
           unit_price: string;
         }>;
@@ -1874,6 +1876,7 @@ export interface Components {
         sha256: string;
       } | null;
       id: string;
+      item_names?: Record<string, string> | null;
       message?: string | null;
       original_accounts?: NonEmptyArray<string> | null;
       payload: Record<string, unknown>;
@@ -1932,12 +1935,14 @@ export interface Components {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity?: never;
           unit_price?: never;
         } | {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity: string;
           unit_price: string;
         }>;

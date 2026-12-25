@@ -107,6 +107,7 @@ defmodule BackfillWeb.FinancialProposals.Details do
             <tbody class="divide-y divide-neutral/50">
               <tr :for={line <- @payload["lines"]} class="align-top">
                 <td class="py-2">
+                  <Cards.item_name line={line} result={@result} />
                   {line["description"]}
                   <span class="block text-xs text-base-content/60">
                     {Map.get(@result["account_names"] || @accounts, line["account_id"], line["account_id"])}

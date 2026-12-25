@@ -137,14 +137,16 @@ defmodule Backfill.OpenAPI.Proposal do
     line = %{
       "description" => %{"type" => "string", "minLength" => 1, "maxLength" => 2000},
       "account_id" => @uuid,
-      "amount" => @amount
+      "amount" => @amount,
+      "item_id" =>
+        Map.put(@uuid, "description", "Optional. An active product or service that is sold.")
     }
 
     %{
       "description" => "When provided, quantity times unit_price must equal amount.",
       "oneOf" => [
-        object(line),
-        object(Map.merge(line, %{"quantity" => @amount, "unit_price" => @amount}))
+        object(line, ["item_id"]),
+        object(Map.merge(line, %{"quantity" => @amount, "unit_price" => @amount}), ["item_id"])
       ]
     }
   end

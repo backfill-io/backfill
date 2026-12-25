@@ -136,6 +136,7 @@ defmodule BackfillWeb.FinancialProposals.Cards do
             <tbody>
               <tr :for={line <- @payload["lines"]} class="border-t border-base-200 align-top">
                 <td class="py-2 pr-2">
+                  <.item_name line={line} result={@proposal.result} />
                   {line["description"]}
                   <span class="block text-base-content/60">
                     {Map.get(@proposal.result["account_names"] || @accounts, line["account_id"], line["account_id"])}
@@ -189,6 +190,18 @@ defmodule BackfillWeb.FinancialProposals.Cards do
         <span class="break-all">{attachment["filename"]}</span>
       </.link>
     </section>
+    """
+  end
+
+  attr(:line, :map, required: true)
+  attr(:result, :map, required: true)
+
+  @doc "The product or service on an invoice line, above its description."
+  def item_name(assigns) do
+    ~H"""
+    <.link :if={id = @line["item_id"]} navigate={~p"/items/#{id}"} class="block font-medium text-primary hover:underline">
+      {(@result["item_names"] || %{})[id] || "Product/Service"}
+    </.link>
     """
   end
 

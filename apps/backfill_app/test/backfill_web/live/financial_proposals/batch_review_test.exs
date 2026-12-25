@@ -264,6 +264,48 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     refute has_element?(view, "[data-no-source-file]")
   end
 
+  test "the reviewer sees the product, hours and rate on each invoice line", ctx do
+    item =
+      Finance.create_canonical_item!(
+        %{
+          tenant_id: ctx.reviewer.tenant.id,
+          canonical: %{
+            "source_system" => "manual",
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Design work",
+            "item_type" => "service",
+            "is_sold" => true,
+            "is_purchased" => false,
+            "revenue_account_id" => ctx.revenue.id
+          }
+        },
+        ctx.opts
+      )
+
+    line = %{
+      "item_id" => item.id,
+      "description" => "Logo sketches",
+      "quantity" => "3.4",
+      "unit_price" => "25.00",
+      "amount" => "85.00",
+      "account_id" => ctx.revenue.id
+    }
+
+    input = Map.put(invoice_input(ctx), "lines", [line])
+    invoice = submit_command(ctx, "import_invoice", input)
+    link = "a[href='/items/#{item.id}']"
+
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{invoice.result["task_id"]}?type=drafts")
+    card = "#inbox-detail-pane #proposal-#{invoice.id}"
+    assert has_element?(view, "#{card} #{link}", "Design work")
+    assert has_element?(view, "#{card} td", "3.4")
+    view |> element("#{card} button[phx-click=approve_proposal]") |> render_click()
+
+    saved = Finance.get_proposal!(invoice.id, ctx.opts)
+    {:ok, view, _} = live(ctx.conn, "/invoices/#{saved.result["document_id"]}")
+    assert has_element?(view, link, "Design work")
+  end
+
   test "journal editor events cannot change or interrupt a payment review", ctx do
     payment = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
     {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{payment.id}")

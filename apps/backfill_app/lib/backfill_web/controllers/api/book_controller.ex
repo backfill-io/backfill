@@ -29,7 +29,8 @@ defmodule BackfillWeb.Api.BookController do
           "invoice_settlement",
           "apply_invoice_deposit",
           "invoice_approve",
-          "batch_files_optional"
+          "batch_files_optional",
+          "invoice_line_items"
         ]
       }
     })

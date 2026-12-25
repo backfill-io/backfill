@@ -37,7 +37,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       html = render(view)
 
       assert html =~ "Create API Key"
-      assert html =~ "What can this key see?"
+      assert html =~ "How much can this key see?"
       assert html =~ "What can it do?"
       assert html =~ "scopes[finance:write]"
       assert html =~ "scopes[banking:read]"
@@ -112,7 +112,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       see(view, "totals")
       assert offered(view) == ~w(finance:activity proposals:write)
 
-      see(view, "nothing")
+      see(view, "send_only")
+      assert has_element?(view, "#key-see", "Can’t see your books.")
       assert offered(view) == ["proposals:write"]
       assert has_element?(view, "input[name='scopes[proposals:write]'][checked][disabled]")
     end
@@ -130,7 +131,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
             {"totals", [], "private_agent", ["reports:summary"]},
             {"totals", ~w(finance:activity proposals:write), "private_agent",
              ~w(finance:activity proposals:write reports:summary)},
-            {"nothing", [], "submission", ["proposals:write"]}
+            {"send_only", [], "submission", ["proposals:write"]}
           ] do
         name = Enum.join([access | chosen], " ")
         client = create!(conn, tenant, name, access, chosen)

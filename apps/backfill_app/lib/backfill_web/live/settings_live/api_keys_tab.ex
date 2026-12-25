@@ -21,7 +21,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     {"banking:read", "Bank accounts", "Bank accounts", "Linked accounts and their balances."},
     {"finance:activity", "Unnamed activity", "Individual amounts and dates",
      "One line per invoice, payment, journal entry and pending bank item, still without names."},
-    {"proposals:write", "Suggest", "Suggest invoices and payments",
+    {"proposals:write", "Send for approval", "Send invoices and payments for approval",
      "Nothing is recorded until a person approves it in the Inbox."},
     {"receivables:write", "Invoices and payments", "Create invoices and record payments",
      "Customer invoices, their PDFs and the payments received for them."},
@@ -50,7 +50,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
      }},
     {"totals",
      %{always: ["reports:summary"], see: ["finance:activity"], act: ["proposals:write"]}},
-    {"nothing", %{always: ["proposals:write"], see: [], act: ["proposals:write"]}}
+    {"send_only", %{always: ["proposals:write"], see: [], act: ["proposals:write"]}}
   ]
 
   @impl true
@@ -335,7 +335,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
         </div>
 
         <fieldset id="key-see" class="border-t border-neutral/50 p-5">
-          <legend class="float-left mb-3 w-full font-medium text-base-content">What can this key see?</legend>
+          <legend class="float-left mb-3 w-full font-medium text-base-content">How much can this key see?</legend>
           <div class="clear-both space-y-3">
             <div :for={{access, label, description} <- access_choices(@form)}>
               <label class="flex cursor-pointer gap-3">
@@ -490,7 +490,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     cond do
       "finance:read" in scopes -> "records"
       "reports:summary" in scopes -> "totals"
-      true -> "nothing"
+      true -> "send_only"
     end
   end
 
@@ -593,10 +593,10 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     for {access, %{always: [scope]}} <- @access do
       {_, _, label, description} = scope_def(scope)
 
-      if access == "nothing",
+      if access == "send_only",
         do:
-          {access, "Nothing",
-           "It can send you invoices and payments to review, and nothing else."},
+          {access, "Send only",
+           "Can’t see your books. It can only send invoices and payments for you to approve."},
         else: {access, label, description}
     end
   end

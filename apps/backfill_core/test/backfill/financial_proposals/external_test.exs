@@ -997,13 +997,55 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     assert Path.wildcard(ctx.tmp_dir <> "/**/*") |> Enum.filter(&File.regular?/1) == []
   end
 
-  test "submitted drafts still need a file, and a missing one never counts as optional", ctx do
+  test "a client can submit an invoice and its payment without original files", ctx do
+    command = Map.delete(request(ctx, :invoice), "evidence")
+    assert {:ok, receipt} = submit(ctx.client, command, "no-file")
+    assert {:ok, ^receipt} = submit(ctx.client, command, "no-file")
+
+    # A retry that adds a file is a different request for the same invoice.
+    scanned = request(ctx, :invoice)
+    assert {:error, :idempotency_conflict} = submit(ctx.client, scanned, "no-file")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, scanned)
+    invoice = Finance.get_proposal!(receipt["id"], ctx.opts)
+
+    # Dismissing and reopening a draft works without a file to compare.
+    assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, invoice.id)
+    task = Inbox.get_task!(invoice.result["task_id"], ctx.opts)
+    assert {:ok, _} = Inbox.reopen_task(task, ctx.opts)
+    assert_pending(ctx, invoice)
+
+    other = put_in(command, ["payload", "document_number"], "STUDIO-18")
+    assert {:ok, _} = submit(ctx.client, other)
+
+    payment =
+      payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-11-10")
+      |> Map.delete("evidence")
+
+    draft = stage!(ctx, payment)
+    renamed = put_in(payment, ["payload", "reference"], "Another reference")
+    assert {:error, :duplicate_payment} = submit(ctx.client, renamed)
+
+    assert {:ok, %{status: :complete}} = approve(ctx, invoice)
+    assert {:ok, %{status: :complete}} = approve(ctx, draft)
+    assert [%{attachment_filename: nil}] = Finance.list_canonical_invoices!(ctx.opts)
+    assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+  end
+
+  test "an empty file list is refused, and a lost file never counts as optional", ctx do
     for kind <- [:invoice, :payment] do
       command = request(ctx, kind)
-      without = Map.delete(command, "evidence")
-      assert {:error, :invalid_proposal} = submit(ctx.client, without)
       assert {:error, :invalid_evidence} = submit(ctx.client, Map.put(command, "evidence", []))
     end
+
+    submitted =
+      request(ctx, :invoice)
+      |> put_in(["payload", "document_number"], "STUDIO-20")
+      |> rescan()
+      |> then(&stage!(ctx, &1))
+
+    lose_file!(submitted)
+    assert {:error, :invalid_evidence} = approve(ctx, submitted)
+    assert_pending(ctx, submitted)
 
     {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Files"}, "files")
 
@@ -1011,6 +1053,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
       request(ctx, :invoice)
       |> Map.delete("batch_id")
       |> put_in(["payload", "document_number"], "STUDIO-19")
+      |> rescan()
       |> rescan()
 
     empty = Map.put(invoice, "evidence", [])
@@ -1020,11 +1063,14 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
     # A draft staged with a file cannot lose the record of it and still post.
     assert {:ok, %{items: [%{id: id}]} = batch} = change(ctx.reviewer, batch, [invoice], "stage")
-    draft = Finance.get_proposal!(id, ctx.opts)
-    evidence = Map.delete(draft.evidence, "attachments")
-    Repo.update_all(from(p in Proposal, where: p.id == ^id), set: [evidence: evidence])
+    lose_file!(Finance.get_proposal!(id, ctx.opts))
     selection = %{"revision" => batch.revision, "ids" => [id]}
     assert {:error, _} = Workspace.preview(ctx.reviewer, batch.id, selection)
+  end
+
+  defp lose_file!(draft) do
+    evidence = Map.delete(draft.evidence, "attachments")
+    Repo.update_all(from(p in Proposal, where: p.id == ^draft.id), set: [evidence: evidence])
   end
 
   defp change(actor, batch, changes, key) do

@@ -296,10 +296,16 @@ recordPayment.payload = {
   invoice_id: "id",
   invoice_proposal_id: proposal.id,
 };
-// @ts-expect-error a proposal requires exactly one file
+// @ts-expect-error a supplied list holds exactly one file
 recordPayment.evidence = [];
-// @ts-expect-error an invoice requires a PDF
-importInvoice.evidence = recordPayment.evidence;
+const image = { filename: "bank.jpg", base64_content: "/9j/" };
+// @ts-expect-error an invoice's file is a PDF
+importInvoice.evidence = [{ ...image, content_type: "image/jpeg" }];
+// An invoice or payment can be submitted without a file.
+({
+  action: "record_payment",
+  payload: { ...payment, invoice_id: "id" },
+}) satisfies OperationBody<"createProposal">;
 const receipt = await client.operation("getProposal", {
   path: { id: proposal.id },
 });

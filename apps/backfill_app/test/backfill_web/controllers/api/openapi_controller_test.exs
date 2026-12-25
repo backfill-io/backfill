@@ -453,6 +453,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       }
 
       assert ExJsonSchema.Validator.valid_fragment?(root, schema, body)
+      assert ExJsonSchema.Validator.valid_fragment?(root, schema, Map.delete(body, "evidence"))
 
       for invalid <- [
             put_in(body, ["payload", "invoice_proposal_id"], @example_uuid),
@@ -460,14 +461,12 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
             put_in(body, ["payload", "amount"], 30),
             put_in(body, ["evidence", Access.at(0), "content_type"], "application/pdf"),
             Map.put(body, "evidence", []),
-            Map.delete(body, "evidence"),
             Map.put(body, "evidence", body["evidence"] ++ body["evidence"]),
             Map.put(body, "status", "applied")
           ] do
         refute ExJsonSchema.Validator.valid_fragment?(root, schema, invalid)
       end
 
-      # The person reviewing a batch can enter an item without a file.
       change = %{"$ref" => "#/components/schemas/ProposalBatchChange"}
       assert ExJsonSchema.Validator.valid_fragment?(root, change, body)
       assert ExJsonSchema.Validator.valid_fragment?(root, change, Map.delete(body, "evidence"))

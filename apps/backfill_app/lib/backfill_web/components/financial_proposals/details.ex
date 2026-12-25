@@ -48,6 +48,8 @@ defmodule BackfillWeb.FinancialProposals.Details do
         <span>{@note}</span>
       </p>
 
+      <Cards.missing_file proposal={@proposal} />
+
       <.section title={if @proposal.kind == :invoice_import, do: "Invoice details", else: "Details"}>
         <dl class="grid grid-cols-2 gap-4">
           <.field :if={@result["customer_name"]} label="Customer">

@@ -61,11 +61,6 @@ defmodule Backfill.OpenAPI.Proposal do
       schema =
         schema
         |> update_in(["properties"], &Map.delete(&1, "batch_id"))
-        |> update_in(["required"], &List.delete(&1, "evidence"))
-        |> update_in(
-          ["properties", "evidence", "description"],
-          &("Optional. " <> &1 <> " Omit it when there is no original file.")
-        )
 
       if schema["properties"]["action"]["enum"] == ["record_payment"] do
         put_in(
@@ -94,7 +89,9 @@ defmodule Backfill.OpenAPI.Proposal do
           "type" => "array",
           "minItems" => 1,
           "maxItems" => 1,
-          "description" => "One original invoice PDF or bank screenshot, up to 5 MB decoded.",
+          "description" =>
+            "Optional. One original invoice PDF or bank screenshot, up to 5 MB decoded. " <>
+              "Omit it when there is no original file.",
           "items" =>
             object(%{
               "filename" => %{
@@ -114,7 +111,7 @@ defmodule Backfill.OpenAPI.Proposal do
             })
         }
       },
-      ["batch_id"]
+      ["batch_id", "evidence"]
     )
   end
 

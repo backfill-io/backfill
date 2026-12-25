@@ -2,8 +2,8 @@
 
 defmodule Backfill.FinancialProposals.Evidence do
   @moduledoc """
-  Validates supplied source files and binds their bytes to a review. API clients
-  must send one. A signed-in reviewer can enter an invoice or payment without it.
+  Validates supplied source files and binds their bytes to a review. An invoice
+  or payment can be submitted without one.
   The original remains private to reviewers. Issued invoices receive a separate
   attachment so removing an attachment cannot destroy the source evidence.
   """
@@ -103,10 +103,13 @@ defmodule Backfill.FinancialProposals.Evidence do
     end
   end
 
-  def verify(%{origin: :api}, _), do: {:error, :invalid_evidence}
+  # Staging records an empty list when no file was supplied. Any other shape means
+  # the record of a file was lost.
+  def verify(%{origin: origin, evidence: %{"attachments" => []}}, _)
+      when origin in [:api, :operator],
+      do: {:ok, nil}
 
-  # The person approving this draft also entered it, and chose not to add a file.
-  def verify(%{origin: :operator, evidence: %{"attachments" => []}}, _), do: {:ok, nil}
+  def verify(%{origin: :api}, _), do: {:error, :invalid_evidence}
 
   def verify(%{origin: :operator, kind: kind}, _) when kind in [:invoice_import, :payment],
     do: {:error, :invalid_evidence}

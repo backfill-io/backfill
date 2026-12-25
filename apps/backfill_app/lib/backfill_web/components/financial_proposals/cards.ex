@@ -192,6 +192,32 @@ defmodule BackfillWeb.FinancialProposals.Cards do
     """
   end
 
+  attr(:proposal, :map, required: true)
+
+  @doc "Tells the reviewer that an invoice or payment came without its original."
+  def missing_file(assigns) do
+    ~H"""
+    <p :if={missing_file?(@proposal)} data-no-source-file
+      class="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-base-content">
+      <.icon name="hero-exclamation-triangle" class="size-5 shrink-0 text-warning" />
+      <span><span class="font-medium">No file attached.</span> {missing_file_hint(@proposal)}</span>
+    </p>
+    """
+  end
+
+  defp missing_file?(%{origin: origin, kind: kind, evidence: %{"attachments" => []}}),
+    do: origin in [:api, :operator] and kind in [:invoice_import, :payment]
+
+  defp missing_file?(_), do: false
+
+  defp missing_file_hint(%{status: :draft, kind: :payment}),
+    do: "Check your bank account for this deposit before you approve."
+
+  defp missing_file_hint(%{status: :draft}),
+    do: "Check these details against your own records before you approve."
+
+  defp missing_file_hint(_), do: nil
+
   defp approve_label(:journal_entry), do: "Approve & post"
   defp approve_label(:invoice_import), do: "Import invoice"
   defp approve_label(:payment), do: "Record payment"

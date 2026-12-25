@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- In `/v1/proposal_batches`, a signed-in person can add an invoice or payment
-  without `evidence`. A supplied file is checked as before. `GET /v1/book` lists
-  `batch_files_optional` when the server supports this. API clients submitting to
-  `POST /v1/proposals` must still include one file.
+- `evidence` is optional for invoices and payments, both in `POST /v1/proposals`
+  and in `/v1/proposal_batches`. Omit the field when there is no original file.
+  A supplied file is checked as before, and the reviewer sees when there is none.
+  `GET /v1/book` lists `batch_files_optional` when the server supports this.
 
 ## Backfill 0.5.0
 

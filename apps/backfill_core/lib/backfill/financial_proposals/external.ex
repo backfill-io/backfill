@@ -2,7 +2,7 @@
 
 defmodule Backfill.FinancialProposals.External do
   @moduledoc """
-  Stages one externally prepared review with private evidence. Only the submitting
+  Stages one externally prepared review with any private evidence. Only the submitting
   client's receipt leaves this boundary. The reviewer sees the enriched fields.
   """
 
@@ -52,12 +52,10 @@ defmodule Backfill.FinancialProposals.External do
 
   @doc """
   Prepare a private operator draft with the same duplicate checks as API intake.
-  The person who stages it also reviews it, so the source file is optional. A
-  supplied file is validated and bound exactly like API evidence.
   """
   def stage_operator(actor, params, key) do
     with :ok <- FinancialProposals.can_write(actor, :operator),
-         {:ok, request} <- decode_operator(params, actor, key) do
+         {:ok, request} <- decode(params, actor, key) do
       prepare(actor, %{request | key: key})
     end
   end
@@ -80,27 +78,15 @@ defmodule Backfill.FinancialProposals.External do
 
   defp valid_key(_), do: {:error, :idempotency_key_required}
 
-  defp decode_operator(params, actor, key) when is_map_key(params, "evidence"),
-    do: decode(params, actor, key)
-
-  defp decode_operator(%{"action" => action, "payload" => payload} = params, actor, key)
-       when map_size(params) == 2 and is_map(payload) and is_map_key(@actions, action),
-       do: {:ok, request(actor, key, action, nil, payload, nil)}
-
-  defp decode_operator(_, _, _), do: {:error, :invalid_proposal}
-
-  defp decode(
-         %{"action" => action, "payload" => payload, "evidence" => evidence} = params,
-         actor,
-         key
-       )
+  # The source file is optional. Duplicate checks also match the document number
+  # or deposit, and the reviewer is told when there is no file.
+  defp decode(%{"action" => action, "payload" => payload} = params, actor, key)
        when is_map(payload) and is_map_key(@actions, action) do
-    kind = @actions[action]
     batch = params["batch_id"]
 
     with true <- Map.drop(params, ~w(action payload evidence batch_id)) == %{},
          true <- not Map.has_key?(params, "batch_id") or valid_batch?(batch),
-         {:ok, file} <- Evidence.decode(kind, evidence) do
+         {:ok, file} <- decode_file(@actions[action], params) do
       {:ok, request(actor, key, action, batch, payload, file)}
     else
       false -> {:error, :invalid_proposal}
@@ -109,6 +95,9 @@ defmodule Backfill.FinancialProposals.External do
   end
 
   defp decode(_, _, _), do: {:error, :invalid_proposal}
+
+  defp decode_file(kind, %{"evidence" => evidence}), do: Evidence.decode(kind, evidence)
+  defp decode_file(_, _), do: {:ok, nil}
 
   defp request(actor, key, action, batch, payload, file) do
     source = if file, do: Map.delete(file, :bytes)
@@ -177,7 +166,7 @@ defmodule Backfill.FinancialProposals.External do
       |> Map.merge(%{origin: :operator, proposed_by_id: id})
 
     with {:ok, proposal} <- Finance.create_proposal(attrs, FinancialProposals.opts(actor)),
-         :ok <- if(file, do: Evidence.store(actor, ref, file), else: :ok) do
+         :ok <- store(actor, ref, file) do
       {:ok, proposal}
     end
   end
@@ -187,10 +176,13 @@ defmodule Backfill.FinancialProposals.External do
 
     with {:ok, proposal} <- Finance.submit_external_proposal(attrs, opts),
          {:ok, _} <- Inbox.stage_proposal_task(task_attrs(proposal), opts),
-         :ok <- Evidence.store(actor, ref, file) do
+         :ok <- store(actor, ref, file) do
       {:ok, proposal}
     end
   end
+
+  defp store(_, _, nil), do: :ok
+  defp store(actor, ref, file), do: Evidence.store(actor, ref, file)
 
   defp build(actor, :invoice_import, input), do: InvoiceImport.prepare(actor, input)
   defp build(actor, :payment, input), do: Deposit.prepare(actor, input)
@@ -204,13 +196,11 @@ defmodule Backfill.FinancialProposals.External do
   defp identity(:payment, payload, result), do: Payment.identity(result["customer_id"], payload)
 
   def check_reopen(%{origin: :api} = proposal, :draft) do
-    [ref] = proposal.evidence["attachments"]
-
     available(
       proposal.tenant_id,
       proposal,
       proposal.evidence["identity"],
-      ref["sha256"],
+      InvoicePDF.hash(proposal),
       proposal.id
     )
   end

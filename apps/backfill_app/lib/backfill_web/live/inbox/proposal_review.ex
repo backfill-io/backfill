@@ -152,7 +152,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
   def dialog(assigns) do
     ~H"""
     <Modal.modal id="proposal-review" title="Review selected proposals" size="full" on_close="close_proposal_review"
-      subtitle="Check the source files. Invoices are imported before payments are applied. Review any journal drafts separately in Ledger Explorer.">
+      subtitle="Check the details and any source files. Invoices are imported before payments are applied. Review any journal drafts separately in Ledger Explorer.">
       <div id="proposal-previews" phx-update="stream" class="max-h-[55vh] overflow-y-auto space-y-3">
         <section :for={{dom_id, proposal} <- @previews} id={dom_id}
           class="rounded-xl border border-neutral p-4 space-y-3">
@@ -168,6 +168,7 @@ defmodule BackfillWeb.InboxLive.ProposalReview do
             </button>
           </div>
           <Cards.review_details proposal={proposal} />
+          <Cards.missing_file proposal={proposal} />
           <Cards.evidence proposal={proposal} />
         </section>
       </div>

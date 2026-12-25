@@ -1917,7 +1917,7 @@ export interface Components {
     ProposalInput: {
       action: "import_invoice";
       batch_id?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "application/pdf";
         filename: string;
@@ -1946,7 +1946,7 @@ export interface Components {
     } | {
       action: "record_payment";
       batch_id?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "image/png" | "image/jpeg";
         filename: string;

@@ -35,6 +35,16 @@ defmodule Backfill.Ledger.PeriodLock do
   def locked?(tenant_or_id, %Date{} = date), do: status(tenant_or_id, date) != :open
   def locked?(_tenant_or_id, _date), do: false
 
+  @doc "Require an open period before a command whose ledger entry posts later."
+  @spec require_open(Tenant.t() | binary(), Date.t()) :: :ok | {:error, term()}
+  def require_open(tenant_or_id, date) do
+    case status(tenant_or_id, date) do
+      :open -> :ok
+      {:locked, cutoff} -> {:error, period_closed_error(date, cutoff)}
+      {:error, _} = error -> error
+    end
+  end
+
   @spec closed_through(Tenant.t() | binary()) :: Date.t() | nil
   def closed_through(tenant_or_id) do
     with {:ok, tenant} <- tenant_for(tenant_or_id),

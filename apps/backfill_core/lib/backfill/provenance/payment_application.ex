@@ -4,10 +4,10 @@ defmodule Backfill.Provenance.PaymentApplication do
   @moduledoc """
   Atomic settlement projection for authenticated Payment commands.
 
-  The Payment mutation is always the root. This companion locks the exact Payment
-  target before the root effect, then derives application evidence from the
-  authenticated post-hook root payload and locks the exact Invoice heads and
-  settlement edges before final acceptance. It reconciles additions, changes, and
+  The Payment mutation is always the root. This companion locks the Payment
+  target and affected Invoice rows and heads before the root effect, then
+  verifies the authenticated post-hook root payload against the locked set
+  and settlement edges before final acceptance. It reconciles additions, changes, and
   withdrawals and appends deterministic Invoice balance children with authenticated
   parent/root mutation links in the same database transaction.
 
@@ -20,6 +20,7 @@ defmodule Backfill.Provenance.PaymentApplication do
 
   alias Backfill.Canonical.Payment, as: CanonicalPayment
   alias Backfill.Domains.Document
+  alias Backfill.Finance.PaymentReceipts
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Policies.PaymentPack
@@ -39,7 +40,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Provenance.Codecs.Payment, as: PaymentCodec
   alias Backfill.Provenance.Specs.Payment, as: PaymentSpec
   alias Backfill.Repo
-  alias Backfill.Resources.{CanonicalVersion, DocumentEdge, Tenant}
+  alias Backfill.Resources.{DocumentEdge, Tenant}
   alias Backfill.Resources.Finance.{Invoice, Payment}
 
   @behaviour ResourceAtomicCompanion
@@ -109,11 +110,16 @@ defmodule Backfill.Provenance.PaymentApplication do
          :ok <- lock_payment_target(context.tenant_id, locator),
          {:ok, payment} <- payment_target(companion, context.tenant_id, locator),
          :ok <- lock_payment_head(context.tenant_id, payment),
-         :ok <- check_posting_period(settings, payment) do
+         :ok <- check_posting_period(settings, payment),
+         edges <- payment_edges(context.tenant_id, payment),
+         refs <- PaymentAdapter.invoice_dependency_ids(context.tenant_id, payload),
+         {:ok, invoices} <- lock_invoices(context.tenant_id, impacted_invoice_ids(edges, refs)) do
       {:ok,
        %{
          actor: Keyword.get(opts, :actor),
          context: context,
+         edges: edges,
+         invoices: invoices,
          settings: settings,
          payment: payment
        }}
@@ -126,7 +132,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   @impl ResourceAtomicCompanion
   def complete_atomic(
         %__MODULE__{} = companion,
-        %{context: context, payment: prepared_payment, actor: actor, settings: settings},
+        %{context: context, payment: prepared_payment, actor: actor, settings: settings} = state,
         %{mutation: root_mutation} = effect
       ) do
     with :ok <- maybe_inject_fault(companion, :after_payment),
@@ -139,9 +145,8 @@ defmodule Backfill.Provenance.PaymentApplication do
          {:ok, desired} <- desired_allocations(payload, companion.action),
          {:ok, payment_amount} <- payment_amount(payload),
          :ok <- validate_payment_capacity(desired, payment_amount),
-         edge_snapshot <- payment_edges(context.tenant_id, payment),
-         impacted_ids <- impacted_invoice_ids(edge_snapshot, desired),
-         {:ok, invoices} <- lock_invoices(context.tenant_id, impacted_ids),
+         impacted_ids <- impacted_invoice_ids(state.edges, Map.keys(desired)),
+         {:ok, invoices} <- locked_invoices(state.invoices, impacted_ids),
          existing <- lock_payment_edges(context.tenant_id, payment),
          :ok <- validate_locked_payment_edges(existing, desired, impacted_ids),
          :ok <- validate_invoice_customers(payload, desired, invoices),
@@ -437,23 +442,34 @@ defmodule Backfill.Provenance.PaymentApplication do
     |> order_by([edge], asc: edge.target_document_id)
   end
 
-  defp impacted_invoice_ids(existing, desired) do
+  defp impacted_invoice_ids(existing, requested_ids) do
     existing_ids =
       existing
       |> Enum.filter(&active_edge?/1)
       |> Enum.map(& &1.target_document_id)
 
-    (existing_ids ++ Map.keys(desired))
+    (existing_ids ++ requested_ids)
     |> Enum.uniq()
     |> Enum.sort()
   end
 
   defp validate_locked_payment_edges(existing, desired, impacted_ids) do
-    if impacted_invoice_ids(existing, desired) == impacted_ids,
+    if impacted_invoice_ids(existing, Map.keys(desired)) == impacted_ids,
       do: :ok,
       else: {:error, :payment_application_edge_set_changed}
   end
 
+  # Never acquire an extra row out of order if hooks changed the effective targets.
+  defp locked_invoices(locked, ids) do
+    invoices = Map.take(locked, ids)
+
+    if map_size(invoices) == length(ids),
+      do: {:ok, invoices},
+      else: {:error, :payment_application_edge_set_changed}
+  end
+
+  # Take the final lock strength before the adapter authenticates dependencies
+  # with FOR SHARE. Edits lock withdrawals and new allocations in one sorted set.
   defp lock_invoices(_tenant_id, []), do: {:ok, %{}}
 
   defp lock_invoices(tenant_id, invoice_ids) do
@@ -490,72 +506,11 @@ defmodule Backfill.Provenance.PaymentApplication do
     end
   end
 
-  # Manual entries and bank matches have different command IDs and may lock
-  # different invoices. Serialize them by receipt, then read the winner's
-  # committed payment in a separate statement. Accepted retries bypass this
-  # companion. External webhook ingestion keeps its own identity rules.
-  defp check_receipt(
-         %{group_kind: kind},
-         %Payment{status: :completed, customer_id: customer, deposit_account_id: account} =
-           payment,
-         payload
-       )
-       when kind in [:ui, :api, :mcp] and not is_nil(customer) and not is_nil(account) do
-    date = DateTime.to_date(payment.occurred_at)
-    start = DateTime.new!(date, ~T[00:00:00])
-    cutoff = DateTime.add(start, 1, :day)
-    amount = Decimal.normalize(payment.amount)
-
-    Repo.advisory_xact_lock(
-      payment.tenant_id,
-      {:receipt, customer, account, date, payment.currency, amount}
-    )
-
-    # Two different references distinguish equal-value receipts. A missing
-    # reference (including on older bank matches) requires review.
-    reference = receipt_reference(payload["reference_number"])
-    references = other_receipt_references(payment, start, cutoff)
-
-    if Enum.any?(references, &(is_nil(reference) or receipt_reference(&1) in [nil, reference])),
-      do: {:error, :duplicate_payment},
-      else: :ok
-  end
+  defp check_receipt(%{group_kind: kind}, %Payment{status: :completed} = payment, payload)
+       when kind in [:ui, :api, :mcp],
+       do: PaymentReceipts.check(payment, payload["reference_number"])
 
   defp check_receipt(_context, _payment, _payload), do: :ok
-
-  defp other_receipt_references(payment, start, cutoff) do
-    opposite_source =
-      if payment.source_system == "bank_transaction",
-        do: dynamic([other], other.source_system != "bank_transaction"),
-        else: dynamic([other], other.source_system == "bank_transaction")
-
-    Repo.all(
-      from(other in Payment,
-        left_join: head in CanonicalVersion,
-        on:
-          head.tenant_id == other.tenant_id and head.document_id == other.id and head.latest and
-            head.document_type in ["payment", "finance.payment"],
-        where: is_nil(head.id) or head.version_type != :tombstone,
-        where: other.tenant_id == ^payment.tenant_id,
-        where: ^opposite_source,
-        where: other.status == :completed,
-        where: other.customer_id == ^payment.customer_id,
-        where: other.deposit_account_id == ^payment.deposit_account_id,
-        where: other.occurred_at >= ^start and other.occurred_at < ^cutoff,
-        where: other.currency == ^payment.currency and other.amount == ^payment.amount,
-        select: head.payload["reference_number"]
-      )
-    )
-  end
-
-  defp receipt_reference(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      reference -> String.downcase(reference)
-    end
-  end
-
-  defp receipt_reference(_value), do: nil
 
   defp exact_invoice_heads(_tenant_id, invoices) when map_size(invoices) == 0, do: {:ok, %{}}
 
@@ -608,7 +563,7 @@ defmodule Backfill.Provenance.PaymentApplication do
 
     impacted_ids =
       existing
-      |> impacted_invoice_ids(desired)
+      |> impacted_invoice_ids(Map.keys(desired))
 
     impacted_ids
     |> Enum.reduce_while(

@@ -107,9 +107,7 @@ defmodule BackfillWeb.Attachments do
          {:ok, owner} <- authorize_owner(resource_type, record_id, tenant_id, actor, :write),
          file = %{kind: kind, filename: filename, content_type: content_type, data: data},
          {:ok, attachment, key} <-
-           store_and_record(resource_type, record_id, tenant_id, actor, file, params),
-         {:ok, _} <-
-           sync_inline(resource_type, owner, filename, content_type, key, tenant_id, actor) do
+           store_and_record(resource_type, owner, tenant_id, actor, file, params) do
       track_upload(resource_type, tenant_id, actor, filename, content_type, key, data, params)
 
       {:ok, %{attachment: attachment, storage_path: key, byte_size: byte_size(data)}}
@@ -316,7 +314,8 @@ defmodule BackfillWeb.Attachments do
 
     case Ash.get(module, record_id, actor: actor, tenant: tenant_id) do
       {:ok, owner} ->
-        if mode == :write and not Permissions.has_permission?(actor, write_perm) do
+        if mode == :write and not Permissions.has_permission?(actor, write_perm) and
+             not Backfill.BookkeepingAccess.attach?(actor, owner, :create) do
           {:error, {:forbidden, "insufficient write permission on #{resource_type}"}}
         else
           {:ok, owner}
@@ -331,8 +330,9 @@ defmodule BackfillWeb.Attachments do
   # Persistence
   # ===========================================================================
 
-  defp store_and_record(resource_type, record_id, tenant_id, actor, file, params) do
+  defp store_and_record(resource_type, owner, tenant_id, actor, file, params) do
     %{kind: kind, filename: filename, content_type: content_type, data: data} = file
+    record_id = owner.id
     attachment_id = Ash.UUID.generate()
 
     case Storage.put_record_attachment(
@@ -356,7 +356,7 @@ defmodule BackfillWeb.Attachments do
           meta: build_meta(params)
         }
 
-        case Document.create_attachment(attrs, tenant: tenant_id, actor: actor) do
+        case record_attachment(attrs, owner, actor) do
           {:ok, attachment} ->
             {:ok, attachment, key}
 
@@ -371,6 +371,26 @@ defmodule BackfillWeb.Attachments do
     end
   end
 
+  # Keep the owner lock taken by VerifyOwnerAccess until both representations
+  # of the attachment are durable. Blob storage stays outside this transaction.
+  defp record_attachment(%{record_type: type} = attrs, owner, actor) when type in @inline_types do
+    tenant = attrs.tenant_id
+
+    Ash.transact(
+      Backfill.Resources.Attachment,
+      fn ->
+        with {:ok, attachment} <- Document.create_attachment(attrs, tenant: tenant, actor: actor),
+             {:ok, _} <- sync_inline(type, owner, attachment, tenant, actor) do
+          attachment
+        end
+      end,
+      tenant: tenant
+    )
+  end
+
+  defp record_attachment(attrs, _owner, actor),
+    do: Document.create_attachment(attrs, tenant: attrs.tenant_id, actor: actor)
+
   defp build_meta(params) do
     %{"source" => "api"}
     |> put_optional("title", params[:title])
@@ -380,36 +400,33 @@ defmodule BackfillWeb.Attachments do
 
   # Dual-write the inline attachment columns for invoice/expense so the web UI
   # and existing read tools keep rendering the most recent attachment.
-  defp sync_inline("invoice", invoice, filename, content_type, key, tenant_id, actor) do
+  defp sync_inline("invoice", invoice, file, tenant_id, actor) do
     Finance.attach_invoice_file(
       invoice,
       %{
         attachment_url: nil,
-        attachment_filename: filename,
-        attachment_content_type: content_type,
-        attachment_storage_path: key
+        attachment_filename: file && file.filename,
+        attachment_content_type: file && file.content_type,
+        attachment_storage_path: file && file.storage_path
       },
       tenant: tenant_id,
       actor: actor
     )
   end
 
-  defp sync_inline("expense", expense, filename, content_type, key, tenant_id, actor) do
+  defp sync_inline("expense", expense, file, tenant_id, actor) do
     Finance.attach_expense_receipt(
       expense,
       %{
         receipt_url: nil,
-        receipt_filename: filename,
-        receipt_content_type: content_type,
-        receipt_storage_path: key
+        receipt_filename: file && file.filename,
+        receipt_content_type: file && file.content_type,
+        receipt_storage_path: file && file.storage_path
       },
       tenant: tenant_id,
       actor: actor
     )
   end
-
-  defp sync_inline(_resource_type, _owner, _filename, _content_type, _key, _tenant_id, _actor),
-    do: {:ok, :no_inline}
 
   # File Cabinet / audit parity for the two record types that already tracked
   # uploads. Best-effort: the Attachment row is the source of truth.
@@ -621,21 +638,8 @@ defmodule BackfillWeb.Attachments do
     do: :ok
 
   defp repoint_inline(resource_type, record_id, owner, tenant_id, actor) do
-    case latest_attachment(resource_type, record_id, tenant_id, actor) do
-      nil ->
-        sync_inline(resource_type, owner, nil, nil, nil, tenant_id, actor)
-
-      attachment ->
-        sync_inline(
-          resource_type,
-          owner,
-          attachment.filename,
-          attachment.content_type,
-          attachment.storage_path,
-          tenant_id,
-          actor
-        )
-    end
+    latest = latest_attachment(resource_type, record_id, tenant_id, actor)
+    sync_inline(resource_type, owner, latest, tenant_id, actor)
   end
 
   defp latest_attachment(resource_type, record_id, tenant_id, actor) do

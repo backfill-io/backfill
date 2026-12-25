@@ -65,7 +65,10 @@ defmodule BackfillWeb.ReportsLive.CashFlow do
       |> assign(:dimension_class, dimensions["class"])
       |> assign(:dimension_location, dimensions["location"])
       |> compute_dates(preset, params, today)
-      |> maybe_load_report()
+      |> ReportComponents.load_totals(
+        [cash_flow_report: nil, cash_flow_error: nil],
+        &maybe_load_report/1
+      )
 
     {:noreply, socket}
   end
@@ -336,8 +339,9 @@ defmodule BackfillWeb.ReportsLive.CashFlow do
         <div :if={@cash_flow_error} id="cash-flow-classification-error" role="alert" class="alert alert-warning">
           {@cash_flow_error}
         </div>
+        <ReportComponents.currency_notice notice={@currency_notice} />
         <.cash_flow_report
-          :if={!@cash_flow_error}
+          :if={!@cash_flow_error and !@currency_notice}
           report={@cash_flow_report}
           company_name={@tenant.name}
           start_date={@start_date}

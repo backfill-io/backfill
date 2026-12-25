@@ -83,6 +83,14 @@ defmodule Backfill.Policies.JournalPartyTest do
              "Invoice for Sample Customer"
   end
 
+  test "payments retain the recorded customer when only legacy metadata is available", ctx do
+    payment = %{"metadata" => %{"customer_name" => "Recorded customer"}}
+    assert memo(ctx.tenant, Policies.PaymentPack, payment) == "Payment from Recorded customer"
+
+    named = Map.put(payment, "customer_name", "On document")
+    assert memo(ctx.tenant, Policies.PaymentPack, named) == "Payment from On document"
+  end
+
   test "foreign and missing links keep each pack's fallback", ctx do
     other = TenantsFixtures.tenant_fixture(with_default_chart: true)
 

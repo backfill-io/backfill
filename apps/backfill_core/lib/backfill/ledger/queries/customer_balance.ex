@@ -10,13 +10,10 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Backfill.Finance.PaymentApplications
-  alias Backfill.Ledger.Queries.CounterpartyBalances
+  alias Backfill.Ledger.Queries.{CounterpartyBalances, PaymentBalances}
   alias Backfill.Repo
-  alias Backfill.Resources.{CanonicalVersion, DocumentEdge}
   alias Backfill.Resources.Finance.CreditMemo
   alias Backfill.Resources.Finance.Invoice
-  alias Backfill.Resources.Finance.Payment
 
   @doc """
   Returns balances in `totals_by_currency`. Scalar totals are nil when more than
@@ -29,7 +26,7 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
         invoice_summary(tenant_id, customer_id),
         unapplied_credit_total(tenant_id, customer_id),
         :total_invoiced,
-        unapplied_payments(tenant_id, customer_id)
+        PaymentBalances.customer(tenant_id, customer_id)
       )
     end)
   end
@@ -50,7 +47,7 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
   end
 
   @doc """
-  Returns unapplied credit memos for a customer (amount_remaining > 0, not void).
+  Returns unapplied credit memos for a customer (approved with amount_remaining > 0).
   """
   @spec unapplied_credits(binary(), binary()) :: [map()]
   def unapplied_credits(tenant_id, customer_id) do
@@ -58,7 +55,7 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
       from(cm in CreditMemo,
         where: cm.tenant_id == ^tenant_id,
         where: cm.customer_id == ^customer_id,
-        where: cm.approval_status != :void and cm.application_status != :applied,
+        where: cm.approval_status == :approved and cm.application_status != :applied,
         where: cm.amount_remaining > 0,
         select: %{
           id: cm.id,
@@ -95,59 +92,6 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
   end
 
   # Private helpers
-
-  defp unapplied_payments(tenant_id, customer_id) do
-    receipts =
-      from(p in Payment,
-        left_join: v in CanonicalVersion,
-        on:
-          v.tenant_id == ^tenant_id and v.document_id == p.id and v.latest and
-            v.document_type in ["payment", "finance.payment"],
-        where: p.tenant_id == ^tenant_id and p.customer_id == ^customer_id,
-        where: p.status == :completed and (is_nil(v.id) or v.version_type != :tombstone),
-        select: {map(p, [:id, :amount, :currency, :status, :invoice_id, :metadata]), v.payload}
-      )
-      |> Repo.all()
-
-    edges = settlement_edges(tenant_id, receipts)
-
-    Enum.reduce(receipts, %{}, fn {payment, payload}, totals ->
-      refs =
-        PaymentApplications.references(payment, payload || %{}, Map.get(edges, payment.id, []))
-
-      add_payment(totals, payment.currency, PaymentApplications.unapplied(payment, refs))
-    end)
-  end
-
-  # A missing valuation leaves the entire offset unknown for this currency.
-  defp add_payment(totals, currency, nil), do: Map.put(totals, currency, nil)
-
-  defp add_payment(totals, currency, amount) do
-    if Decimal.eq?(amount, 0),
-      do: totals,
-      else: Map.update(totals, currency, amount, &(&1 && Decimal.add(&1, amount)))
-  end
-
-  defp settlement_edges(_tenant_id, []), do: %{}
-
-  defp settlement_edges(tenant_id, receipts) do
-    ids = Enum.map(receipts, fn {payment, _} -> payment.id end)
-
-    from(e in DocumentEdge,
-      where: e.tenant_id == ^tenant_id and e.source_document_id in ^ids,
-      where: e.edge_type == :settles and e.target_document_type == "invoice",
-      select:
-        map(e, [
-          :source_document_id,
-          :target_document_id,
-          :target_document_type,
-          :edge_type,
-          :metadata
-        ])
-    )
-    |> Repo.all()
-    |> Enum.group_by(& &1.source_document_id)
-  end
 
   defp customer_invoices(tenant_id, customer_id) do
     from(i in Invoice,
@@ -198,7 +142,7 @@ defmodule Backfill.Ledger.Queries.CustomerBalance do
     from(cm in CreditMemo,
       where: cm.tenant_id == ^tenant_id,
       where: cm.customer_id == ^customer_id,
-      where: cm.approval_status != :void and cm.application_status != :applied,
+      where: cm.approval_status == :approved and cm.application_status != :applied,
       where: cm.amount_remaining > 0,
       group_by: cm.currency,
       select: %{currency: cm.currency, unapplied_credits: sum(cm.amount_remaining)}

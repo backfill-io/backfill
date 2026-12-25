@@ -27,6 +27,7 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   alias Backfill.Ledger.Reports.Reconciliation
   alias BackfillWeb.AccountRegisterLive.ReconciliationComponent
   alias BackfillWeb.CsvExportDownloadController, as: ExportDownloads
+  alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
   @carried_page_size 10
   @empty_carried_page %{number: 1, entries: [], ids: MapSet.new(), more?: false}
@@ -64,6 +65,14 @@ defmodule BackfillWeb.AccountRegisterLive.Data do
   end
 
   def load_transactions(socket) do
+    ReportComponents.load_totals(
+      socket,
+      [register: nil, grouped_transactions: [], last_csv_export: nil],
+      &load_register/1
+    )
+  end
+
+  defp load_register(socket) do
     socket = clear_stale_download(socket)
     account = socket.assigns.account
 

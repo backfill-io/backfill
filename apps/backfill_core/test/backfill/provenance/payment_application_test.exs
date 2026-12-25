@@ -483,6 +483,44 @@ defmodule Backfill.Provenance.PaymentApplicationTest do
              )
   end
 
+  test "bulk reassignment rechecks payment dimensions and the posting period", ctx do
+    payment = create_unallocated_payment!(ctx, "bulk-protected")
+    bank = account_by_slot!(ctx.tenant.id, "bank")
+    versions = tenant_count(CanonicalVersion, ctx.tenant.id)
+
+    Ledger.create_dimension_definition!(
+      %{tenant_id: ctx.tenant.id, key: "region", label: "Region", required_scopes: ["payment"]},
+      tenant: ctx.tenant.id,
+      actor: ctx.actor
+    )
+
+    reassign = fn ->
+      assert {:ok, %{failure_count: 1, results: [%{result: {:error, reason}}]}} =
+               PaymentWorkflow.perform_bulk_action(
+                 ctx.tenant,
+                 [payment],
+                 :assign_deposit_account,
+                 bank.id,
+                 actor: ctx.actor,
+                 actor_provenance:
+                   provenance(:ui, :bulk_assign_deposit_account, Ecto.UUID.generate())
+               )
+
+      assert tenant_get!(ctx.tenant.id, Payment, payment.id).deposit_account_id == ctx.account.id
+      assert tenant_count(CanonicalVersion, ctx.tenant.id) == versions
+      reason
+    end
+
+    assert inspect(reassign.()) =~ "invalid_dimensions"
+
+    assert {:ok, _} =
+             Tenants.set_closing_date(ctx.tenant, %{
+               books_closed_through: DateTime.to_date(payment.occurred_at)
+             })
+
+    assert inspect(reassign.()) =~ "period_closed"
+  end
+
   test "cross-customer and cross-tenant Invoice UUIDs fail before any Payment effect", context do
     other_customer = customer!(context.tenant, "other-customer")
     other_invoice = invoice!(%{context | customer: other_customer}, "other-customer-invoice")

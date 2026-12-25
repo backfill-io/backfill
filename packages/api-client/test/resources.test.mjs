@@ -12,11 +12,14 @@ import {
 const record = { record_id: "invoice-1", record_type: "invoice" };
 const id = "item/1?#";
 
-function capture(response = () => Response.json({ data: [] })) {
+function capture(
+  response = () => Response.json({ data: [] }),
+  token = "synthetic",
+) {
   const requests = [];
   const client = new BackfillApiClient({
     baseUrl: "https://example.test/team",
-    token: "synthetic",
+    token,
     headers: { "X-Client": "default" },
     fetch(url, init) {
       requests.push({
@@ -47,6 +50,12 @@ test("resource methods cover every canonical operation exactly once", () => {
 // Select positional arguments by operation ID independently of the resource
 // method implementation. The transport only needs distinguishable payloads.
 function queryFor(operationId) {
+  if (operations[operationId].authentication) return;
+  if (operationId.endsWith("Summary")) {
+    return /BalanceSheet|TrialBalance/.test(operationId)
+      ? { as_of_date: "2026-01-31" }
+      : { start_date: "2026-01-01", end_date: "2026-01-31" };
+  }
   if (operationId === "listBankTransactionMatches") return;
   if (operationId === "listDatasets") return { scope: "team" };
   if (operationId === "queryDatasetData") return { limit: 5, offset: 0 };
@@ -66,10 +75,12 @@ for (const [resource, methods] of Object.entries(resourceOperations)) {
   for (const [method, operationId] of Object.entries(methods)) {
     test(`${resource}.${method} matches ${operationId}`, async () => {
       const operation = operations[operationId];
-      const { client, requests } = capture(() =>
-        operation.binary
-          ? new Response(Uint8Array.of(0, 255, 42))
-          : Response.json({ data: { operationId } }),
+      const { client, requests } = capture(
+        () =>
+          operation.binary
+            ? new Response(Uint8Array.of(0, 255, 42))
+            : Response.json({ data: { operationId } }),
+        operation.authentication === "operator" ? "bfo_synthetic" : "synthetic",
       );
       const { signal } = new AbortController();
       const options = { headers: { "x-client": operationId }, signal };
@@ -80,6 +91,10 @@ for (const [resource, methods] of Object.entries(resourceOperations)) {
         args.push(id);
         expected.path = { id };
       }
+      if (operation.path.includes("{item_id}")) {
+        args.push("item/2");
+        expected.path.item_id = "item/2";
+      }
       const query = queryFor(operationId);
       if (query) {
         args.push(query);
@@ -88,7 +103,14 @@ for (const [resource, methods] of Object.entries(resourceOperations)) {
       if (
         /^(create|update|categorize|batchCategorize|bulkCreate)/.test(
           operationId,
-        )
+        ) ||
+        operationId === "postInvoiceDraft" ||
+        [
+          "changeProposalBatch",
+          "previewProposalBatch",
+          "executeProposalBatch",
+        ].includes(operationId) ||
+        operationId === "applyInvoiceDeposit"
       ) {
         const body = { name: operationId, metadata: { test: true } };
         args.push(body);
@@ -107,8 +129,28 @@ for (const [resource, methods] of Object.entries(resourceOperations)) {
   }
 }
 
+test("reviewed invoice approval sends the revision with the idempotency key", async () => {
+  const { client, requests } = capture();
+  const body = { expected_revision: "a".repeat(64) };
+  await client.invoices.approve("invoice", {
+    body,
+    idempotencyKey: "approve-1",
+  });
+  assert.equal(
+    requests[0].url,
+    "https://example.test/team/v1/invoices/invoice/approve",
+  );
+  assert.deepEqual(JSON.parse(requests[0].body), body);
+  assert.equal(requests[0].headers["idempotency-key"], "approve-1");
+});
+
 test("omitted queries and trailing options preserve the intended routes", async () => {
   const { client, requests } = capture((url) => Response.json(url.pathname));
+  assert.equal(await client.book.get(), "/team/v1/book");
+  assert.equal(
+    await client.invoices.getSettlement("one"),
+    "/team/v1/invoices/one/settlement",
+  );
   assert.equal(await client.customers.list(), "/team/v1/customers");
   assert.equal(
     await client.bankTransactions.listPending(),
@@ -175,8 +217,8 @@ test("positional inputs win and trailing options cannot inject path, query or bo
   };
   await client.customers.update(id, { name: "Example" }, overrides);
   await client.customers.list({ limit: 1 }, overrides);
-  await client.invoices.approve("one", overrides);
-  const [update, list, approve] = requests;
+  await client.invoices.submit("one", overrides);
+  const [update, list, submit] = requests;
   assert.equal(
     update.url,
     "https://example.test/team/v1/customers/item%2F1%3F%23",
@@ -184,11 +226,44 @@ test("positional inputs win and trailing options cannot inject path, query or bo
   assert.deepEqual(JSON.parse(update.body), { name: "Example" });
   assert.equal(list.url, "https://example.test/team/v1/customers?limit=1");
   assert.equal(list.body, undefined);
-  assert.equal(
-    approve.url,
-    "https://example.test/team/v1/invoices/one/approve",
+  assert.equal(submit.url, "https://example.test/team/v1/invoices/one/submit");
+  assert.equal(submit.body, undefined);
+});
+
+test("reviewed writes preserve timestamps and require a key for a bank deposit", async () => {
+  const { client, requests } = capture();
+  const reviewed = "2026-07-23T12:00:00.123456Z";
+  const draft = { expected_updated_at: reviewed };
+  const deposit = {
+    invoice_id: "invoice",
+    customer_id: "customer",
+    bank_account_id: "bank",
+    deposit_to_account_id: "cash",
+    amount: "125.00",
+    currency: "USD",
+    posted_at: "2026-07-24T12:00:00Z",
+    expected_invoice_updated_at: reviewed,
+  };
+  await assert.rejects(
+    async () => client.bankTransactions.applyPayment("tx", deposit),
+    /idempotency/i,
   );
-  assert.equal(approve.body, undefined);
+  assert.equal(requests.length, 0);
+  await client.invoices.postDraft("draft", draft);
+  await client.bankTransactions.applyPayment("tx", deposit, {
+    idempotencyKey: "deposit-1",
+  });
+  const [post, payment] = requests;
+  assert.equal(post.method, "POST");
+  assert.equal(new URL(post.url).pathname, "/team/v1/invoices/draft/post");
+  assert.deepEqual(JSON.parse(post.body), draft);
+  assert.equal(payment.method, "POST");
+  assert.equal(
+    new URL(payment.url).pathname,
+    "/team/v1/bank/transactions/tx/apply_payment",
+  );
+  assert.equal(payment.headers["idempotency-key"], "deposit-1");
+  assert.deepEqual(JSON.parse(payment.body), deposit);
 });
 
 test("journal writes require a key and accept a mixed-case header with a confirmation body", async () => {

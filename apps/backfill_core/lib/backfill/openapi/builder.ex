@@ -5,7 +5,8 @@ defmodule Backfill.OpenAPI.Builder do
   # Builds the OpenAPI 3.1 spec map from the route registry and data contracts.
   # Called at compile time by `Backfill.OpenAPI`.
 
-  alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Operator
+  alias Backfill.OpenAPI.Proposal
   alias Backfill.OpenAPI.Records
   alias Backfill.OpenAPI.RouteRegistry
 
@@ -34,7 +35,7 @@ defmodule Backfill.OpenAPI.Builder do
         "version" => "1.0.0",
         "description" =>
           "REST API for Backfill — the modern bookkeeping platform. " <>
-            "All endpoints require Bearer token authentication. " <>
+            "API clients use bearer tokens. Human proposal review requires a separate operator session. " <>
             "Resource endpoints use Stripe-style record/list envelopes; " <>
             "errors use status/code/message envelopes with request_id correlation."
       },
@@ -49,6 +50,12 @@ defmodule Backfill.OpenAPI.Builder do
             "type" => "http",
             "scheme" => "bearer",
             "description" => "API key passed as Bearer token"
+          },
+          "OperatorSession" => %{
+            "type" => "http",
+            "scheme" => "bearer",
+            "description" =>
+              "Fifteen-minute human review token from POST /v1/operator/session. API keys are rejected."
           }
         },
         "schemas" => schemas
@@ -69,13 +76,34 @@ defmodule Backfill.OpenAPI.Builder do
 
     contract_paths
     |> Map.merge(RouteRegistry.manual_paths())
+    |> Map.merge(Operator.paths())
     |> Map.new(fn {path, operations} ->
       {path,
        Map.new(operations, fn {method, operation} ->
-         {method, common_contract(operation, method)}
+         {method, operation |> common_contract(method) |> restricted_scopes(path, method)}
        end)}
     end)
   end
+
+  # A constrained request can use an explicit set of narrower grants.
+  # Keep ordinary required scopes accurate for the full operation.
+  @restricted %{
+    "/v1/invoices" => :invoice_create,
+    "/v1/invoices/{id}/post" => :invoice_post,
+    "/v1/invoices/{id}/submit" => :invoice_submit,
+    "/v1/invoices/{id}/approve" => :invoice_approve,
+    "/v1/attachments" => :invoice_pdf,
+    "/v1/payments" => :payment_create,
+    "/v1/journal_entries" => :journal_create,
+    "/v1/bank/transactions/batch" => :bank_expenses,
+    "/v1/bank/transactions/{id}/apply_payment" => :invoice_deposit
+  }
+  defp restricted_scopes(operation, path, "post") when is_map_key(@restricted, path) do
+    scopes = Backfill.BookkeepingAccess.required_scopes(Map.fetch!(@restricted, path))
+    Map.put(operation, "x-backfill-restricted-scopes", scopes)
+  end
+
+  defp restricted_scopes(operation, _path, _method), do: operation
 
   defp paths_for_entry(entry, component_schemas) do
     collection_ops =
@@ -176,7 +204,7 @@ defmodule Backfill.OpenAPI.Builder do
        "operationId" => operation_id("get", entry),
        "parameters" => [id_parameter(entry.id_param)],
        "responses" => %{
-         "200" => show_response(entry, component_schemas),
+         "200" => detail_response(entry, component_schemas),
          "401" => error_ref("Unauthorized"),
          "403" => error_ref("Forbidden"),
          "404" => error_ref("Not found"),
@@ -320,6 +348,7 @@ defmodule Backfill.OpenAPI.Builder do
       {name, add_schema_examples(schema, nil, schemas)}
     end)
     |> Map.put("ReportRow", RouteRegistry.report_row_schema())
+    |> Map.merge(Operator.schemas())
   end
 
   defp entry_input_schema(entry) do
@@ -355,6 +384,8 @@ defmodule Backfill.OpenAPI.Builder do
 
   defp shared_schemas do
     %{
+      "ProposalInput" => Proposal.input_schema(),
+      "ProposalRecord" => Proposal.record_schema(),
       "RecordEnvelope" => %{
         "type" => "object",
         "properties" => %{
@@ -514,13 +545,27 @@ defmodule Backfill.OpenAPI.Builder do
     entries
     |> Enum.map(& &1.tag)
     |> Enum.uniq()
-    |> Kernel.++(["Reports", "Datasets", "Attachments"])
+    |> Kernel.++([
+      "Reports",
+      "Datasets",
+      "Attachments",
+      "Proposals",
+      "Operator",
+      "Access",
+      "Summary"
+    ])
     |> Enum.map(&%{"name" => &1})
   end
 
   # ── Helpers ───────────────────────────────────────────────────────
 
-  # The replay plug checks all POST requests. Other writes only accept a key
+  # Human operations opt into their own idempotency contract. The API client
+  # replay plug must never store a login response or a financial preview.
+  defp common_contract(%{"tags" => ["Operator"]} = operation, _method) do
+    put_in(operation, ["responses", "429"], rate_limit_response())
+  end
+
+  # The replay plug checks all API client POST requests. Other writes only accept a key
   # when the controller passes it to a command or explicitly requires it.
   defp common_contract(operation, method) do
     params = Map.get(operation, "parameters", [])
@@ -559,7 +604,7 @@ defmodule Backfill.OpenAPI.Builder do
   end
 
   defp command_idempotency_parameters(%{idempotency: :required}),
-    do: [JournalEntry.idempotency_parameter()]
+    do: [RouteRegistry.required_idempotency_parameter()]
 
   defp command_idempotency_parameters(%{idempotency: :command}),
     do: [optional_idempotency_parameter(:command)]
@@ -618,6 +663,26 @@ defmodule Backfill.OpenAPI.Builder do
   defp record_response(entry, description, schemas) do
     json_success_response(record_envelope(entry, schemas), description, schemas)
   end
+
+  defp detail_response(%{path_prefix: "/v1/invoices"} = entry, schemas) do
+    schema =
+      update_in(record_envelope(entry, schemas), ["properties", "data"], fn record ->
+        %{
+          "allOf" => [
+            record,
+            %{
+              "type" => "object",
+              "required" => ["approval_revision"],
+              "properties" => %{"approval_revision" => RouteRegistry.approval_revision()}
+            }
+          ]
+        }
+      end)
+
+    json_success_response(schema, "Success", schemas)
+  end
+
+  defp detail_response(entry, schemas), do: show_response(entry, schemas)
 
   defp show_response(entry, schemas) do
     schema = entry.show_response_schema || record_envelope(entry, schemas)

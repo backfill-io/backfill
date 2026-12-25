@@ -38,7 +38,18 @@ defmodule BackfillWeb.Plugs.Idempotency do
         conn
 
       {:ok, key} ->
-        claim_or_replay(conn, key, opts)
+        case request_body(conn) do
+          {:ok, body} ->
+            claim_or_replay(conn, key, body, opts)
+
+          {:error, _} ->
+            send_error(
+              conn,
+              :bad_request,
+              "invalid_request_body",
+              "Use a JSON request body for this operation."
+            )
+        end
 
       {:error, message} ->
         send_error(conn, :bad_request, "invalid_idempotency_key", message)
@@ -51,10 +62,10 @@ defmodule BackfillWeb.Plugs.Idempotency do
     |> ControllerHelpers.optional_idempotency_key()
   end
 
-  defp claim_or_replay(conn, key, opts) do
+  defp claim_or_replay(conn, key, body, opts) do
     tenant_id = conn.assigns.current_tenant.id
     api_client_id = conn.assigns.api_client.id
-    request = request_fingerprint(conn)
+    request = request_fingerprint(conn, body)
 
     case ApiClients.claim_idempotency_key(tenant_id, api_client_id, key, request) do
       {:ok, {:started, record}} ->
@@ -81,19 +92,23 @@ defmodule BackfillWeb.Plugs.Idempotency do
     end
   end
 
-  defp request_fingerprint(conn) do
-    body =
-      case {conn.assigns[:raw_body], body_sensitive_write?(conn), conn.body_params} do
-        {body, _body_sensitive_write?, _body_params} when is_binary(body) and body != "" ->
-          body
+  defp request_body(conn) do
+    case {conn.assigns[:raw_body], body_sensitive_write?(conn), conn.body_params} do
+      {body, _, _} when is_binary(body) and body != "" ->
+        {:ok, body}
 
-        {_missing, true, body_params} when is_map(body_params) ->
-          Jason.encode!(body_params)
+      {_, true, %Plug.Conn.Unfetched{}} ->
+        {:error, :unparsed}
 
-        {_missing, _body_sensitive_write?, _body_params} ->
-          ""
-      end
+      {_, true, params} when is_map(params) ->
+        Jason.encode(params)
 
+      _ ->
+        {:ok, ""}
+    end
+  end
+
+  defp request_fingerprint(conn, body) do
     content_type = conn |> get_req_header("content-type") |> List.first()
 
     fingerprint =
@@ -115,10 +130,20 @@ defmodule BackfillWeb.Plugs.Idempotency do
   end
 
   defp body_sensitive_write?(%{method: "POST", path_info: ["v1", resource]})
-       when resource in ["credit_memos", "sales_receipts", "refund_receipts", "deposits"],
+       when resource in [
+              "credit_memos",
+              "sales_receipts",
+              "refund_receipts",
+              "deposits",
+              "proposals"
+            ],
        do: true
 
   defp body_sensitive_write?(%{method: "PUT", path_info: ["v1", "credit_memos", _id]}), do: true
+
+  defp body_sensitive_write?(%{method: "POST", path_info: ["v1", "invoices", _id, action]})
+       when action in ["approve", "post"],
+       do: true
 
   defp body_sensitive_write?(_conn), do: false
 

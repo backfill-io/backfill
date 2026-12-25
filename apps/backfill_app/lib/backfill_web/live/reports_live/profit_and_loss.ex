@@ -74,7 +74,7 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
       |> assign(:dimension_class, dimensions["class"])
       |> assign(:dimension_location, dimensions["location"])
       |> compute_dates(preset, params, today)
-      |> load_report()
+      |> ReportComponents.load_totals([pnl_report: nil, comparison_report: nil], &load_report/1)
 
     {:noreply, socket}
   end
@@ -453,7 +453,9 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
 
       <%!-- Report Body --%>
       <div class="flex-1 overflow-y-auto p-6">
+        <ReportComponents.currency_notice notice={@currency_notice} />
         <.pnl_report
+          :if={!@currency_notice}
           report={@pnl_report}
           company_name={@tenant.name}
           start_date={@start_date}
@@ -1005,13 +1007,12 @@ defmodule BackfillWeb.ReportsLive.ProfitAndLoss do
   # :positive means increases are good (revenue, income)
   # :negative means decreases are good (expenses, COGS)
   defp change_color(%{dollar_change: change}, favorable) do
-    cond do
-      Decimal.eq?(change, 0) -> "text-base-content"
-      Decimal.gt?(change, 0) and favorable == :positive -> "text-success"
-      Decimal.gt?(change, 0) and favorable == :negative -> "text-error"
-      Decimal.lt?(change, 0) and favorable == :positive -> "text-error"
-      Decimal.lt?(change, 0) and favorable == :negative -> "text-success"
-      true -> "text-base-content"
+    case {Decimal.compare(change, 0), favorable} do
+      {:gt, :positive} -> "text-success"
+      {:lt, :negative} -> "text-success"
+      {:gt, :negative} -> "text-error"
+      {:lt, :positive} -> "text-error"
+      _ -> "text-base-content"
     end
   end
 

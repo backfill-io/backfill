@@ -2,13 +2,400 @@
 
 defmodule BackfillWeb.Api.Invoices.ControllerTest do
   use BackfillWeb.ConnCase, async: false
+  use Oban.Testing, repo: Backfill.Repo
 
   import Backfill.ApiClientsFixtures
 
-  alias Backfill.Domains.Finance
-  alias Backfill.Resources.CanonicalVersion
+  alias Backfill.Domains.{Document, Finance}
+  alias Backfill.Repo
+  alias Backfill.Resources.{CanonicalVersion, DocumentLine}
   alias Backfill.Resources.Finance.Invoice
+  alias Backfill.Tenants
   alias Backfill.Test.TenantRecords
+  alias Backfill.Workers.AuditLogWorker
+
+  test "settlement and draft posting reject malformed invoice IDs" do
+    client = api_client_fixture()
+
+    for id <- ["bad-id", "sixteenbyteinput"] do
+      path = "/v1/invoices/" <> id
+
+      assert %{"code" => "not_found"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> get(path <> "/settlement")
+               |> json_response(404)
+
+      assert %{"code" => "not_found"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> put_req_header("idempotency-key", Ecto.UUID.generate())
+               |> post(path <> "/post", %{"expected_updated_at" => "2026-07-23T12:00:00Z"})
+               |> json_response(404)
+    end
+  end
+
+  describe "reviewed invoice approval" do
+    setup do
+      tenant =
+        Backfill.TenantsFixtures.tenant_fixture(%{
+          with_default_chart: true,
+          approval_settings: %{"invoice" => true}
+        })
+
+      writer = api_client_fixture(%{tenant: tenant})
+
+      approver =
+        api_client_fixture(%{
+          tenant: tenant,
+          profile: "operator",
+          scopes: ~w(finance:read receivables:approve)
+        })
+
+      id = create_api_invoice!(writer)
+      %{writer: writer, approver: approver, path: "/v1/invoices/" <> id, id: id, tenant: tenant}
+    end
+
+    test "binds a single pending invoice, checks current grants before replay", %{
+      writer: writer,
+      approver: approver,
+      path: path
+    } do
+      draft = review(approver, path)
+      approve(approver, path, draft) |> json_response(409)
+      submit(writer, path)
+      approve(approver, path, draft) |> json_response(409)
+      body = review(approver, path)
+      assert body == review(writer, path)
+      key = Ecto.UUID.generate()
+      approved = approve(approver, path, body, key)
+      first = json_response(approved, 200)
+      assert first["data"]["status"] == "approved"
+      assert first == approve(approver, path, body, key) |> json_response(200)
+      approve(approver, path, draft, key) |> json_response(409)
+      approve(approver, path, body) |> json_response(409)
+
+      assert {:ok, _} =
+               Backfill.ApiClients.update_api_client(approver, %{scopes: ["finance:read"]})
+
+      approve(approver, path, body, key) |> json_response(403)
+
+      [correlation] = get_resp_header(approved, "x-request-id")
+
+      events =
+        for job <- all_enqueued(worker: AuditLogWorker, args: %{tenant_id: approver.tenant.id}),
+            job.args["action"] == "invoice.direct_approval",
+            do: job.args
+
+      assert Enum.sort(Enum.map(events, & &1["metadata"]["outcome"])) ==
+               ~w(approved conflict conflict conflict conflict denied replayed)
+
+      assert Enum.any?(
+               events,
+               &(&1["metadata"] == %{"outcome" => "approved", "correlation_id" => correlation})
+             )
+
+      for event <- events do
+        assert event["actor_id"] == approver.id
+        assert event["tenant_id"] == approver.tenant.id
+        assert event["actor_type"] == "api_client"
+        assert event["summary"] == "Direct invoice approval"
+
+        assert Enum.sort(Map.keys(event)) ==
+                 ~w(action actor_id actor_type metadata summary tenant_id)
+
+        assert Enum.sort(Map.keys(event["metadata"])) == ~w(correlation_id outcome)
+      end
+    end
+
+    test "requires operator purpose, the exact grants, revision and idempotency key", %{
+      writer: writer,
+      approver: approver,
+      path: path,
+      tenant: tenant
+    } do
+      submit(writer, path)
+      body = review(approver, path)
+      legacy = api_client_fixture(%{tenant: tenant, scopes: approver.scopes})
+      other = api_client_fixture(%{profile: "operator", scopes: approver.scopes})
+
+      clerk =
+        api_client_fixture(%{
+          tenant: tenant,
+          profile: "operator",
+          scopes: ~w(finance:read receivables:write)
+        })
+
+      approve(legacy, path, body) |> json_response(403)
+      approve(clerk, path, body) |> json_response(403)
+      approve(other, path, body) |> json_response(404)
+      approve(approver, path, %{}) |> json_response(422)
+      approve(approver, path, %{"expected_revision" => "bad"}) |> json_response(422)
+      approve(approver, path, Map.put(body, "period_unlock", "override")) |> json_response(403)
+
+      build_conn()
+      |> bearer_auth(approver)
+      |> post(path <> "/approve", body)
+      |> json_response(400)
+
+      build_conn() |> bearer_auth(approver) |> delete(path) |> json_response(403)
+      build_conn() |> bearer_auth(approver) |> put(path, %{}) |> json_response(403)
+      build_conn() |> bearer_auth(approver) |> post("/v1/invoices", %{}) |> json_response(403)
+
+      for action <- ~w(submit post void reject mark_paid) do
+        build_conn() |> bearer_auth(approver) |> post(path <> "/" <> action) |> json_response(403)
+      end
+
+      assert review(approver, path) == body
+    end
+
+    test "a new attachment invalidates the review for all writers and broad writers remain compatible",
+         %{writer: writer, approver: approver, path: path, tenant: tenant, id: id} do
+      submit(writer, path)
+      body = review(approver, path)
+
+      actor =
+        Backfill.Actor.for_api_client(tenant, scopes: writer.scopes, api_client_id: writer.id)
+
+      Document.create_attachment!(
+        %{
+          tenant_id: tenant.id,
+          record_type: "invoice",
+          record_id: id,
+          filename: "review.pdf",
+          content_type: "application/pdf",
+          byte_size: 1024,
+          storage_path:
+            "attachments/#{tenant.id}/invoice/#{id}/#{Ecto.UUID.generate()}/review.pdf"
+        },
+        actor: actor,
+        tenant: tenant.id
+      )
+
+      refute body == review(approver, path)
+      approve(approver, path, body) |> json_response(409)
+      approve(writer, path, body) |> json_response(409)
+      build_conn() |> bearer_auth(writer) |> post(path <> "/approve") |> json_response(200)
+    end
+
+    test "changing only a reviewed line requires a fresh review",
+         %{writer: writer, approver: approver, path: path, tenant: tenant, id: id} do
+      import Ecto.Query, only: [from: 2]
+
+      submit(writer, path)
+      body = review(approver, path)
+
+      query =
+        from(l in DocumentLine,
+          where: l.tenant_id == ^tenant.id and l.document_id == ^id
+        )
+
+      {count, _} =
+        Repo.with_tenant(tenant.id, fn ->
+          Repo.update_all(query, set: [description: "Revised service"])
+        end)
+
+      assert count > 0
+      refute body == review(approver, path)
+      approve(approver, path, body) |> json_response(409)
+      approve(writer, path, review(writer, path)) |> json_response(200)
+    end
+
+    test "company policy changes invalidate review and a current revision cannot override period locks",
+         %{writer: writer, approver: approver, path: path, tenant: tenant} do
+      submit(writer, path)
+      body = review(approver, path)
+
+      assert {:ok, tenant} =
+               Tenants.update_tenant(tenant, %{approval_settings: %{"invoice" => false}})
+
+      refute body == review(approver, path)
+      approve(approver, path, body) |> json_response(409)
+
+      assert {:ok, _} =
+               Tenants.set_closing_date(tenant, %{
+                 books_closed_through: ~D[2026-07-31],
+                 closing_date_enforcement: :password
+               })
+
+      approve(approver, path, review(approver, path)) |> json_response(409)
+
+      assert %{"data" => %{"status" => "pending_approval"}} =
+               build_conn() |> bearer_auth(approver) |> get(path) |> json_response(200)
+    end
+  end
+
+  defp review(client, path) do
+    response = build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+    revision = response["data"]["approval_revision"]
+    assert revision =~ ~r/\A[0-9a-f]{64}\z/
+    %{"expected_revision" => revision}
+  end
+
+  defp submit(client, path) do
+    build_conn() |> bearer_auth(client) |> post(path <> "/submit") |> json_response(200)
+  end
+
+  defp approve(client, path, body, key \\ Ecto.UUID.generate()) do
+    build_conn()
+    |> bearer_auth(client)
+    |> put_req_header("idempotency-key", key)
+    |> post(path <> "/approve", body)
+  end
+
+  describe "invoice review API" do
+    test "shows settlement separately and refuses access to another company" do
+      client = api_client_fixture()
+      id = create_api_invoice!(client)
+      path = "/v1/invoices/#{id}/settlement"
+      result = build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+      assert %{"id" => ^id, "object" => "invoice_settlement", "data" => data} = result
+      assert data["approval_status"] == "draft"
+      assert data["payment_status"] == "unpaid"
+      assert Decimal.equal?(data["amount_paid"], "0")
+      assert Decimal.equal?(data["balance_due"], "100")
+      build_conn() |> bearer_auth(api_client_fixture()) |> get(path) |> json_response(404)
+      reader = api_client_fixture(%{tenant: client.tenant, scopes: ["finance:read"]})
+
+      build_conn()
+      |> bearer_auth(reader)
+      |> post("/v1/invoices/#{id}/post", %{"expected_updated_at" => data["updated_at"]})
+      |> json_response(403)
+    end
+
+    test "refuses to combine submission and approval when company policy separates them" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{approval_settings: %{"invoice" => true}})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+
+      %{"data" => %{"updated_at" => ts}} =
+        build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => ts})
+      |> json_response(409)
+
+      assert %{"data" => %{"status" => "draft"}} =
+               build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+    end
+
+    test "does not post a draft dated in a closed period" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+      read = fn -> build_conn() |> bearer_auth(client) |> get(path) |> json_response(200) end
+      %{"data" => %{"updated_at" => ts} = draft} = read.()
+
+      submit = fn ->
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", Ecto.UUID.generate())
+        |> post(path <> "/post", %{"expected_updated_at" => ts})
+      end
+
+      close = fn date ->
+        %{num_rows: 1} =
+          Repo.with_tenant(tenant.id, fn ->
+            Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+              date,
+              Ecto.UUID.dump!(tenant.id)
+            ])
+          end)
+      end
+
+      close.(~D[2026-07-23])
+      assert %{"code" => "period_closed"} = json_response(submit.(), 422)
+      # The approval revision covers the closing date, so only that may differ.
+      assert Map.delete(read.()["data"], "approval_revision") ==
+               Map.delete(draft, "approval_revision")
+
+      close.(~D[2026-07-22])
+      assert %{"data" => %{"status" => "approved"}} = json_response(submit.(), 200)
+    end
+
+    test "does not approve a pending invoice dated in a closed period" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      path = "/v1/invoices/" <> create_api_invoice!(client)
+
+      send_action = fn action, key ->
+        build_conn()
+        |> bearer_auth(client)
+        |> put_req_header("idempotency-key", key)
+        |> post(path <> action, %{})
+      end
+
+      close = fn date ->
+        %{num_rows: 1} =
+          Repo.with_tenant(tenant.id, fn ->
+            Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+              date,
+              Ecto.UUID.dump!(tenant.id)
+            ])
+          end)
+      end
+
+      status = fn ->
+        json = build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+        json["data"]["status"]
+      end
+
+      assert json_response(send_action.("/submit", "submit"), 200)
+      close.(~D[2026-07-23])
+      assert %{"code" => "period_closed"} = json_response(send_action.("/approve", "one"), 422)
+      assert status.() == "pending_approval"
+
+      close.(~D[2026-07-22])
+      assert json_response(send_action.("/approve", "two"), 200)
+      assert status.() == "approved"
+
+      # Closing the period later does not turn a completed command into a failure.
+      close.(~D[2026-07-23])
+      assert json_response(send_action.("/approve", "two"), 200)
+    end
+
+    test "posts only the reviewed draft and replays the command" do
+      tenant = Backfill.TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+      client = api_client_fixture(%{tenant: tenant})
+      id = create_api_invoice!(client)
+      path = "/v1/invoices/#{id}"
+
+      %{"data" => %{"updated_at" => ts}} =
+        build_conn() |> bearer_auth(client) |> get(path) |> json_response(200)
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => "old"})
+      |> json_response(409)
+
+      key = Ecto.UUID.generate()
+
+      for _ <- 1..2 do
+        result =
+          build_conn()
+          |> bearer_auth(client)
+          |> put_req_header("idempotency-key", key)
+          |> post(path <> "/post", %{"expected_updated_at" => ts})
+          |> json_response(200)
+
+        assert result["data"]["status"] == "approved"
+      end
+
+      # The key covers the reviewed timestamp, not only the invoice.
+      assert %{"code" => "idempotency_key_conflict"} =
+               build_conn()
+               |> bearer_auth(client)
+               |> put_req_header("idempotency-key", key)
+               |> post(path <> "/post", %{"expected_updated_at" => "old"})
+               |> json_response(409)
+
+      build_conn()
+      |> bearer_auth(client)
+      |> post(path <> "/post", %{"expected_updated_at" => ts})
+      |> json_response(409)
+    end
+  end
 
   describe "GET /v1/invoices" do
     test "returns empty list when no invoices", %{conn: conn} do

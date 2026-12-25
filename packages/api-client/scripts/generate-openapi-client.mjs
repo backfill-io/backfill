@@ -9,8 +9,20 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const methodOverrides = {
+  applyInvoiceDeposit: "applyPayment",
+  changeProposalBatch: "change",
+  createOperatorSession: "createSession",
+  createProposalBatch: "create",
+  deleteOperatorSession: "deleteSession",
+  executeProposalBatch: "execute",
+  getInvoiceSettlement: "getSettlement",
+  getProposalBatch: "get",
+  getProposalBatchEvidence: "getEvidence",
+  listProposalBatchInbox: "inbox",
   listPendingBankTransactions: "listPending",
   listBankTransactionMatches: "listMatches",
+  postInvoiceDraft: "postDraft",
+  previewProposalBatch: "preview",
   updateJournalEntryMemo: "updateMemo",
   queryDatasetData: "query",
 };
@@ -185,6 +197,7 @@ ${operations.map(renderOperationDescriptor).join("\n")}
     method: OperationMap[K]["method"];
     path: OperationMap[K]["path"];
     binary?: true;
+    authentication?: "native" | "operator";
     idempotency?: "optional" | "required";
     query?: "optional" | "required";
     body?: "optional" | "required";
@@ -217,6 +230,12 @@ function collectOperations(spec) {
       operations.push({
         method,
         operationId: operation.operationId,
+        authentication:
+          operation.security?.length === 0
+            ? "native"
+            : operation.security?.some((scheme) => scheme.OperatorSession)
+              ? "operator"
+              : undefined,
         previousId: operation["x-backfill-previous-operation-id"],
         deprecated: operation.deprecated,
         path: apiPath,
@@ -273,13 +292,18 @@ function collectResources(operations) {
     if (ids.has(operationId))
       throw new Error(`Duplicate operation ID: ${operationId}`);
     ids.add(operationId);
-    // Positional methods take at most one ID. Never drop a new path parameter.
+    // Keep resource argument order in sync with the client.
     const params = operation.path.match(/\{[^}]+\}/g) ?? [];
     if (
       params.length !== operation.pathParams.length ||
-      params.length > 1 ||
-      (params.length &&
-        (params[0] !== "{id}" || operation.pathParams[0].name !== "id"))
+      params.some((param, index) => {
+        const expected = ["id", "item_id"][index];
+        return (
+          !expected ||
+          param !== `{${expected}}` ||
+          operation.pathParams[index].name !== expected
+        );
+      })
     )
       throw new Error(
         `Unsupported resource path parameters: ${operation.path}`,
@@ -333,6 +357,8 @@ function renderOperationDescriptor(operation) {
     `path: ${JSON.stringify(operation.path)}`,
   ];
   if (operation.binary) fields.push("binary: true");
+  if (operation.authentication)
+    fields.push(`authentication: "${operation.authentication}"`);
   const key = operation.headerParams.find(
     (param) => param.name?.toLowerCase() === "idempotency-key",
   );
@@ -413,6 +439,13 @@ function schemaToType(schema, indentLevel = 0) {
   }
 
   if (schema.oneOf || schema.anyOf) {
+    // A union alone lets callers supply both identifiers. Exclude the
+    // alternatives when oneOf is a choice between single required keys.
+    const choices = schema.oneOf?.every(
+      (part) => Object.keys(part).length === 1 && part.required?.length === 1,
+    )
+      ? schema.oneOf.map((part) => part.required[0])
+      : [];
     const branches = schema.oneOf ?? schema.anyOf;
     const variants = branches.map((part) => {
       // Closed branches must also exclude sibling keys on non-literal inputs.
@@ -429,6 +462,9 @@ function schemaToType(schema, indentLevel = 0) {
         const inherited = Object.fromEntries(
           part.required.map((name) => [name, schema.properties[name] ?? {}]),
         );
+        for (const key of choices) {
+          if (!part.required.includes(key)) inherited[key] = false;
+        }
         return schemaToType(
           { ...part, properties: { ...inherited, ...part.properties } },
           indentLevel,
@@ -462,6 +498,7 @@ function schemaTypeToTypeScript(schema, type, indentLevel) {
       return "null";
     case "array": {
       const items = schemaToType(schema.items ?? {}, indentLevel);
+      if (schema.minItems === 1 && schema.maxItems === 1) return `[${items}]`;
       if (schema.minItems === 1) return `NonEmptyArray<${items}>`;
       if (schema.minItems === 2) return `AtLeastTwo<${items}>`;
       return `Array<${items}>`;

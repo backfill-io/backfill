@@ -10,6 +10,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
 
   alias Backfill.Cldr.Number, as: CldrNumber
   alias Backfill.Documents.RecordDisplay
+  alias Backfill.Ledger.CurrencyResolution
   alias BackfillWeb.Components.DateRangePicker
   alias BackfillWeb.Components.ListPage.DetailPane
   alias BackfillWeb.Components.ListPage.DetailPaneFooter
@@ -17,9 +18,11 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   alias BackfillWeb.Components.Modal
   alias BackfillWeb.Components.SearchableSelect
   alias BackfillWeb.Helpers.Formatting
+  alias BackfillWeb.LedgerExplorerLive.CurrencyReview
   alias BackfillWeb.LedgerExplorerLive.EntryForm
   alias BackfillWeb.LedgerExplorerLive.PolicyReview
   alias BackfillWeb.LedgerExplorerLive.TrialBalance, as: TrialBalanceView
+  alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
   # ============================================================================
   # Main Views
@@ -186,7 +189,12 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
       </form>
     </div>
 
+    <div :if={@currency_notice} class="p-6">
+      <ReportComponents.currency_notice notice={@currency_notice} subject="The trial balance" />
+    </div>
+
     <div
+      :if={!@currency_notice}
       id="trial-balance-panes"
       phx-hook="ResizablePanes"
       data-resize-storage-key="trial-balance-accounts-pane-pct"
@@ -441,7 +449,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         assigns.import_job_id,
         assigns.search,
         assigns.functional_currency,
-        assigns.transaction_currency
+        assigns.transaction_currency,
+        assigns.currency_status
       ]
       |> Enum.count(fn value -> value not in [nil, ""] end)
 
@@ -518,6 +527,13 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         </.link>
       </div>
     <% end %>
+
+    <CurrencyReview.list_notice
+      :if={@currency_status == "unresolved" and is_nil(@selected_entry) and is_nil(@panel_mode)}
+      review={@currency_review}
+      total_count={@total_count}
+      actor={@actor}
+    />
 
     <%= if @books_closed_through do %>
       <div class="mx-6 mt-3 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
@@ -714,6 +730,12 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                 <p :if={notice} class="px-6 pt-5 text-sm text-base-content/70" role="status">
                   {notice}
                 </p>
+                <CurrencyReview.entry_notice
+                  :if={@currency_review}
+                  review={@currency_review}
+                  entry={@selected_entry}
+                  actor={@actor}
+                />
                 <.entry_detail_content
                   entry={@selected_entry}
                   source_document={@selected_entry_source}
@@ -752,7 +774,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
 
   defp entry_row(assigns) do
     totals = calculate_entry_totals(assigns.entry)
-    assigns = assign(assigns, :totals, totals)
+    unresolved? = CurrencyResolution.unresolved?(assigns.entry)
+    assigns = assign(assigns, totals: totals, unresolved?: unresolved?)
 
     ~H"""
     <tr
@@ -777,10 +800,10 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         {@entry.memo || "-"}
       </td>
       <td class="px-4 py-3 text-sm text-base-content text-right tabular-nums">
-        {format_amount(@totals.debit)}
+        {if @unresolved?, do: ReportComponents.saved_amount(@totals.debit), else: format_amount(@totals.debit)}
       </td>
       <td class="px-4 py-3 text-sm text-base-content text-right tabular-nums">
-        {format_amount(@totals.credit)}
+        {if @unresolved?, do: ReportComponents.saved_amount(@totals.credit), else: format_amount(@totals.credit)}
       </td>
       <td class="px-4 py-3">
         <%= if @entry.status == :draft and @entry.lineage_kind == :policy_run do %>
@@ -1145,7 +1168,17 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
 
   def entry_detail_content(assigns) do
     totals = calculate_entry_totals(assigns.entry)
-    assigns = assign(assigns, :totals, totals)
+    # Saved amounts without a currency are shown plainly, never as company currency.
+    unresolved? = CurrencyResolution.unresolved?(assigns.entry)
+    currency = if unresolved?, do: nil, else: assigns.tenant.functional_currency
+
+    assigns =
+      assign(assigns,
+        totals: totals,
+        unresolved?: unresolved?,
+        currency: currency,
+        basis: if(unresolved?, do: "", else: "Functional ")
+      )
 
     ~H"""
     <div class="p-6 space-y-6">
@@ -1192,15 +1225,15 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
         <h3 class="text-sm font-medium text-base-content mb-4">Totals</h3>
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <p class="text-xs text-base-content/60 mb-1">Functional Debits</p>
+            <p class="text-xs text-base-content/60 mb-1">{@basis}Debits</p>
             <p class="text-xl font-semibold text-base-content tabular-nums">
-              {format_currency(@totals.debit, @tenant.functional_currency)}
+              {format_entry_amount(@totals.debit, @currency)}
             </p>
           </div>
           <div>
-            <p class="text-xs text-base-content/60 mb-1">Functional Credits</p>
+            <p class="text-xs text-base-content/60 mb-1">{@basis}Credits</p>
             <p class="text-xl font-semibold text-base-content tabular-nums">
-              {format_currency(@totals.credit, @tenant.functional_currency)}
+              {format_entry_amount(@totals.credit, @currency)}
             </p>
           </div>
         </div>
@@ -1213,7 +1246,7 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
           <div>
             <p class="text-sm font-medium text-error">Entry is unbalanced</p>
             <p class="text-xs text-error/80">
-              Difference: {format_currency(Decimal.sub(@totals.debit, @totals.credit), @tenant.functional_currency)}
+              Difference: {format_entry_amount(Decimal.sub(@totals.debit, @totals.credit), @currency)}
             </p>
           </div>
         </div>
@@ -1264,8 +1297,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
               <tr class="text-left text-xs font-medium text-base-content/60 uppercase">
                 <th class="px-4 py-2">#</th>
                 <th class="px-4 py-2">Account</th>
-                <th class="px-4 py-2 text-right">Functional Debit</th>
-                <th class="px-4 py-2 text-right">Functional Credit</th>
+                <th class="px-4 py-2 text-right">{@basis}Debit</th>
+                <th class="px-4 py-2 text-right">{@basis}Credit</th>
                 <th class="px-4 py-2">Memo</th>
               </tr>
             </thead>
@@ -1284,13 +1317,15 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
                     <% end %>
                   </td>
                   <td class="px-4 py-2 text-sm tabular-nums text-right">
-                    <%= if line.functional_debit_amount && Decimal.gt?(line.functional_debit_amount, Decimal.new(0)) do %>
-                      <span class="text-base-content">{format_currency(line.functional_debit_amount, @tenant.functional_currency)}</span>
+                    <% debit = if @unresolved?, do: line.debit_amount, else: line.functional_debit_amount %>
+                    <%= if debit && Decimal.gt?(debit, Decimal.new(0)) do %>
+                      <span class="text-base-content">{format_entry_amount(debit, @currency)}</span>
                     <% end %>
                   </td>
                   <td class="px-4 py-2 text-sm tabular-nums text-right">
-                    <%= if line.functional_credit_amount && Decimal.gt?(line.functional_credit_amount, Decimal.new(0)) do %>
-                      <span class="text-base-content">{format_currency(line.functional_credit_amount, @tenant.functional_currency)}</span>
+                    <% credit = if @unresolved?, do: line.credit_amount, else: line.functional_credit_amount %>
+                    <%= if credit && Decimal.gt?(credit, Decimal.new(0)) do %>
+                      <span class="text-base-content">{format_entry_amount(credit, @currency)}</span>
                     <% end %>
                   </td>
                   <td class="px-4 py-2 text-sm text-base-content/70 truncate max-w-[150px]">
@@ -1421,15 +1456,20 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   defp calculate_entry_totals(entry) do
     lines = entry.lines || []
 
+    {debit_field, credit_field} =
+      if CurrencyResolution.unresolved?(entry),
+        do: {:debit_amount, :credit_amount},
+        else: {:functional_debit_amount, :functional_credit_amount}
+
     debit =
       lines
-      |> Enum.map(& &1.functional_debit_amount)
+      |> Enum.map(&Map.get(&1, debit_field))
       |> Enum.reject(&is_nil/1)
       |> Enum.reduce(Decimal.new(0), &Decimal.add/2)
 
     credit =
       lines
-      |> Enum.map(& &1.functional_credit_amount)
+      |> Enum.map(&Map.get(&1, credit_field))
       |> Enum.reject(&is_nil/1)
       |> Enum.reduce(Decimal.new(0), &Decimal.add/2)
 
@@ -1463,6 +1503,9 @@ defmodule BackfillWeb.LedgerExplorerLive.Views do
   end
 
   defp format_amount(_), do: "0.00"
+
+  defp format_entry_amount(amount, nil), do: ReportComponents.saved_amount(amount)
+  defp format_entry_amount(amount, currency), do: format_currency(amount, currency)
 
   defp format_currency(amount, currency),
     do: Formatting.format_currency(amount, currency)

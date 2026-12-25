@@ -5,12 +5,14 @@ defmodule Backfill.ApiClients.ApiClient do
   Represents an API client credential that can push inbound documents.
   """
   use Ecto.Schema
+  alias Backfill.ApiClients.Profile
   import Ecto.Changeset
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id
 
   schema "api_clients" do
+    field(:profile, :string, default: "legacy")
     field(:name, :string)
     field(:token_hash, :binary)
     field(:token_prefix, :string)
@@ -30,6 +32,7 @@ defmodule Backfill.ApiClients.ApiClient do
   def create_changeset(api_client, attrs) do
     api_client
     |> cast(attrs, [
+      :profile,
       :name,
       :token_hash,
       :token_prefix,
@@ -39,14 +42,16 @@ defmodule Backfill.ApiClients.ApiClient do
       :last_used_at
     ])
     |> validate_required([:name, :token_hash, :token_prefix, :tenant_id])
+    |> Profile.validate()
     |> validate_scopes_present()
     |> unique_constraint(:token_hash)
   end
 
   def update_changeset(api_client, attrs) do
     api_client
-    |> cast(attrs, [:name, :scopes, :expires_at])
+    |> cast(attrs, [:name, :scopes, :expires_at, :profile])
     |> validate_required([:name, :token_hash, :token_prefix, :tenant_id])
+    |> Profile.validate()
     |> validate_scopes_present()
     |> unique_constraint(:token_hash)
   end

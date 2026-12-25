@@ -121,6 +121,61 @@ defmodule Backfill.Inbound.Finance.VendorCreditApplicationTest do
       assert_bill_balance(bill, "100")
       withdrawn = application_edge!(context.tenant.id, credit.id, bill.id)
       assert withdrawn.metadata["application_status"] == "withdrawn"
+
+      drain!(context)
+      check = ap_check(context, ~D[2026-08-01])
+      assert Decimal.equal?(check["actual"]["aging_total"], "100")
+      assert check["status"] == "passed", inspect(check)
+    end
+
+    for {period, expected} <- [{:open, 0}, {:closed, 30}] do
+      @tag sandbox_isolation: "REPEATABLE READ"
+      test "late vendor credit approval and reversal respect the #{period} posting period",
+           context do
+        payload = credit_payload(context, "late", "30") |> Map.put("approval_status", "draft")
+
+        opts = [
+          actor: context.actor,
+          actor_provenance: command_provenance(:vendor_credit, :create, nil, Ecto.UUID.generate())
+        ]
+
+        assert {:ok, %{document_id: id}} =
+                 VendorCreditWorkflow.process(context.tenant, payload, opts)
+
+        for action <- [:submit, :approve] do
+          credit = tenant_get!(context.tenant.id, VendorCredit, id)
+          opts = dated_opts(context, credit, action, ~U[2026-08-04 12:00:00.000000Z])
+
+          assert {:ok, _} =
+                   VendorCreditWorkflow.perform_action(context.tenant, credit, action, opts)
+        end
+
+        drain!(context)
+        cutoff = ~D[2026-07-31]
+        check = ap_check(context, cutoff)
+        assert Decimal.equal?(check["actual"]["unapplied_vendor_credits"], "30")
+        assert check["status"] == "passed", inspect(check)
+
+        if unquote(period) == :closed do
+          Repo.with_tenant(context.tenant.id, fn ->
+            Repo.update_all(
+              from(t in Backfill.Resources.Tenant, where: t.id == ^context.tenant.id),
+              set: [books_closed_through: cutoff]
+            )
+          end)
+        end
+
+        credit = tenant_get!(context.tenant.id, VendorCredit, id)
+        opts = dated_opts(context, credit, :void, ~U[2026-08-05 12:00:00.000000Z])
+        assert {:ok, _} = VendorCreditWorkflow.perform_action(context.tenant, credit, :void, opts)
+        drain!(context)
+
+        for {date, expected} <- [{cutoff, unquote(expected)}, {Date.add(cutoff, 1), 0}] do
+          check = ap_check(context, date)
+          assert Decimal.equal?(check["actual"]["unapplied_vendor_credits"], expected)
+          assert check["status"] == "passed", inspect({date, check})
+        end
+      end
     end
 
     @tag sandbox_isolation: "REPEATABLE READ"

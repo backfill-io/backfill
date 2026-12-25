@@ -8,6 +8,15 @@ defmodule Backfill.ApiClientsFixtures do
   alias Backfill.Repo
   import Backfill.TenantsFixtures
 
+  def operator_reader(tenant) do
+    api_client_fixture(%{
+      tenant: tenant,
+      name: "Chart and report reader",
+      profile: "operator",
+      scopes: ["finance:read", "reports:read"]
+    })
+  end
+
   def api_client_fixture(attrs \\ %{}) do
     tenant = Map.get(attrs, :tenant) || tenant_fixture()
 
@@ -23,7 +32,7 @@ defmodule Backfill.ApiClientsFixtures do
       ])
 
     token_data = ApiClients.generate_token()
-    create_attrs = Map.take(attrs, [:expires_at])
+    create_attrs = Map.take(attrs, [:expires_at, :profile])
     lifecycle_attrs = Map.take(attrs, [:revoked_at, :last_used_at])
 
     {:ok, client} =

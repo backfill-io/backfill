@@ -21,6 +21,63 @@ defmodule Backfill.Inbound.Finance.InvoiceVoidConcurrencyTest do
   end
 
   @tag :production_shaped
+  test "two partial receipts on the same invoice serialize without a row lock upgrade" do
+    tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    TenantContext.put(tenant.id)
+
+    try do
+      context = invoice_context(tenant)
+      owner = self()
+
+      # A third reader lets both writers take SHARE but blocks their UPDATE.
+      # They must queue for UPDATE directly or they deadlock after we release.
+      {:ok, tasks} =
+        Repo.transaction(fn ->
+          TenantContext.put(tenant.id)
+
+          Repo.one!(
+            from(i in Invoice,
+              where: i.tenant_id == ^tenant.id and i.id == ^context.invoice.id,
+              lock: "FOR SHARE"
+            )
+          )
+
+          for amount <- ["40", "60"] do
+            task =
+              Task.async(fn ->
+                Sandbox.unboxed_run(Repo, fn ->
+                  TenantContext.put(tenant.id)
+                  [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
+                  send(owner, {:settling, pid})
+                  settle(context, amount)
+                end)
+              end)
+
+            assert_receive {:settling, pid}, 5_000
+            wait_for_lock(pid, System.monotonic_time(:millisecond) + 5_000)
+            task
+          end
+        end)
+
+      assert [{:ok, _}, {:ok, _}] = Task.await_many(tasks, 15_000)
+      invoice = Repo.with_tenant(tenant.id, fn -> Repo.get!(Invoice, context.invoice.id) end)
+      assert invoice.payment_status == :paid
+      assert Decimal.eq?(invoice.amount_paid, 100)
+      assert counts(tenant.id).payments == 2
+    after
+      cleanup(tenant)
+    end
+  end
+
+  defp wait_for_lock(pid, deadline) do
+    if Repo.query!("SELECT cardinality(pg_blocking_pids($1))", [pid]).rows == [[0]] do
+      assert System.monotonic_time(:millisecond) < deadline, "payment did not block"
+      Process.sleep(10)
+      wait_for_lock(pid, deadline)
+    end
+  end
+
+  @tag :production_shaped
   test "a settlement holding the invoice row makes void fail promptly and rolls back cleanly" do
     tenant = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
     TenantContext.put(tenant.id)
@@ -86,18 +143,13 @@ defmodule Backfill.Inbound.Finance.InvoiceVoidConcurrencyTest do
         Task.shutdown(payment, :brutal_kill)
       end
     after
-      Repo.with_tenant(tenant.id, fn ->
-        Repo.delete_all(
-          from(job in Oban.Job,
-            where: fragment("?->>'tenant_id' = ?", job.args, ^tenant.id)
-          )
-        )
-
-        Repo.query!("DELETE FROM tenants WHERE id = $1", [Ecto.UUID.dump!(tenant.id)])
-      end)
-
-      TenantContext.clear()
+      cleanup(tenant)
     end
+  end
+
+  defp cleanup(tenant) do
+    TenantsFixtures.delete_committed_tenant!(tenant.id)
+    TenantContext.clear()
   end
 
   defp settle_after_release(context, owner) do
@@ -120,35 +172,8 @@ defmodule Backfill.Inbound.Finance.InvoiceVoidConcurrencyTest do
         send(owner, {:invoice_locked, self()})
 
         receive do
-          :settle ->
-            assert {:ok, result} =
-                     PaymentWorkflow.process(
-                       context.tenant,
-                       %{
-                         "customer_id" => context.customer.id,
-                         "amount" => "100",
-                         "currency" => "USD",
-                         "occurred_at" => "2026-07-30T08:00:00Z",
-                         "payment_method" => "ach",
-                         "deposit_to_account_id" => context.cash.id,
-                         "status" => "completed",
-                         "approval_status" => "approved",
-                         "allocations" => [
-                           %{
-                             "allocation_id" => Ecto.UUID.generate(),
-                             "invoice_id" => context.invoice.id,
-                             "amount" => "100",
-                             "allocated_at" => "2026-07-30T08:00:00Z"
-                           }
-                         ]
-                       },
-                       options(context.actor, :create, "settlement-winner")
-                     )
-
-            {:ok, result}
-
-          :cancel ->
-            :cancelled
+          :settle -> settle(context, "100")
+          :cancel -> :cancelled
         after
           15_000 -> raise "Timed out waiting to finish settlement"
         end
@@ -158,6 +183,31 @@ defmodule Backfill.Inbound.Finance.InvoiceVoidConcurrencyTest do
       TenantContext.clear()
       Sandbox.checkin(Repo)
     end
+  end
+
+  defp settle(context, amount) do
+    PaymentWorkflow.process(
+      context.tenant,
+      %{
+        "customer_id" => context.customer.id,
+        "amount" => amount,
+        "currency" => "USD",
+        "occurred_at" => "2026-07-30T08:00:00Z",
+        "payment_method" => "ach",
+        "deposit_to_account_id" => context.cash.id,
+        "status" => "completed",
+        "approval_status" => "approved",
+        "allocations" => [
+          %{
+            "allocation_id" => Ecto.UUID.generate(),
+            "invoice_id" => context.invoice.id,
+            "amount" => amount,
+            "allocated_at" => "2026-07-30T08:00:00Z"
+          }
+        ]
+      },
+      options(context.actor, :create, "settlement-#{amount}")
+    )
   end
 
   defp invoice_context(tenant) do

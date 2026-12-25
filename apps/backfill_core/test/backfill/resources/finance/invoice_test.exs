@@ -166,6 +166,30 @@ defmodule Backfill.Resources.Finance.InvoiceTest do
   end
 
   describe "attach_file" do
+    test "a scoped PDF writer cannot update a stale draft after submission", %{tenant: tenant} do
+      draft = create_invoice!(tenant, %{approval_status: :draft})
+
+      writer =
+        Backfill.Actor.for_api_client(tenant,
+          api_client_id: Ecto.UUID.generate(),
+          scopes: ~w(finance:read receivables:write)
+        )
+
+      opts = [tenant: tenant.id, actor: %{writer | bookkeeping_operation: :invoice_pdf}]
+
+      assert {:ok, attached} =
+               Finance.attach_invoice_file(draft, %{attachment_filename: "reviewed.pdf"}, opts)
+
+      assert {:ok, submitted} = Finance.submit_invoice(attached, tenant: tenant.id)
+
+      for record <- [attached, submitted] do
+        assert {:error, _} =
+                 Finance.attach_invoice_file(record, %{attachment_filename: "late.pdf"}, opts)
+      end
+
+      assert Ash.reload!(submitted, opts).attachment_filename == "reviewed.pdf"
+    end
+
     test "sets attachment fields", %{tenant: tenant} do
       invoice = create_invoice!(tenant)
 
@@ -379,7 +403,6 @@ defmodule Backfill.Resources.Finance.InvoiceTest do
     end
 
     test "resolves customer_id from customer_name", %{tenant: tenant} do
-      # Create a customer first
       {:ok, customer} =
         Finance.create_canonical_customer(
           %{

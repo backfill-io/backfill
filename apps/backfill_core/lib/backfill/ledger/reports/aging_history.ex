@@ -5,9 +5,11 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   Builds aging snapshots from immutable document versions and causal settlements.
 
   Initial documents take effect on their accounting date, including late imports.
-  Subsequent edits and voids take effect when accepted. Initial payment allocations
-  take effect on their allocation/payment date. Later settlement corrections and
-  withdrawals take effect when accepted, not on the original payment date.
+  Subsequent edits and voids ordinarily take effect when accepted. Customer
+  and vendor credits use the approved terms on their accounting date. A posted
+  reversal cancels the credit and its applications on its own entry date.
+  Initial payment allocations take effect on their allocation/payment date.
+  Later payment corrections and withdrawals take effect when accepted.
 
   Version `recorded_at` is deliberately not a change timestamp: writers populate
   it with the original document date even for later versions. Settlement balance
@@ -24,14 +26,29 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   alias Backfill.Ledger.Queries.VendorBillIdentity
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalMutation, CanonicalVersion}
-  alias Backfill.Resources.Finance.{Customer, Invoice, VendorBill, VendorCredit}
+
+  alias Backfill.Resources.Finance.{
+    CreditMemo,
+    Customer,
+    Invoice,
+    JournalEntry,
+    VendorBill,
+    VendorCredit
+  }
 
   @types %{
     invoice: ["invoice", "finance.invoice"],
+    credit_memo: ["credit_memo", "finance.credit_memo"],
     vendor_bill: ["vendor_bill", "finance.vendor_bill"],
     vendor_credit: ["vendor_credit", "finance.vendor_credit"]
   }
-  @resources %{invoice: Invoice, vendor_bill: VendorBill, vendor_credit: VendorCredit}
+  @credit_types @types.vendor_credit ++ @types.credit_memo
+  @resources %{
+    invoice: Invoice,
+    credit_memo: CreditMemo,
+    vendor_bill: VendorBill,
+    vendor_credit: VendorCredit
+  }
   @settlements [
     "payment",
     "finance.payment",
@@ -50,7 +67,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     current =
       Repo.all(from(d in resource, where: d.tenant_id == ^tenant_id)) |> Map.new(&{&1.id, &1})
 
-    histories = histories(tenant_id, Map.fetch!(@types, kind))
+    histories = histories(tenant_id, kind)
     ids = (Map.keys(current) ++ Map.keys(histories)) |> Enum.uniq()
 
     {documents, legacy_count} =
@@ -68,7 +85,9 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     {documents, %{historical_complete?: legacy_count == 0, legacy_document_count: legacy_count}}
   end
 
-  defp histories(tenant_id, types) do
+  defp histories(tenant_id, kind) do
+    types = Map.fetch!(@types, kind)
+
     from(v in CanonicalVersion,
       left_join: m in CanonicalMutation,
       on: m.tenant_id == ^tenant_id and m.id == v.mutation_id,
@@ -79,7 +98,51 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
       select: %{version: v, accepted_at: m.accepted_at, root: root}
     )
     |> Repo.all()
+    |> credit_reversal_dates(tenant_id)
     |> Enum.group_by(& &1.version.document_id)
+  end
+
+  # A closed period can move the reversal forward. Identify the posted
+  # tombstone for each credit version that affected a bill or invoice, as
+  # well as for the tombstone itself when reading the unused credit.
+  defp credit_reversal_dates(entries, tenant_id) do
+    ids = for entry <- entries, id = credit_version_id(entry), uniq: true, do: id
+
+    case reversal_dates(ids, tenant_id) do
+      dates when map_size(dates) == 0 -> entries
+      dates -> Enum.map(entries, &Map.put(&1, :reversal_date, dates[credit_version_id(&1)]))
+    end
+  end
+
+  defp credit_version_id(%{version: %{document_type: type, version_type: :tombstone, id: id}})
+       when type in @credit_types, do: id
+
+  defp credit_version_id(%{root: %{document_type: type, result_version_id: id}})
+       when type in @credit_types, do: id
+
+  defp credit_version_id(_), do: nil
+
+  defp reversal_dates([], _tenant_id), do: %{}
+
+  defp reversal_dates(ids, tenant_id) do
+    from(v in CanonicalVersion,
+      join: tombstone in CanonicalVersion,
+      on: tombstone.tenant_id == ^tenant_id and tombstone.document_id == v.document_id,
+      on:
+        tombstone.version_type == :tombstone and tombstone.version_sequence >= v.version_sequence,
+      join: j in JournalEntry,
+      on: j.tenant_id == ^tenant_id and j.canonical_document_version_id == tombstone.id,
+      where:
+        v.tenant_id == ^tenant_id and v.id in ^ids and tombstone.document_type in @credit_types,
+      where: v.version_type != :tombstone or v.id == tombstone.id,
+      where:
+        not is_nil(j.reverses_entry_id) and j.status in [:posted, :pending_reversal, :reversed],
+      distinct: v.id,
+      order_by: [v.id, tombstone.version_sequence, j.entry_date],
+      select: {v.id, j.entry_date}
+    )
+    |> Repo.all()
+    |> Map.new()
   end
 
   defp snapshot([first | rest] = history, current, kind, as_of_date) do
@@ -105,34 +168,72 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   defp replay_entry(entry, {state, previous}, kind, as_of_date) do
     next = from_version(entry.version, kind)
 
+    state =
+      cond do
+        entry[:reversal_date] && kind in [:credit_memo, :vendor_credit] ->
+          if Date.after?(entry.reversal_date, as_of_date),
+            do: state,
+            else: %{state | approval_status: "void"}
+
+        reversed_application?(entry, as_of_date) ->
+          state
+
+        true ->
+          state
+          |> replay_fields(previous, next, entry, as_of_date)
+          |> replay_payment(previous, next, entry, as_of_date)
+      end
+
+    {state, next}
+  end
+
+  # A reversal may predate the first application. Exclude the credit's
+  # entire contribution instead of subtracting a future allocation.
+  defp reversed_application?(%{reversal_date: %Date{} = reversal, root: root}, as_of) do
+    root.operation in [:void, :tombstone] or on_or_before?(reversal, as_of)
+  end
+
+  defp reversed_application?(_entry, _as_of), do: false
+
+  # A late approval posts the full approved document, including edits made
+  # after the cutoff. Settlement amounts still have their own timeline.
+  defp replay_fields(state, previous, next, entry, as_of_date) do
+    cond do
+      entry.version.document_type in @credit_types and previous.approval_status != "approved" and
+        next.approval_status == "approved" and on_or_before?(next.document_date, as_of_date) ->
+        Map.merge(state, Map.delete(next, :amount_paid))
+
+      on_or_before?(date(entry.accepted_at || entry.version.inserted_at), as_of_date) ->
+        apply_edit(state, previous, next)
+
+      true ->
+        state
+    end
+  end
+
+  defp replay_payment(state, previous, next, entry, as_of_date) do
+    paid_delta = Decimal.sub(next.amount_paid, previous.amount_paid)
+
+    cond do
+      not on_or_before?(change_date(entry), as_of_date) -> state
+      Decimal.eq?(paid_delta, 0) -> state
+      next.currency != state.currency -> Map.put(state, :historical_complete?, false)
+      true -> Map.put(state, :amount_paid, Decimal.add(state.amount_paid, paid_delta))
+    end
+  end
+
+  defp apply_edit(state, previous, next) do
     changed =
       Map.reject(next, fn {key, value} ->
         key in [:amount_paid, :balance_due, :total_amount] or Map.get(previous, key) == value
       end)
 
-    state =
-      if on_or_before?(date(entry.accepted_at || entry.version.inserted_at), as_of_date) do
-        state
-        |> Map.merge(changed)
-        |> Map.put(
-          :total_amount,
-          Decimal.add(state.total_amount, Decimal.sub(next.total_amount, previous.total_amount))
-        )
-      else
-        state
-      end
-
-    paid_delta = Decimal.sub(next.amount_paid, previous.amount_paid)
-
-    state =
-      cond do
-        not on_or_before?(change_date(entry), as_of_date) -> state
-        Decimal.eq?(paid_delta, 0) -> state
-        next.currency != state.currency -> Map.put(state, :historical_complete?, false)
-        true -> Map.put(state, :amount_paid, Decimal.add(state.amount_paid, paid_delta))
-      end
-
-    {state, next}
+    state
+    |> Map.merge(changed)
+    |> Map.put(
+      :total_amount,
+      Decimal.add(state.total_amount, Decimal.sub(next.total_amount, previous.total_amount))
+    )
   end
 
   # An imported opening paid amount has no known settlement date. Before that
@@ -177,7 +278,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   # Credit applications change the unused balance just as bill settlements
   # change the open balance. Require both sides of the retained projection.
   defp consistent_balance?(%{version: %{document_type: type, payload: payload}})
-       when type in ["vendor_credit", "finance.vendor_credit"] do
+       when type in @credit_types do
     with {:ok, applied} <- Decimal.cast(payload["amount_applied"]),
          {:ok, remaining} <- Decimal.cast(payload["amount_remaining"]) do
       not Decimal.negative?(applied) and not Decimal.negative?(remaining) and
@@ -254,7 +355,7 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
   end
 
   # Older credits can carry only application status. Explicit approval wins.
-  defp approval(payload, :vendor_credit) do
+  defp approval(payload, kind) when kind in [:vendor_credit, :credit_memo] do
     case payload["approval_status"] || payload["status"] do
       status when status in ["open", "partially_applied", "applied"] -> "approved"
       status -> status
@@ -328,11 +429,16 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
     {snapshot, false}
   end
 
-  # Drafts without any posting history do not affect AP. Never substitute a
-  # credit's current remaining amount for missing historical evidence.
-  defp legacy_snapshot(%VendorCredit{approval_status: status}, :vendor_credit, [])
-       when status in [:draft, :pending_approval, :rejected],
+  # Unapproved credits with no posting history do not affect control accounts.
+  # Never substitute a current balance for missing historical evidence.
+  defp legacy_snapshot(%{approval_status: status}, kind, [])
+       when kind in [:vendor_credit, :credit_memo] and
+              status in [:draft, :pending_approval, :rejected],
        do: {nil, true}
+
+  defp legacy_snapshot(%CreditMemo{} = memo, :credit_memo, _history) do
+    {%{document_date: memo.document_date || date(memo.issued_at), approval_status: nil}, false}
+  end
 
   defp legacy_snapshot(%VendorCredit{} = credit, :vendor_credit, _history) do
     {%{document_date: credit.document_date || credit.credit_date, approval_status: nil}, false}
@@ -388,7 +494,8 @@ defmodule Backfill.Ledger.Reports.AgingHistory do
         snapshot.payment_status != "uncollectible" and
         Decimal.positive?(snapshot.balance_due)
 
-  defp attach_counterparties(documents, _tenant_id, :vendor_credit), do: documents
+  defp attach_counterparties(documents, _tenant_id, kind)
+       when kind in [:credit_memo, :vendor_credit], do: documents
 
   defp attach_counterparties(documents, tenant_id, :vendor_bill),
     do: VendorBillIdentity.resolve(tenant_id, documents)

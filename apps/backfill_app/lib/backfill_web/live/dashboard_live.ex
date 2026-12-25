@@ -514,19 +514,17 @@ defmodule BackfillWeb.DashboardLive do
                 @currency_unavailable.entry_count == 1,
                 do: "entry needs",
                 else: "entries need"
-              )} currency classification before Backfill can calculate functional-currency totals.
-              No entries were changed or omitted.
+              )} a currency before Backfill can calculate these totals.
             </p>
             <p :if={!@is_admin} class="mt-1 text-xs text-base-content/60">
-              Ask a tenant administrator to review the affected journal entries.
+              A company administrator can confirm it in the ledger.
             </p>
           </div>
           <.link
-            :if={@is_admin}
-            navigate={~p"/ledger"}
+            navigate={~p"/ledger?#{%{currency_status: "unresolved", to: Date.to_iso8601(Date.utc_today())}}"}
             class="shrink-0 text-sm font-medium text-primary hover:underline"
           >
-            Review ledger
+            Review entries
           </.link>
         </div>
 
@@ -556,7 +554,7 @@ defmodule BackfillWeb.DashboardLive do
                 )
               }
               value_class={if(@currency_unavailable, do: "text-warning", else: "text-base-content")}
-              sub={if(@currency_unavailable, do: "Currency setup required", else: "Ledger balance")}
+              sub={if(@currency_unavailable, do: "Entries need a currency", else: "Ledger balance")}
               navigate={~p"/reports"}
             />
             <.kpi_tile
@@ -573,7 +571,7 @@ defmodule BackfillWeb.DashboardLive do
                 )
               }
               value_class={if(@currency_unavailable, do: "text-warning", else: "text-base-content")}
-              sub={if(@currency_unavailable, do: "Currency setup required", else: "This month")}
+              sub={if(@currency_unavailable, do: "Entries need a currency", else: "This month")}
               navigate={~p"/reports"}
             />
             <.kpi_tile

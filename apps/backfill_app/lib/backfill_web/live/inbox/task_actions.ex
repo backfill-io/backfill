@@ -10,7 +10,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   Record navigation patches the URL. InboxLive.handle_params/3 applies the selection.
   """
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, connected?: 1]
-  import Phoenix.Component, only: [assign: 3, to_form: 2]
+  import Phoenix.Component, only: [assign: 2, assign: 3, to_form: 2]
 
   use Phoenix.VerifiedRoutes,
     endpoint: BackfillWeb.Endpoint,
@@ -20,6 +20,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   alias Backfill.Domains.Banking
   alias Backfill.Domains.Import
   alias Backfill.Domains.Inbox
+  alias Backfill.FinancialProposals
   alias Backfill.Inbox.PolicyFailureRetry
   alias Backfill.Inbox.TaskResolution
   alias Backfill.Quarantine
@@ -39,12 +40,12 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   def handle_close_detail(_params, socket), do: {:noreply, patch_detail(socket, nil)}
 
   def handle_set_type_filter(%{"type" => type}, socket) do
-    path = build_path(socket, %{type: type, id: socket.assigns.selected_id})
+    path = build_path(socket, %{type: type, id: open_id(socket)})
     {:noreply, push_patch(socket, to: path)}
   end
 
   def handle_status_filter_change(%{"status_filter" => status}, socket) do
-    path = build_path(socket, %{status: status, id: socket.assigns.selected_id})
+    path = build_path(socket, %{status: status, id: open_id(socket)})
     {:noreply, push_patch(socket, to: path)}
   end
 
@@ -94,17 +95,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         {MapSet.put(selected_ids, id), blocked_ids}
       end
 
-    socket =
-      if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
-        patch_detail(socket, nil)
-      else
-        socket
-      end
-
-    {:noreply,
-     socket
-     |> assign(:selected_ids, selected_ids)
-     |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)}
+    {:noreply, select_rows(socket, selected_ids, selected_retry_blocked_ids)}
   end
 
   def handle_select_all(socket) do
@@ -125,6 +116,19 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       |> MapSet.new()
       |> MapSet.intersection(selected_ids)
 
+    {:noreply, select_rows(socket, selected_ids, selected_retry_blocked_ids)}
+  end
+
+  # Preserve off-page selections. These IDs only control which actions are
+  # visible. The review and approval each reauthorize the underlying proposals.
+  defp select_rows(socket, selected_ids, selected_retry_blocked_ids) do
+    proposal_ids =
+      for %{origin: "api", task_type: type, status: status, id: id} <- socket.assigns.tasks,
+          type in [:invoice_import_review, :payment_review],
+          status in [:open, :in_progress],
+          into: socket.assigns[:selected_proposal_ids] || MapSet.new(),
+          do: id
+
     socket =
       if MapSet.size(selected_ids) > 1 and socket.assigns.selected_id do
         patch_detail(socket, nil)
@@ -132,10 +136,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
       end
 
-    {:noreply,
-     socket
-     |> assign(:selected_ids, selected_ids)
-     |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)}
+    socket
+    |> assign(:selected_ids, selected_ids)
+    |> assign(:selected_retry_blocked_ids, selected_retry_blocked_ids)
+    |> assign(:selected_proposal_ids, MapSet.intersection(selected_ids, proposal_ids))
+    |> assign(:proposal_review, nil)
   end
 
   def handle_filter_change(%{"search" => search}, socket) do
@@ -146,10 +151,15 @@ defmodule BackfillWeb.InboxLive.TaskActions do
   end
 
   def handle_clear_selection(socket) do
-    {:noreply,
-     socket
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())}
+    {:noreply, clear_selection(socket)}
+  end
+
+  def clear_selection(socket) do
+    socket
+    |> assign(:selected_ids, MapSet.new())
+    |> assign(:selected_retry_blocked_ids, MapSet.new())
+    |> assign(:selected_proposal_ids, MapSet.new())
+    |> assign(:proposal_review, nil)
   end
 
   # ============================================================================
@@ -259,8 +269,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
 
     {:noreply,
      socket
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
+     |> clear_selection()
      |> TaskFiltering.load_tasks()}
   end
 
@@ -596,6 +605,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         socket
         |> unsubscribe_from_task(old_id)
         |> assign(:selected_id, id)
+        |> assign(:open_proposal, nil)
         |> assign(:detail, transaction)
         |> assign(:detail_source, :bank_transaction)
         |> clear_quarantine_detail()
@@ -610,6 +620,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
         |> unsubscribe_from_task(old_id)
         |> subscribe_to_task(id)
         |> assign(:selected_id, id)
+        |> assign(:open_proposal, nil)
         |> assign(:detail, task)
         |> assign(:detail_source, :inbox_task)
         |> assign(:page_title, "Inbox Task • #{Views.detail_title(task, :inbox_task)}")
@@ -620,6 +631,19 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       {:error, _} ->
         clear_detail(socket)
     end
+  end
+
+  # A reviewer can approve or dismiss the selected proposal from another screen.
+  # Refresh the editor when the task changes status, preserving unfinished edits otherwise.
+  def retain_readable_detail(
+        %{assigns: %{selected_id: id, detail: %{id: id, task_type: type, status: status}}} =
+          socket,
+        items
+      )
+      when type in [:journal_entry_review, :invoice_import_review, :payment_review] do
+    if Enum.any?(items, &(&1.source == :inbox_task and &1.id == id and &1.status == status)),
+      do: socket,
+      else: select_task(socket, id)
   end
 
   # A status change can move the selection off the list while it is still readable.
@@ -680,9 +704,31 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     Inbox.get_task(id, tenant: tenant_id, actor: actor, authorize?: true)
   end
 
+  @doc "Opens a proposal beside the list, on its own row when the inbox has one."
+  def select_proposal(%{assigns: %{open_proposal: %{id: id}}} = socket, id), do: socket
+
+  def select_proposal(socket, id) do
+    case FinancialProposals.get(socket.assigns[:actor], id) do
+      {:ok, proposal} ->
+        task_id = proposal.result["task_id"]
+        socket = if task_id, do: select_task(socket, task_id), else: clear_detail(socket)
+
+        if socket.assigns.detail,
+          do: socket,
+          else: assign(socket, open_proposal: proposal, page_title: "Review proposal")
+
+      {:error, _} ->
+        socket |> clear_detail() |> put_flash(:error, "Proposal unavailable.")
+    end
+  end
+
+  defp open_id(%{assigns: %{open_proposal: %{id: id}}}), do: {:proposal, id}
+  defp open_id(socket), do: socket.assigns.selected_id
+
   def clear_detail(socket) do
     socket
     |> unsubscribe_from_task(socket.assigns.selected_id)
+    |> assign(:open_proposal, nil)
     |> assign(:selected_id, nil)
     |> assign(:detail, nil)
     |> assign(:detail_source, nil)
@@ -704,7 +750,11 @@ defmodule BackfillWeb.InboxLive.TaskActions do
       end)
       |> Map.merge(socket.assigns[:inbox_filters] || %{})
 
-    if id in [nil, ""], do: ~p"/inbox?#{filters}", else: ~p"/inbox/#{id}?#{filters}"
+    case id do
+      {:proposal, id} -> ~p"/inbox/proposals/#{id}?#{filters}"
+      id when id in [nil, ""] -> ~p"/inbox?#{filters}"
+      id -> ~p"/inbox/#{id}?#{filters}"
+    end
   end
 
   defp patch_detail(socket, id) do
@@ -931,8 +981,7 @@ defmodule BackfillWeb.InboxLive.TaskActions do
     {:noreply,
      socket
      |> put_flash(flash_type, message)
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
+     |> clear_selection()
      |> TaskFiltering.load_tasks()}
   end
 

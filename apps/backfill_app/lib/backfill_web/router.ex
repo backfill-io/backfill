@@ -45,6 +45,15 @@ defmodule BackfillWeb.Router do
     plug(:accepts, ["json"])
   end
 
+  pipeline :operator_session do
+    plug(BackfillWeb.Plugs.SanitizeLogging)
+  end
+
+  pipeline :operator_auth do
+    plug(BackfillWeb.Plugs.SanitizeLogging)
+    plug(BackfillWeb.Plugs.OperatorAuth)
+  end
+
   pipeline :api_auth do
     plug(BackfillWeb.Plugs.SanitizeLogging)
 
@@ -250,7 +259,7 @@ defmodule BackfillWeb.Router do
       live("/onboarding", OnboardingLive, :index)
       live("/onboarding/:step", OnboardingLive, :step)
       live("/dashboard", DashboardLive, :index)
-      live("/assistant/review/:id", Assistant.ReviewLive, :show)
+      live("/assistant/review/:id", InboxLive, :proposal)
       live("/connectors", ConnectorLive, :index)
       live("/connectors/catalog", ConnectorCatalogLive, :tenant)
       live("/connectors/diagnostics/:id", ConnectorDiagnosticsLive, :show)
@@ -362,6 +371,7 @@ defmodule BackfillWeb.Router do
 
       live("/inbox", InboxLive, :index)
       live("/inbox/:id", InboxLive, :show)
+      live("/inbox/proposals/:id", InboxLive, :proposal)
 
       live("/ledger", LedgerExplorerLive, :index)
       live("/ledger/entries/new", LedgerExplorerLive, :new)
@@ -476,7 +486,12 @@ defmodule BackfillWeb.Router do
 
   scope "/", BackfillWeb do
     pipe_through([:browser, :require_auth])
-    get("/assistant/evidence/:proposal_id/:upload_id", AssistantEvidenceController, :show)
+
+    get(
+      "/assistant/evidence/:proposal_id/:upload_id",
+      FinancialProposals.EvidenceController,
+      :show
+    )
   end
 
   # Operational dashboards retain HTTP authorization and authenticate their
@@ -542,8 +557,31 @@ defmodule BackfillWeb.Router do
     get("/uploads", StorageDownloadController, :upload)
   end
 
+  scope "/v1/operator", BackfillWeb.Api.Operator do
+    pipe_through([:api, :operator_session])
+
+    post("/session", SessionController, :create, log: false)
+    delete("/session", SessionController, :delete, log: false)
+  end
+
+  scope "/v1/proposal_batches", BackfillWeb.Api.Operator do
+    pipe_through([:api, :operator_auth])
+
+    get("/", BatchController, :index, log: false)
+    post("/", BatchController, :create, log: false)
+    get("/inbox", BatchController, :inbox, log: false)
+    get("/:id", BatchController, :show, log: false)
+    get("/:id/evidence/:item_id", BatchController, :evidence, log: false)
+    post("/:id/changes", BatchController, :changes, log: false)
+    post("/:id/preview", BatchController, :preview, log: false)
+    post("/:id/execute", BatchController, :execute, log: false)
+  end
+
   scope "/v1", BackfillWeb.Api, as: :api do
     pipe_through([:api, :api_auth])
+
+    get("/access", AccessController, :show, private: %{api_surface: :access}, log: false)
+    get("/book", BookController, :show)
 
     # Outbound webhooks
     get("/webhook_endpoints", WebhookEndpointsController, :index)
@@ -566,6 +604,17 @@ defmodule BackfillWeb.Router do
     post("/journal_entries/:id/confirm", JournalEntries.Controller, :confirm)
     patch("/journal_entries/:id/memo", JournalEntries.Controller, :update_memo)
 
+    # Submitted documents and bank screenshots are private to the review.
+    post("/proposals", Proposals.Controller, :create,
+      private: %{api_surface: :proposal},
+      log: false
+    )
+
+    get("/proposals/:id", Proposals.Controller, :show,
+      private: %{api_surface: :proposal},
+      log: false
+    )
+
     # Invoices
     get("/invoices", Invoices.Controller, :index)
     post("/invoices", Invoices.Controller, :create)
@@ -573,6 +622,8 @@ defmodule BackfillWeb.Router do
     put("/invoices/:id", Invoices.Controller, :update)
     delete("/invoices/:id", Invoices.Controller, :delete)
     post("/invoices/:id/submit", Invoices.Controller, :submit)
+    post("/invoices/:id/post", Invoices.Controller, :post_draft)
+    get("/invoices/:id/settlement", Invoices.Controller, :settlement)
     post("/invoices/:id/approve", Invoices.Controller, :approve)
     post("/invoices/:id/reject", Invoices.Controller, :reject)
     post("/invoices/:id/void", Invoices.Controller, :void)
@@ -602,6 +653,7 @@ defmodule BackfillWeb.Router do
     get("/bank/transactions/pending", BankTransactions.Controller, :pending)
     get("/bank/transactions/:id", BankTransactions.Controller, :show)
     post("/bank/transactions/:id/categorize", BankTransactions.Controller, :categorize)
+    post("/bank/transactions/:id/apply_payment", InvoiceDepositsController, :apply_payment)
     post("/bank/transactions/:id/reconcile", BankTransactions.Controller, :reconcile)
     post("/bank/transactions/:id/unreconcile", BankTransactions.Controller, :unreconcile)
     get("/bank/transactions/:id/matches", BankTransactions.Controller, :matches)
@@ -741,6 +793,46 @@ defmodule BackfillWeb.Router do
 
   scope "/v1", BackfillWeb.Api, as: :api do
     pipe_through([:api, :api_auth, :api_report_rate_limit])
+
+    get("/summary/reports/income_statement", SummaryController, :income_statement,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/trial_balance", SummaryController, :trial_balance,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/balance_sheet", SummaryController, :balance_sheet,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/reports/cash_flow", SummaryController, :cash_flow,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/invoices", SummaryController, :invoices,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/payments", SummaryController, :payments,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/journals", SummaryController, :journals,
+      private: %{api_surface: :summary},
+      log: false
+    )
+
+    get("/summary/activity/bank", SummaryController, :bank,
+      private: %{api_surface: :summary},
+      log: false
+    )
 
     # Report API endpoints
     get("/reports/trial_balance", ReportsController, :trial_balance)

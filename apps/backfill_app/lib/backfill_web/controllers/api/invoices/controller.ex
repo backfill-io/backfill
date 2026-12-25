@@ -13,11 +13,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
     BackfillWeb.Plugs.RequireScope,
     [scope: "finance:write"]
     when action in [
-           :create,
            :update,
            :delete,
-           :submit,
-           :approve,
            :reject,
            :void,
            :mark_paid,
@@ -25,20 +22,32 @@ defmodule BackfillWeb.Api.Invoices.Controller do
          ]
   )
 
+  plug(BackfillWeb.Plugs.RequireScope, [scope: "finance:read"] when action == :settlement)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_create when action == :create)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_post when action == :post_draft)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_submit when action == :submit)
+  plug(:audit_reviewed_approval when action == :approve)
+  plug(BackfillWeb.Plugs.BookkeepingScope, :invoice_approve when action == :approve)
+  plug(:reviewed_approval when action == :approve)
+  plug(:validate_invoice_id when action in [:settlement, :post_draft])
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query
 
+  alias Backfill.Audit
   alias Backfill.Finance.SalesList
-  alias Backfill.Inbound.Finance.InvoiceWorkflow
+  alias Backfill.Inbound.Finance.{InvoiceApproval, InvoiceWorkflow}
   alias Backfill.Inbound.Payloads.Invoice, as: InvoicePayload
+  alias Backfill.Ledger.PeriodLock.PeriodClosedError
   alias Backfill.Platform.TransactionCalculator
   alias Backfill.Resources.Finance.Invoice
   alias BackfillWeb.Api.ControllerHelpers, as: H
+  alias BackfillWeb.Api.FallbackController
   alias BackfillWeb.Api.Invoices.Params, as: InvoicesControllerParams
   alias BackfillWeb.Api.Invoices.Payloads, as: InvoicesControllerPayloads
   alias BackfillWeb.Api.Invoices.Projection, as: InvoicesControllerProjection
   alias BackfillWeb.Api.Invoices.Query, as: InvoicesControllerQuery
+  alias BackfillWeb.Api.ResponseHelpers
   alias BackfillWeb.SettlementErrors
 
   action_fallback(BackfillWeb.Api.FallbackController)
@@ -103,21 +112,15 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   Returns a single invoice.
   """
   def show(conn, %{"id" => id}) do
-    tenant_id = conn.assigns.current_tenant.id
-    actor = conn.assigns.actor
-
-    case Invoice
-         |> filter(id == ^id)
-         |> InvoicesControllerQuery.load_relationships()
-         |> Ash.read_one(actor: actor, tenant: tenant_id) do
+    case InvoiceApproval.review(conn.assigns.actor, id) do
       {:ok, nil} ->
         {:error, {:not_found, "Invoice not found"}}
 
-      {:ok, invoice} ->
-        payload = InvoicesControllerPayloads.fetch_latest_payload(invoice.id, tenant_id, actor)
-
+      {:ok, %{invoice: invoice, payload: payload, revision: revision}} ->
         projection =
-          InvoicesControllerProjection.project_invoice(invoice, payload)
+          invoice
+          |> InvoicesControllerProjection.project_invoice(payload)
+          |> Map.put("approval_revision", revision)
 
         conn
         |> put_status(:ok)
@@ -146,7 +149,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
     tenant_id = tenant.id
     actor = conn.assigns.actor
 
-    with {:ok, provenance} <- actor_provenance(conn, :create),
+    with :ok <- check_new_invoice(actor, params, tenant_id),
+         {:ok, provenance} <- actor_provenance(conn, :create),
          {:ok, validated} <-
            params |> Map.put_new("status", "approved") |> InvoicePayload.validate() do
       canonical =
@@ -170,7 +174,8 @@ defmodule BackfillWeb.Api.Invoices.Controller do
                TransactionCalculator.enrich_transaction_payload(canonical, calculation) do
           InvoiceWorkflow.process(tenant, canonical,
             actor: actor,
-            actor_provenance: provenance
+            actor_provenance: provenance,
+            quarantine?: not Backfill.BookkeepingAccess.active?(actor, :invoice_create)
           )
         end
 
@@ -194,6 +199,22 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       end
     end
   end
+
+  # Keep this after idempotency replay so a successful retry can still be read.
+  # The resource also guards the SQL conflict branch against a concurrent create.
+  defp check_new_invoice(%{bookkeeping_operation: :invoice_create} = actor, params, tenant_id) do
+    id = params["invoice_id"]
+    number = params["document_number"] || id
+    query = filter(Invoice, source_id == ^id or document_number == ^number)
+
+    case Ash.exists(query, actor: actor, tenant: tenant_id) do
+      {:ok, false} -> :ok
+      {:ok, true} -> {:error, {:conflict, "An invoice with this identity already exists"}}
+      {:error, _} -> {:error, {:server_error, "Could not check the invoice identity"}}
+    end
+  end
+
+  defp check_new_invoice(_, _, _), do: :ok
 
   @doc """
   PUT /v1/invoices/:id
@@ -251,6 +272,106 @@ defmodule BackfillWeb.Api.Invoices.Controller do
   defp update_request_payload(invoice, accepted_payload, _latest_payload, params),
     do: InvoicesControllerParams.normalize_retry_payload(invoice, accepted_payload, params)
 
+  defp validate_invoice_id(%{path_params: %{"id" => id}} = conn, _opts) do
+    case Ecto.UUID.dump(id) do
+      {:ok, _} -> conn
+      :error -> conn |> ResponseHelpers.not_found("Invoice not found") |> halt()
+    end
+  end
+
+  @doc "Read the persisted payment state separately from the approval status."
+  def settlement(conn, %{"id" => id}) do
+    tenant_id = conn.assigns.current_tenant.id
+
+    case Invoice
+         |> filter(id == ^id)
+         |> Ash.read_one(actor: conn.assigns.actor, tenant: tenant_id) do
+      {:ok, nil} ->
+        {:error, {:not_found, "Invoice not found"}}
+
+      {:ok, invoice} ->
+        paid = invoice.amount_paid || Decimal.new(0)
+        due = invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
+
+        json(conn, %{
+          "object" => "invoice_settlement",
+          "id" => invoice.id,
+          "data" => %{
+            "document_number" => invoice.document_number,
+            "customer_id" => invoice.customer_id,
+            "approval_status" => invoice.approval_status,
+            "payment_status" => invoice.payment_status,
+            "currency" => invoice.currency,
+            "total_amount" => Decimal.to_string(invoice.total_amount, :normal),
+            "amount_paid" => Decimal.to_string(paid, :normal),
+            "balance_due" => Decimal.to_string(due, :normal),
+            "updated_at" => H.format_datetime(invoice.updated_at)
+          }
+        })
+
+      {:error, _} ->
+        {:error, {:server_error, "Failed to fetch invoice settlement"}}
+    end
+  end
+
+  @doc "Submit and approve an existing, reviewed draft as one authenticated command."
+  def post_draft(conn, %{"id" => id, "expected_updated_at" => expected})
+      when is_binary(expected) do
+    tenant = conn.assigns.current_tenant
+    actor = conn.assigns.actor
+
+    with {:ok, invoice} when not is_nil(invoice) <-
+           Invoice |> filter(id == ^id) |> Ash.read_one(actor: actor, tenant: tenant.id),
+         :ok <- check_post(tenant, invoice, expected),
+         {:ok, provenance} <- actor_provenance(conn, :post, target_document_id: invoice.id),
+         {:ok, approved} <-
+           InvoiceWorkflow.post(tenant, invoice,
+             actor: actor,
+             actor_provenance: provenance,
+             quarantine?: false
+           ) do
+      render_invoice(conn, :ok, tenant.id, actor, approved.id)
+    else
+      {:ok, nil} ->
+        {:error, {:not_found, "Invoice not found"}}
+
+      {:error, {:conflict, _} = error} ->
+        {:error, error}
+
+      {:error, {:invalid_idempotency_key, _} = error} ->
+        {:error, error}
+
+      {:error, {:invoice_post_command_terminal, :partial, _}} ->
+        {:error,
+         {:conflict,
+          "Submission succeeded but approval failed. Inspect the invoice before continuing."}}
+
+      {:error, {:invoice_post_command_terminal, _, reason}} ->
+        semantic_action_error(reason, :post)
+
+      {:error, reason} ->
+        semantic_action_error(reason, :post)
+    end
+  end
+
+  def post_draft(_conn, _params),
+    do:
+      {:error,
+       {:invalid_payload, %{"expected_updated_at" => "Use the reviewed invoice timestamp"}}}
+
+  defp check_post(tenant, invoice, expected) do
+    cond do
+      Backfill.ApprovalSettings.requires_approval?(tenant, "invoice") ->
+        {:error, {:conflict, "This company requires separate submission and approval"}}
+
+      invoice.approval_status != :draft or H.format_datetime(invoice.updated_at) != expected ->
+        {:error, {:conflict, "The reviewed draft has changed. Fetch the current invoice."}}
+
+      true ->
+        :ok
+    end
+  end
+
   @doc """
   POST /v1/invoices/:id/submit
 
@@ -265,9 +386,96 @@ defmodule BackfillWeb.Api.Invoices.Controller do
 
   Approves a pending invoice.
   """
+  def approve(conn, %{"id" => id, "expected_revision" => revision}) do
+    actor = conn.assigns.actor
+
+    with {:ok, provenance} <- actor_provenance(conn, :approve, target_document_id: id),
+         {:ok, updated} <- InvoiceApproval.approve(actor, id, revision, provenance) do
+      render_invoice(conn, :ok, actor.tenant.id, actor, updated.id)
+    else
+      {:error, :missing_invoice} ->
+        {:error, {:not_found, "Invoice not found"}}
+
+      {:error, :approval_forbidden} ->
+        ResponseHelpers.unauthorized(conn)
+
+      {:error, :stale_review} ->
+        {:error,
+         {:conflict, "Review the current pending invoice and open period before approving."}}
+
+      {:error, reason} ->
+        semantic_action_error(reason, :approve)
+    end
+  end
+
   def approve(conn, %{"id" => id}) do
     semantic_action(conn, id, :approve)
   end
+
+  # Include authorization failures and replays. Mint our own correlation ID
+  # so neither a caller-provided ID nor any financial fields enter this event.
+  defp audit_reviewed_approval(conn, _) do
+    client = conn.assigns.api_client
+
+    if client.profile == "operator" or Map.has_key?(conn.params, "expected_revision") do
+      correlation = Plug.RequestId.generate()
+
+      conn
+      |> put_resp_header("x-request-id", correlation)
+      |> register_before_send(fn response ->
+        Audit.log(client.tenant_id, %{
+          actor_type: "api_client",
+          actor_id: client.id,
+          action: "invoice.direct_approval",
+          summary: "Direct invoice approval",
+          metadata: %{outcome: approval_outcome(response), correlation_id: correlation}
+        })
+
+        response
+      end)
+    else
+      conn
+    end
+  end
+
+  defp approval_outcome(%{status: 200} = response) do
+    if get_resp_header(response, "idempotency-replayed") == ["true"],
+      do: "replayed",
+      else: "approved"
+  end
+
+  defp approval_outcome(%{status: code}) when code in [401, 403], do: "denied"
+  defp approval_outcome(%{status: 409}), do: "conflict"
+  defp approval_outcome(_), do: "failed"
+
+  defp reviewed_approval(conn, _) do
+    restricted = conn.assigns.actor.bookkeeping_operation == :invoice_approve
+    revision = Map.get(conn.body_params, "expected_revision")
+
+    cond do
+      restricted and get_req_header(conn, "idempotency-key") == [] ->
+        approval_error(
+          conn,
+          {:invalid_idempotency_key, "An Idempotency-Key is required for approval"}
+        )
+
+      not restricted and not Map.has_key?(conn.params, "expected_revision") ->
+        conn
+
+      is_binary(revision) and revision == conn.params["expected_revision"] and
+          Regex.match?(~r/\A[0-9a-f]{64}\z/, revision) ->
+        conn
+
+      true ->
+        approval_error(
+          conn,
+          {:invalid_payload, %{"expected_revision" => "Use the reviewed invoice revision"}}
+        )
+    end
+  end
+
+  defp approval_error(conn, error),
+    do: conn |> FallbackController.call({:error, error}) |> halt()
 
   @doc """
   POST /v1/invoices/:id/reject
@@ -362,6 +570,9 @@ defmodule BackfillWeb.Api.Invoices.Controller do
       :error -> unclassified_semantic_action_error(reason, action)
     end
   end
+
+  defp unclassified_semantic_action_error(%PeriodClosedError{} = error, _action),
+    do: {:error, error}
 
   defp unclassified_semantic_action_error(:invoice_action_state_invalid, action),
     do: {:error, {:conflict, "Invoice cannot #{action} from its current lifecycle state"}}

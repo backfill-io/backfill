@@ -44,7 +44,9 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   alias Backfill.Contracts.Surface.VendorCredit, as: VendorCreditContract
   alias Backfill.Contracts.Surface.VendorCreditProjections
   alias Backfill.OpenAPI.JournalEntry
+  alias Backfill.OpenAPI.Proposal
   alias Backfill.OpenAPI.Records
+  alias Backfill.OpenAPI.Summary
 
   @type operation :: :index | :show | :create | :update | :delete
 
@@ -217,7 +219,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
         "Invoices",
         projection_entry_opts(CanonicalInvoiceContract, InvoiceProjections,
           custom_actions:
-            document_lifecycle_actions() ++
+            document_lifecycle_actions(invoice_approval_body()) ++
               [
                 custom_action("mark_paid", "Mark a draft invoice paid"),
                 custom_action(
@@ -530,10 +532,27 @@ defmodule Backfill.OpenAPI.RouteRegistry do
     }
   end
 
-  defp document_lifecycle_actions do
+  def approval_revision,
+    do: %{
+      "type" => "string",
+      "pattern" => "^[0-9a-f]{64}$",
+      "example" => String.duplicate("a", 64)
+    }
+
+  defp invoice_approval_body do
+    %{"type" => "object", "properties" => %{"expected_revision" => approval_revision()}}
+    |> json_request_body()
+    |> Map.put("required", false)
+    |> Map.put(
+      "description",
+      "Operator keys with receivables:approve require the reviewed invoice's approval_revision as expected_revision and an Idempotency-Key. Broad writers may omit both. A changed review returns 409."
+    )
+  end
+
+  defp document_lifecycle_actions(approval_body \\ nil) do
     [
       custom_action("submit", "Submit a document for approval"),
-      custom_action("approve", "Approve a pending document"),
+      custom_action("approve", "Approve a pending document", :post, request_body: approval_body),
       custom_action("reject", "Reject a pending document"),
       custom_action("void", "Void a document")
     ]
@@ -550,6 +569,83 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   @spec manual_paths() :: map()
   def manual_paths do
     %{
+      "/v1/access" => %{
+        "get" =>
+          secured_operation("Access", "Check this key's profile and capabilities", "getAccess",
+            authorization_note: "Any valid API key. No financial read grant is required.",
+            success_description: "Fixed access flags and optional reader settings",
+            success_schema: Summary.access()
+          )
+      },
+      "/v1/book" => %{
+        "get" =>
+          secured_operation(
+            "Accounts",
+            "Identify the current company and its posting settings",
+            "getBook",
+            required_scopes: ["finance:read"],
+            success_description: "Company bound to the authenticated key",
+            success_schema:
+              record_envelope(
+                "book",
+                Records.record(%{
+                  "name" => %{"type" => "string"},
+                  "functional_currency" => %{"type" => "string"},
+                  "invoice_approval_required" => %{"type" => "boolean"},
+                  "scopes" => %{"type" => "array", "items" => %{"type" => "string"}},
+                  "capabilities" => %{"type" => "array", "items" => %{"type" => "string"}}
+                })
+              )
+          )
+      },
+      "/v1/invoices/{id}/settlement" => %{
+        "get" =>
+          secured_operation(
+            "Invoices",
+            "Read invoice approval and payment state",
+            "getInvoiceSettlement",
+            parameters: [path_param("id", "Invoice ID")],
+            required_scopes: ["finance:read"],
+            success_description: "Payment status and balance in invoice currency",
+            success_schema:
+              record_envelope(
+                "invoice_settlement",
+                Records.record(%{
+                  "customer_id" => nullable_uuid_schema(),
+                  "document_number" => nullable_string_schema(),
+                  "approval_status" => %{"type" => "string"},
+                  "payment_status" => nullable_string_schema(),
+                  "currency" => %{"type" => "string"},
+                  "total_amount" => decimal_string_schema(),
+                  "amount_paid" => decimal_string_schema(),
+                  "balance_due" => decimal_string_schema(),
+                  "updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              )
+          )
+      },
+      "/v1/invoices/{id}/post" => %{
+        "post" =>
+          secured_operation(
+            "Invoices",
+            "Submit and approve a reviewed invoice draft",
+            "postInvoiceDraft",
+            parameters: [path_param("id", "Invoice ID")],
+            required_scopes: ["finance:write"],
+            request_body:
+              json_request_body(
+                Records.record(%{
+                  "expected_updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              ),
+            additional_errors: %{
+              "409" => "Draft changed, requires separate approval, or posting conflicted"
+            },
+            success_description: "Approved invoice",
+            success_schema:
+              record_envelope("invoice", %{"$ref" => "#/components/schemas/InvoiceRecord"})
+          )
+      },
       "/v1/reports/trial_balance" => %{
         "get" =>
           secured_operation("Reports", "Get trial balance report", "getTrialBalance",
@@ -652,6 +748,38 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             success_description: "Cash-flow statement PDF export",
             success_status: "201",
             success_schema: export_response_schema()
+          )
+      },
+      "/v1/proposals" => %{
+        "post" =>
+          secured_operation(
+            "Proposals",
+            "Submit an issued invoice or payment for human review",
+            "createProposal",
+            scope_mode: "exact",
+            parameters: [required_idempotency_parameter()],
+            request_body: json_request_body(%{"$ref" => "#/components/schemas/ProposalInput"}),
+            additional_errors: %{
+              "409" => "Duplicate invoice, duplicate payment or idempotency conflict",
+              "500" => "Unable to save proposal"
+            },
+            success_description:
+              "Proposal queued for review. No invoice or payment has been posted.",
+            success_status: "201",
+            success_schema: Proposal.response_schema()
+          )
+      },
+      "/v1/proposals/{id}" => %{
+        "get" =>
+          secured_operation(
+            "Proposals",
+            "Get the status of this client's proposal",
+            "getProposal",
+            scope_mode: "exact",
+            parameters: [path_param("id", "Proposal ID")],
+            additional_errors: %{"500" => "Unable to fetch proposal"},
+            success_description: "Current review status",
+            success_schema: Proposal.response_schema()
           )
       },
       "/v1/recurring_templates" => %{
@@ -805,7 +933,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             "updateJournalEntryMemo",
             parameters: [
               path_param("id", "Journal entry ID"),
-              JournalEntry.idempotency_parameter()
+              required_idempotency_parameter()
             ],
             scope_mode: "any",
             request_body:
@@ -854,6 +982,50 @@ defmodule Backfill.OpenAPI.RouteRegistry do
             success_schema: batch_result_response_schema()
           )
       },
+      "/v1/bank/transactions/{id}/apply_payment" => %{
+        "post" =>
+          secured_operation(
+            "Banking",
+            "Apply a pending USD deposit to one unpaid customer invoice in full",
+            "applyInvoiceDeposit",
+            parameters: [
+              path_param("id", "Bank transaction ID"),
+              %{
+                "in" => "header",
+                "name" => "Idempotency-Key",
+                "required" => true,
+                "schema" => %{"type" => "string"}
+              }
+            ],
+            required_scopes: ["finance:read", "banking:read", "finance:write"],
+            scope_mode: "all",
+            request_body:
+              json_request_body(
+                Records.record(%{
+                  "invoice_id" => uuid_schema(),
+                  "customer_id" => uuid_schema(),
+                  "bank_account_id" => uuid_schema(),
+                  "deposit_to_account_id" => uuid_schema(),
+                  "amount" => decimal_string_schema(),
+                  "currency" => %{"type" => "string", "enum" => ["USD"]},
+                  "posted_at" => %{"type" => "string", "format" => "date-time"},
+                  "expected_invoice_updated_at" => %{"type" => "string", "format" => "date-time"}
+                })
+              ),
+            additional_errors: %{"409" => "Deposit or invoice changed or cannot be applied"},
+            success_description: "Linked customer payment identified by its payment UUID",
+            success_schema:
+              record_envelope(
+                "bank_invoice_payment",
+                Records.record(%{
+                  "invoice_id" => uuid_schema(),
+                  "bank_transaction_id" => uuid_schema(),
+                  "amount" => decimal_string_schema(),
+                  "currency" => %{"type" => "string"}
+                })
+              )
+          )
+      },
       "/v1/bank/transactions/{id}/matches" => %{
         "get" =>
           secured_operation(
@@ -866,6 +1038,24 @@ defmodule Backfill.OpenAPI.RouteRegistry do
           )
       }
     }
+    |> Map.merge(summary_paths())
+  end
+
+  defp summary_paths do
+    for {path, operation_id, title, scope, params, schema} <- Summary.routes(), into: %{} do
+      operation =
+        secured_operation("Summary", title, operation_id,
+          required_scopes: [scope],
+          scope_mode: "exact",
+          authorization_note: "Requires the private_agent profile and the exact grant.",
+          parameters: params,
+          success_description: "Reduced financial data with fixed fields",
+          success_schema: schema,
+          additional_errors: %{"500" => "Unable to prepare summary"}
+        )
+
+      {path, %{"get" => operation}}
+    end
   end
 
   @doc "Common pagination and sort parameters for collection endpoints."
@@ -969,6 +1159,7 @@ defmodule Backfill.OpenAPI.RouteRegistry do
   end
 
   defp manual_required_scopes("Reports", _operation_id), do: ["reports:read"]
+  defp manual_required_scopes("Proposals", _operation_id), do: ["proposals:write"]
   defp manual_required_scopes("Datasets", _operation_id), do: ["reports:read"]
   defp manual_required_scopes("Accounts", _operation_id), do: ["finance:write"]
 
@@ -990,6 +1181,11 @@ defmodule Backfill.OpenAPI.RouteRegistry do
 
   defp manual_authorization_note("Attachments") do
     "Requires read or write access to the owning record identified by record_type and record_id."
+  end
+
+  defp manual_authorization_note("Proposals") do
+    "Requires an explicit proposals:write grant. Only the submitting API client can check status. " <>
+      "A human reviewer must apply or dismiss it in the Inbox or a review batch."
   end
 
   defp manual_authorization_note(_tag), do: nil
@@ -1086,6 +1282,21 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       "required" => true,
       "schema" => %{"type" => "string"},
       "description" => description
+    }
+  end
+
+  def required_idempotency_parameter do
+    %{
+      "name" => "Idempotency-Key",
+      "in" => "header",
+      "required" => true,
+      "schema" => %{
+        "type" => "string",
+        "minLength" => 1,
+        "maxLength" => 255,
+        "pattern" => "^[!-~]+$"
+      },
+      "description" => "Stable command key. Reuse it only when retrying the same request."
     }
   end
 
@@ -1573,7 +1784,8 @@ defmodule Backfill.OpenAPI.RouteRegistry do
       |> Map.merge(%{
         "object" => %{"type" => "string", "enum" => ["report"]},
         "report_type" => %{"type" => "string", "enum" => [report_type]},
-        "tenant_id" => uuid_schema()
+        "tenant_id" => uuid_schema(),
+        "functional_currency" => %{"type" => "string"}
       })
       |> Records.record()
       |> put_in(["properties", "dimensions"], dimensions_schema())

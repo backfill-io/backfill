@@ -2,15 +2,17 @@
 
 defmodule Backfill.Finance.PaymentApplications do
   @moduledoc """
-  Current invoice applications for payment screens and customer balances.
+  Current invoice and bill applications for payment screens and counterparty balances.
   Settlement edges supersede historical payloads, even when all were withdrawn.
   """
 
   def references(payment, payload, edges) do
+    target = if Map.has_key?(payment, :bill_id), do: "vendor_bill", else: "invoice"
+
     settlements =
       Enum.filter(edges, fn edge ->
         edge.source_document_id == payment.id and edge.edge_type == :settles and
-          edge.target_document_type == "invoice"
+          edge.target_document_type == target
       end)
 
     case settlements do
@@ -60,37 +62,43 @@ defmodule Backfill.Finance.PaymentApplications do
     metadata = payload["metadata"] || payment.metadata || %{}
     allocations = if is_map(metadata), do: metadata["allocations"], else: :invalid
 
+    field = if Map.has_key?(payment, :bill_id), do: :bill_id, else: :invoice_id
+
     case payload["allocations"] do
       [_ | _] = rows ->
-        Enum.map(rows, &payload_reference(&1, allocations))
+        Enum.map(rows, &payload_reference(&1, allocations, Atom.to_string(field)))
 
       empty when empty in [nil, [], %{}] ->
-        legacy_references(payment, allocations)
+        legacy_references(Map.get(payment, field), payment.amount, allocations)
 
       _ ->
         [unresolved_reference()]
     end
   end
 
-  defp payload_reference(%{"invoice_id" => id} = row, allocations) when is_binary(id) do
-    fallback = if is_map(allocations), do: allocations[id]
-    reference(id, row["amount"] || fallback, row)
+  defp payload_reference(row, allocations, key) do
+    case row do
+      %{^key => id} when is_binary(id) ->
+        fallback = if is_map(allocations), do: allocations[id]
+        reference(id, row["amount"] || fallback, row)
+
+      _ ->
+        unresolved_reference()
+    end
   end
 
-  defp payload_reference(_, _), do: unresolved_reference()
-
-  defp legacy_references(_payment, allocations)
+  defp legacy_references(_id, _amount, allocations)
        when is_map(allocations) and map_size(allocations) > 0 do
     Enum.map(allocations, fn {id, amount} -> reference(id, amount, %{}) end)
   end
 
-  defp legacy_references(payment, empty) when empty in [nil, [], %{}] do
-    if payment.invoice_id in [nil, ""],
+  defp legacy_references(id, amount, empty) when empty in [nil, [], %{}] do
+    if id in [nil, ""],
       do: [],
-      else: [reference(payment.invoice_id, payment.amount, %{})]
+      else: [reference(id, amount, %{})]
   end
 
-  defp legacy_references(_, _), do: [unresolved_reference()]
+  defp legacy_references(_, _, _), do: [unresolved_reference()]
 
   # Keep an unresolved row so the editor cannot silently discard the application.
   defp unresolved_reference, do: reference(nil, nil, %{})

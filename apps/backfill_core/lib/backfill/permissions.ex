@@ -13,6 +13,7 @@ defmodule Backfill.Permissions do
   Permissions follow the pattern "domain:action":
   - `finance:read` - Read access to finance resources
   - `finance:write` - Write access to finance resources
+  - `proposals:write` - Submit and track an API client's own proposals for human review
   - `ledger:read` - Read access to ledger resources
   - `ledger:write` - Post and modify ledger resources
   - `reports:read` - Read access to reports
@@ -47,7 +48,10 @@ defmodule Backfill.Permissions do
     "banking:write",
     "files:read"
   ]
+  @api_permissions @member_permissions ++ ["proposals:write"]
+  @member_permissions @member_permissions ++ ["proposals:review"]
   @accountant_permissions [
+    "proposals:review",
     "finance:read",
     "ledger:read",
     "ledger:write",
@@ -134,11 +138,9 @@ defmodule Backfill.Permissions do
   def get_effective_permissions(%{role: :admin}), do: @admin_permissions
 
   def get_effective_permissions(%{role: :member, scopes: scopes}) when is_list(scopes) do
-    # Scopes restrict the member permission set: only the granted scopes
-    # (intersected with base member permissions) plus any derived permissions
-    # (e.g. finance:write → ledger:write) are allowed. An explicit
-    # empty scope list grants no permissions.
-    base_granted = Enum.filter(scopes, &(&1 in @member_permissions))
+    # API clients receive only explicit grants and their derived permissions.
+    # The proposal scope is available independently of human member permissions.
+    base_granted = Enum.filter(scopes, &(&1 in @api_permissions))
     scope_perms = Enum.flat_map(scopes, &Map.get(@scope_permissions, &1, []))
     Enum.uniq(base_granted ++ scope_perms)
   end
@@ -221,6 +223,11 @@ defmodule Backfill.Permissions do
     [
       %{key: "finance:read", description: "View financial data (invoices, transactions, etc.)"},
       %{key: "finance:write", description: "Create and modify financial data"},
+      %{
+        key: "proposals:review",
+        description: "Review changes within this person’s bookkeeping permissions"
+      },
+      %{key: "proposals:write", description: "Submit and track this API client's own proposals"},
       %{key: "ledger:read", description: "View journal entries and ledger activity"},
       %{key: "ledger:write", description: "Create, update, and post journal entries"},
       %{key: "connectors:read", description: "View connector configurations and sync status"},

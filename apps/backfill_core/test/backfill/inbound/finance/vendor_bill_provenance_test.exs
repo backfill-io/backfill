@@ -463,6 +463,65 @@ defmodule Backfill.Inbound.Finance.VendorBillProvenanceTest do
       assert reason in [:resource_update_locator_missing, :resource_update_target_mismatch]
     end
 
+    @tag sandbox_isolation: "REPEATABLE READ"
+    test "a single post cannot send its intermediate submission to late-data quarantine",
+         context do
+      id = context.tenant.id
+      first = process!(context, payload(context), :create, Ecto.UUID.generate())
+      bill = Procurement.get_canonical_vendor_bill!(first.document_id, tenant: id)
+      [create] = all_enqueued(worker: RunPoliciesWorker)
+      assert create.args["version_id"] == first.document_version_id
+      assert :ok = RunPoliciesWorker.perform(create)
+
+      approved =
+        action!(context, bill, :post, Ecto.UUID.generate(), ~U[2026-07-29 10:00:00.333333Z])
+
+      latest = Document.get_latest_document_version!(approved.id, tenant: id)
+      submitted = TenantRecords.get!(id, CanonicalVersion, latest.parent_version_id)
+      assert submitted.payload["approval_status"] == "pending_approval"
+      assert latest.payload["approval_status"] == "approved"
+
+      # Run the approval first, then dispatch any remaining jobs for this post.
+      jobs = all_enqueued(worker: RunPoliciesWorker)
+      [approval] = Enum.filter(jobs, &(&1.args["version_id"] == latest.id))
+      assert :ok = RunPoliciesWorker.perform(approval)
+
+      for job <- jobs, job.args["version_id"] == submitted.id do
+        assert :ok = RunPoliciesWorker.perform(job)
+      end
+
+      assert TenantRecords.count(id, QuarantineRecord) == 0
+      refute Enum.any?(jobs, &(&1.args["version_id"] == submitted.id))
+
+      # Automatic posting can also reverse the original journal. The one
+      # active bill posting must belong to the approved version.
+      assert [entry] =
+               TenantRecords.all(
+                 id,
+                 from(j in JournalEntry,
+                   where: j.canonical_document_id == ^bill.id and j.status == :posted,
+                   where: is_nil(j.reverses_entry_id)
+                 )
+               )
+
+      assert entry.canonical_document_version_id == latest.id
+    end
+
+    test "a standalone submission retains its own policy job", context do
+      first = process!(context, payload(context), :create, Ecto.UUID.generate())
+      bill = Procurement.get_canonical_vendor_bill!(first.document_id, tenant: context.tenant.id)
+
+      submitted =
+        action!(context, bill, :submit, Ecto.UUID.generate(), ~U[2026-07-29 10:00:00.333333Z])
+
+      latest = Document.get_latest_document_version!(submitted.id, tenant: context.tenant.id)
+
+      assert Enum.any?(
+               all_enqueued(worker: RunPoliciesWorker),
+               &(&1.args["version_id"] == latest.id)
+             )
+    end
+
     test "post groups submit and approve and retries exactly once", context do
       first = process!(context, payload(context), :create, Ecto.UUID.generate())
 

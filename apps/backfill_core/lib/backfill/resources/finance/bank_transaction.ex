@@ -310,6 +310,26 @@ defmodule Backfill.Resources.Finance.BankTransaction do
         :metadata
       ])
 
+      change(fn changeset, context ->
+        if Backfill.BookkeepingAccess.active?(context.actor, :bank_expenses) do
+          # Recheck eligibility in the UPDATE so concurrent posting or
+          # categorization cannot be overwritten after the batch read.
+          Changeset.filter(
+            changeset,
+            expr(
+              status == :pending and amount < 0 and
+                (is_nil(transaction_type) or transaction_type in ["", "other", "expense"]) and
+                is_nil(expense_account_id) and is_nil(revenue_account_id) and
+                is_nil(transfer_account_id) and is_nil(expense_account_code) and
+                is_nil(revenue_account_code) and is_nil(transfer_account_code) and
+                (is_nil(category) or category == "")
+            )
+          )
+        else
+          changeset
+        end
+      end)
+
       validate(fn changeset, _ctx ->
         if changeset.data.status in [:posted, :reconciled] do
           {:error,

@@ -99,6 +99,13 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
     mutation_count = document_count(CanonicalMutation, context.tenant.id, invoice.id)
     policy_count = policy_job_count(context.tenant.id, invoice.id)
 
+    # The caller retries with its original draft after the period closes.
+    # Accepted events must replay even though a new write would now fail.
+    Repo.with_tenant(context.tenant.id, fn ->
+      query = from(t in Backfill.Resources.Tenant, where: t.id == ^context.tenant.id)
+      {1, nil} = Repo.update_all(query, set: [books_closed_through: invoice.document_date])
+    end)
+
     assert {:ok, retried} =
              InvoiceWorkflow.post(context.tenant, invoice,
                actor: context.conn.assigns.actor,
@@ -123,6 +130,82 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
              )
 
     assert group_mutations(context.tenant.id, group.id) == mutations
+  end
+
+  test "a post refuses a draft that changed after its caller read it", context do
+    reviewed = create_invoice!(context, "draft")
+
+    # An edit commits between the caller's read and the command.
+    %{num_rows: 1} =
+      Repo.with_tenant(context.tenant.id, fn ->
+        Repo.query!(
+          "UPDATE finance_invoices SET updated_at = updated_at + interval '1 second' WHERE id = $1",
+          [Ecto.UUID.dump!(reviewed.id)]
+        )
+      end)
+
+    post = fn invoice ->
+      InvoiceWorkflow.post(context.tenant, invoice,
+        actor: context.conn.assigns.actor,
+        actor_provenance: lifecycle_provenance(:post, Ecto.UUID.generate())
+      )
+    end
+
+    read = fn ->
+      Finance.get_canonical_invoice!(reviewed.id,
+        tenant: context.tenant.id,
+        actor: context.conn.assigns.actor
+      )
+    end
+
+    assert {:error, :stale_expected_base} = post.(reviewed)
+
+    assert read.().approval_status == :draft
+    assert {:ok, %{approval_status: :approved}} = post.(read.())
+  end
+
+  test "the invoice page explains a closed period and leaves the invoice unapproved", context do
+    invoice = create_invoice!(context, "draft")
+    date = invoice.effective_date || invoice.document_date
+
+    close = fn cutoff ->
+      %{num_rows: 1} =
+        Repo.with_tenant(context.tenant.id, fn ->
+          Repo.query!("UPDATE tenants SET books_closed_through = $1 WHERE id = $2", [
+            cutoff,
+            Ecto.UUID.dump!(context.tenant.id)
+          ])
+        end)
+    end
+
+    status = fn ->
+      Finance.get_canonical_invoice!(invoice.id,
+        tenant: context.tenant.id,
+        actor: context.conn.assigns.actor
+      ).approval_status
+    end
+
+    {:ok, view, _html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+    close.(date)
+    assert render_hook(view, "submit_invoice", %{}) =~ "is closed through"
+    assert status.() == :draft
+
+    # Submitting separately stays available. Only approval reaches the ledger.
+    assert {:ok, pending} =
+             InvoiceWorkflow.perform_action(context.tenant, invoice, :submit,
+               actor: context.conn.assigns.actor,
+               actor_provenance: lifecycle_provenance(:submit, Ecto.UUID.generate())
+             )
+
+    assert pending.approval_status == :pending_approval
+    {:ok, view, _html} = live(context.conn, ~p"/invoices/#{invoice.id}")
+    assert render_hook(view, "approve_invoice", %{}) =~ "is closed through"
+    assert status.() == :pending_approval
+    assert Backfill.Quarantine.list(tenant_id: context.tenant.id) == []
+
+    close.(Date.add(date, -1))
+    render_hook(view, "approve_invoice", %{})
+    assert status.() == :approved
   end
 
   test "auto-post refuses a draft edited after review", context do
@@ -171,6 +254,37 @@ defmodule BackfillWeb.Canonical.InvoiceLiveProvenanceTest do
     current = Finance.get_canonical_invoice!(reviewed.id, tenant: context.tenant.id, actor: actor)
     assert current.approval_status == :pending_approval
     assert Decimal.equal?(current.total_amount, "240.00")
+    assert invoice_effects(current) == before_retry
+  end
+
+  test "resuming auto-post respects a new approval requirement after submission", context do
+    draft = create_invoice!(context, "draft")
+    actor = context.conn.assigns.actor
+    key = Ecto.UUID.generate()
+    provenance = lifecycle_provenance(:post, key)
+
+    assert {:ok, submitted} =
+             InvoiceWorkflow.perform_action(context.tenant, draft, :submit,
+               actor: actor,
+               actor_provenance:
+                 Keyword.put(provenance, :event_idempotency_key, key <> ":submit"),
+               finalize_mutation_group?: false
+             )
+
+    {:ok, _} =
+      Backfill.Tenants.update_tenant(context.tenant, %{approval_settings: %{"invoice" => true}})
+
+    before_retry = invoice_effects(submitted)
+
+    assert {:error,
+            {:invoice_post_command_terminal, :partial, :invoice_separate_approval_required}} =
+             InvoiceWorkflow.post(context.tenant, draft,
+               actor: actor,
+               actor_provenance: provenance
+             )
+
+    current = Finance.get_canonical_invoice!(draft.id, tenant: context.tenant.id, actor: actor)
+    assert current.approval_status == :pending_approval
     assert invoice_effects(current) == before_retry
   end
 

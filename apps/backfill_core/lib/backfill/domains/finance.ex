@@ -61,6 +61,18 @@ defmodule Backfill.Domains.Finance do
       define(:void_payment, action: :void)
     end
 
+    resource Backfill.Resources.Finance.Proposal do
+      define(:submit_external_proposal,
+        action: :submit_external,
+        default_options: [authorize?: true]
+      )
+
+      define(:create_proposal, action: :create, default_options: [authorize?: true])
+      define(:update_proposal, action: :update, default_options: [authorize?: true])
+      define(:get_proposal, action: :read, get_by: [:id], default_options: [authorize?: true])
+      define(:list_proposals, action: :read, default_options: [authorize?: true])
+    end
+
     resource Backfill.Resources.Finance.RecurringTemplate do
       define(:create_recurring_template, action: :create)
       define(:get_recurring_template, action: :read, get_by: [:id])

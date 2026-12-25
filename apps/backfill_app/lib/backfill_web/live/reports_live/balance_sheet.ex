@@ -66,7 +66,7 @@ defmodule BackfillWeb.ReportsLive.BalanceSheet do
       |> assign(:dimension_class, dimensions["class"])
       |> assign(:dimension_location, dimensions["location"])
       |> compute_dates(preset, params, today)
-      |> load_report()
+      |> ReportComponents.load_totals([balance_sheet_report: nil], &load_report/1)
 
     {:noreply, socket}
   end
@@ -334,7 +334,9 @@ defmodule BackfillWeb.ReportsLive.BalanceSheet do
 
       <%!-- Report Body --%>
       <div class="flex-1 overflow-y-auto p-6">
+        <ReportComponents.currency_notice notice={@currency_notice} />
         <.balance_sheet_report
+          :if={!@currency_notice}
           report={@balance_sheet_report}
           company_name={@tenant.name}
           as_of_date={@as_of_date}
@@ -669,15 +671,11 @@ defmodule BackfillWeb.ReportsLive.BalanceSheet do
   end
 
   defp bs_filter_sections(sections, keys) do
-    Enum.flat_map(keys, fn key ->
-      case Map.get(sections, key) do
-        %{rows: rows, total: total} = section ->
-          if rows != [] or not Decimal.eq?(total, Decimal.new(0)), do: [{key, section}], else: []
-
-        _ ->
-          []
-      end
-    end)
+    for key <- keys,
+        %{rows: rows, total: total} = section <- [Map.get(sections, key)],
+        rows != [] or not Decimal.eq?(total, 0) do
+      {key, section}
+    end
   end
 
   defp bs_sum_sections(sections, keys) do

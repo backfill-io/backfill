@@ -1,16 +1,17 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule BackfillWeb.ChatPanelLive do
-  alias Backfill.Assistant.Attachments
-  alias Backfill.Domains.Ledger
   @moduledoc "Authenticated full-height assistant panel, sticky across app navigation."
   use BackfillWeb, :live_view
   on_mount(BackfillWeb.Assistant.Auth)
+
   alias Backfill.Assistant
-  alias Backfill.Assistant.{Commands, Runtime}
+  alias Backfill.Assistant.{Attachments, Runtime}
   alias Backfill.Documents.RecordDisplay
   alias Backfill.Domains.Assistant, as: Store
-  alias BackfillWeb.AssistantCards
+  alias Backfill.Domains.Ledger
+  alias Backfill.FinancialProposals
+  alias BackfillWeb.FinancialProposals.Cards
 
   @impl true
   def mount(_params, _session, socket) do
@@ -86,7 +87,7 @@ defmodule BackfillWeb.ChatPanelLive do
                 </span>
               </div>
               <%= for card <- message.data["cards"] || [] do %>
-                <AssistantCards.card :if={@proposals[get_in(card, ["result", "proposal_id"])]}
+                <Cards.card :if={@proposals[get_in(card, ["result", "proposal_id"])]}
                   proposal={@proposals[get_in(card, ["result", "proposal_id"])]} accounts={@accounts} />
                 <.link :for={item <- get_in(card, ["result", "inbox_items"]) || []} navigate={~p"/inbox/#{item["id"]}"}
                   class="block border border-base-300 rounded-lg px-3 py-2 text-sm hover:bg-base-200">
@@ -254,18 +255,18 @@ defmodule BackfillWeb.ChatPanelLive do
   end
 
   def handle_event("approve_proposal", %{"id" => id, "digest" => digest}, socket) do
-    case Commands.approve(socket.assigns.actor, id, digest) do
+    case FinancialProposals.approve(socket.assigns.actor, id, digest) do
       {:ok, proposal} ->
         {:noreply, refresh_proposal(socket, proposal)}
 
       {:error, reason} ->
-        {:noreply, assign(socket, :error, Assistant.error_message(reason))}
+        {:noreply, assign(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
 
   def handle_event("use_category", %{"id" => id}, socket) do
-    with {:ok, proposal} <- Store.get_proposal(id, Assistant.opts(socket.assigns.actor)),
-         true <- proposal.kind == :category,
+    with {:ok, %{kind: :category, status: :draft} = proposal} <-
+           FinancialProposals.get(socket.assigns.actor, id),
          true <-
            socket.assigns.selection == %{
              "type" => "bank_transaction",
@@ -311,7 +312,7 @@ defmodule BackfillWeb.ChatPanelLive do
 
   def handle_info({:assistant_proposal_changed, conversation_id, id}, socket) do
     if socket.assigns.conversation && socket.assigns.conversation.id == conversation_id do
-      case Store.get_proposal(id, Assistant.opts(socket.assigns.actor)) do
+      case FinancialProposals.get(socket.assigns.actor, id) do
         {:ok, proposal} -> {:noreply, refresh_proposal(socket, proposal)}
         _ -> {:noreply, socket}
       end
@@ -397,7 +398,7 @@ defmodule BackfillWeb.ChatPanelLive do
 
       Phoenix.PubSub.unsubscribe(
         Backfill.PubSub,
-        Runtime.proposal_topic(actor, socket.assigns.conversation.id)
+        FinancialProposals.topic(actor, socket.assigns.conversation.id)
       )
     end
 
@@ -412,7 +413,7 @@ defmodule BackfillWeb.ChatPanelLive do
 
     if conversation do
       Phoenix.PubSub.subscribe(Backfill.PubSub, Runtime.topic(actor, conversation.id))
-      Phoenix.PubSub.subscribe(Backfill.PubSub, Runtime.proposal_topic(actor, conversation.id))
+      Phoenix.PubSub.subscribe(Backfill.PubSub, FinancialProposals.topic(actor, conversation.id))
       {:ok, messages} = Assistant.messages(actor, conversation.id)
 
       socket =
@@ -474,7 +475,7 @@ defmodule BackfillWeb.ChatPanelLive do
     if Map.has_key?(acc.assigns.proposals, id) do
       acc
     else
-      case Store.get_proposal(id, Assistant.opts(socket.assigns.actor)) do
+      case FinancialProposals.get(socket.assigns.actor, id) do
         {:ok, proposal} -> assign(acc, :proposals, Map.put(acc.assigns.proposals, id, proposal))
         _ -> acc
       end

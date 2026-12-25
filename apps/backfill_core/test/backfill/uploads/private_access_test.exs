@@ -80,6 +80,30 @@ defmodule Backfill.Uploads.PrivateAccessTest do
     assert {:ok, _} = Import.get_upload(ctx.company.id, actor: api_actor, tenant: ctx.tenant.id)
   end
 
+  test "only the evidence staging action can mark a file as proposal evidence", ctx do
+    actor = Actor.for_api_client(ctx.tenant, scopes: ["finance:read", "finance:write"])
+    opts = [actor: actor, tenant: ctx.tenant.id]
+
+    for meta <- [
+          %{"purpose" => "financial_proposal"},
+          %{purpose: "financial_proposal"},
+          %{purpose: :financial_proposal}
+        ] do
+      assert {:error, _} =
+               Import.create_upload(
+                 %{tenant_id: ctx.tenant.id, filename: "forged.pdf", meta: meta},
+                 opts
+               )
+
+      assert {:error, _} = Import.mark_upload_failed(ctx.company, %{meta: meta}, opts)
+
+      assert {:error, _} =
+               Import.mark_document_extraction_committed(ctx.company, %{meta: meta}, opts)
+    end
+
+    assert {:ok, %{status: :pending, meta: %{}}} = Import.get_upload(ctx.company.id, opts)
+  end
+
   test "private ownership cannot be forged, reassigned or removed", ctx do
     assert {:error, _} =
              Import.create_upload(

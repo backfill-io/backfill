@@ -99,7 +99,7 @@ defmodule BackfillWeb.Canonical.InvoiceLive.Actions do
           case error do
             %Ash.Error.Invalid{} -> Exception.message(error)
             :stale_expected_base -> "Invoice changed. Review the updated details before posting."
-            _reason -> "Failed to post invoice"
+            _reason -> SettlementErrors.message(error, "Failed to post invoice")
           end
 
         {:noreply,

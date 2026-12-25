@@ -336,6 +336,7 @@ defmodule Backfill.Resources.Finance.Invoice do
 
     update :attach_file do
       description("Attach a file to the invoice")
+      require_atomic?(false)
 
       accept([
         :attachment_url,
@@ -343,6 +344,14 @@ defmodule Backfill.Resources.Finance.Invoice do
         :attachment_content_type,
         :attachment_storage_path
       ])
+
+      # A scoped upload may have read the draft before it was submitted.
+      # Enforce eligibility in the UPDATE even for a stale Ash record.
+      change(fn changeset, %{actor: actor} ->
+        if Backfill.BookkeepingAccess.active?(actor, :invoice_pdf),
+          do: Changeset.filter(changeset, approval_status: :draft),
+          else: changeset
+      end)
     end
 
     update :set_generated_pdf do
@@ -433,6 +442,14 @@ defmodule Backfill.Resources.Finance.Invoice do
       upsert_identity(:source_identity)
 
       change(&ingest_canonical/2)
+
+      change(fn changeset, context ->
+        # Restricted creates must never update an existing source identity.
+        # The filter applies to the conflict branch of the SQL upsert.
+        if Backfill.BookkeepingAccess.active?(context.actor, :invoice_create),
+          do: Changeset.filter(changeset, expr(is_nil(id))),
+          else: changeset
+      end)
 
       change(fn changeset, _ctx ->
         Changeset.after_action(changeset, fn final_changeset, invoice ->

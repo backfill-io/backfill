@@ -67,6 +67,110 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
     end
   end
 
+  test "a read-only operator can read all four statements without write access", %{
+    conn: conn,
+    tenant: tenant
+  } do
+    client = operator_reader(tenant)
+    assert client.profile == "operator"
+    assert Enum.sort(client.scopes) == ["finance:read", "reports:read"]
+
+    date = %{"as_of_date" => "2026-01-31"}
+    range = %{"start_date" => "2026-01-01", "end_date" => "2026-01-31"}
+
+    for {name, params} <- [
+          {"trial_balance", date},
+          {"balance_sheet", date},
+          {"income_statement", range},
+          {"cash_flow", range}
+        ] do
+      response = conn |> put_signature(client, "") |> get("/v1/reports/#{name}", params)
+      assert %{"report_type" => ^name} = json_response(response, 200)
+    end
+  end
+
+  test "reports:read includes the company's functional currency in both periods", %{conn: conn} do
+    tenant = tenant_fixture(%{functional_currency: "CAD"})
+    client = api_client_fixture(%{tenant: tenant, scopes: ["reports:read"]})
+
+    dates = %{"as_of_date" => "2025-01-31", "comparative_as_of_date" => "2024-01-31"}
+
+    ranges = %{
+      "start_date" => "2025-01-01",
+      "end_date" => "2025-01-31",
+      "comparative_start_date" => "2024-01-01",
+      "comparative_end_date" => "2024-01-31"
+    }
+
+    for {name, params} <- [
+          {"trial_balance", dates},
+          {"balance_sheet", dates},
+          {"income_statement", ranges},
+          {"cash_flow", ranges}
+        ] do
+      response = conn |> put_signature(client, "") |> get("/v1/reports/#{name}", params)
+
+      assert %{
+               "functional_currency" => "CAD",
+               "comparison" => %{"functional_currency" => "CAD"}
+             } = json_response(response, 200)
+    end
+  end
+
+  test "reports and exports explain entries without a resolved currency", ctx do
+    accounts = Ledger.list_canonical_accounts!(tenant: ctx.tenant.id, authorize?: false)
+    cash = Enum.find(accounts, &(&1.slot == "cash"))
+    revenue = Enum.find(accounts, &(&1.type == "revenue"))
+
+    entry =
+      create_posted_entry(ctx.tenant.id, ~D[2026-01-15], [
+        %{account_id: cash.id, debit_amount: Decimal.new("100")},
+        %{account_id: revenue.id, credit_amount: Decimal.new("100")}
+      ])
+
+    %{num_rows: 1} =
+      Backfill.Repo.with_tenant(ctx.tenant.id, fn ->
+        Backfill.Repo.query!(
+          "UPDATE finance_journal_entries SET currency_conversion_status = 'legacy_unresolved' WHERE id = $1",
+          [Ecto.UUID.dump!(entry.id)]
+        )
+      end)
+
+    # The prior year is clean, so the comparison is what fails there.
+    current = %{
+      "as_of_date" => "2026-01-31",
+      "start_date" => "2026-01-01",
+      "end_date" => "2026-01-31"
+    }
+
+    prior = %{
+      "as_of_date" => "2025-01-31",
+      "start_date" => "2025-01-01",
+      "end_date" => "2025-01-31"
+    }
+
+    comparison = Map.new(current, fn {key, date} -> {"comparative_" <> key, date} end)
+
+    for report <- ~w(trial_balance income_statement balance_sheet cash_flow),
+        params <- [current, Map.merge(prior, comparison)] do
+      path = "/v1/reports/#{report}"
+
+      for {method, suffix} <- [get: "", post: "/export"] do
+        response =
+          build_conn()
+          |> put_signature(ctx.client, "")
+          |> dispatch(@endpoint, method, path <> suffix, params)
+
+        assert %{"code" => "validation_error"} = json_response(response, 422)
+        assert response.resp_body =~ "unresolved currency"
+        refute response.resp_body =~ entry.id
+      end
+
+      clean = build_conn() |> put_signature(ctx.client, "") |> get(path, prior)
+      assert json_response(clean, 200)
+    end
+  end
+
   describe "GET /v1/reports/trial_balance" do
     test "requires reports read scope", %{conn: conn, tenant: tenant} do
       client = api_client_fixture(%{tenant: tenant, scopes: ["finance:read"]})

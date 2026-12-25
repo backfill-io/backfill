@@ -4,10 +4,11 @@ defmodule Backfill.Privacy.DeletionTest do
   use Backfill.DataCase, async: false
 
   alias Backfill.{Accounts, AccountsFixtures, Actor, Storage, Tenants, TenantsFixtures}
-  alias Backfill.Domains.{Assistant, Import, Ledger, Platform}
+  alias Backfill.Domains.{Assistant, Finance, Import, Inbox, Ledger, Platform}
   alias Backfill.Privacy.{Deletion, DeletionManifest}
   alias Backfill.Resources.Assistant.{Conversation, Message}
   alias Backfill.Resources.{AuditLog, Upload}
+  alias Backfill.Resources.Finance.Proposal
   alias Backfill.Workers.{AuditLogWorker, CsvExportCleanupWorker, TenantDeletionCleanupWorker}
 
   @moduletag :tmp_dir
@@ -261,6 +262,77 @@ defmodule Backfill.Privacy.DeletionTest do
     assert :ok = TenantDeletionCleanupWorker.perform(cleanup_job(other_manifest.id))
     assert {:error, :enoent} = Storage.get_upload(other_private_key)
     assert {:ok, _} = Tenants.get_tenant(other_tenant.id)
+  end
+
+  test "account deletion clears unfinished chat proposals and preserves company reviews" do
+    {_admin, tenant, _} = AccountsFixtures.user_with_tenant_fixture()
+    {user, membership} = AccountsFixtures.add_user_to_tenant(tenant, role: :member)
+    opts = [tenant: tenant.id, actor: Actor.new(user, tenant, membership)]
+    conversation = Assistant.create_conversation!(%{tenant_id: tenant.id, title: "Private"}, opts)
+
+    message =
+      Assistant.create_message!(
+        %{tenant_id: tenant.id, conversation_id: conversation.id, role: :assistant},
+        opts
+      )
+
+    attrs = %{tenant_id: tenant.id, kind: :payment, payload: %{}, digest: "digest"}
+
+    [draft, dismissed, completed] =
+      for status <- [:draft, :dismissed, :complete] do
+        Finance.create_proposal!(
+          Map.merge(attrs, %{
+            command_key: Ecto.UUID.generate(),
+            conversation_id: conversation.id,
+            message_id: message.id,
+            status: status
+          }),
+          opts
+        )
+      end
+
+    manual =
+      Finance.create_proposal!(
+        Map.merge(attrs, %{
+          command_key: Ecto.UUID.generate(),
+          origin: :manual,
+          proposed_by_id: user.id
+        }),
+        opts
+      )
+
+    [draft_task, dismissed_task, manual_task] =
+      for proposal <- [draft, dismissed, manual] do
+        Inbox.create_task!(
+          %{
+            tenant_id: tenant.id,
+            task_type: :payment_review,
+            source_id: proposal.id,
+            title: "Review payment",
+            metadata: %{"proposal_id" => proposal.id}
+          },
+          opts
+        )
+      end
+
+    assert {:ok, _} = Accounts.delete_user_account(user)
+
+    Repo.with_tenant(tenant.id, fn ->
+      refute Repo.get(Backfill.Resources.Inbox.Task, draft_task.id)
+      refute Repo.get(Backfill.Resources.Inbox.Task, dismissed_task.id)
+      assert Repo.get(Backfill.Resources.Inbox.Task, manual_task.id)
+      refute Repo.get(Proposal, draft.id)
+      refute Repo.get(Proposal, dismissed.id)
+      assert Repo.get(Proposal, completed.id)
+      assert Repo.get(Proposal, manual.id)
+    end)
+
+    assert {:ok, _} = Tenants.delete_tenant(tenant)
+
+    Repo.with_tenant(tenant.id, fn ->
+      refute Repo.get(Proposal, completed.id)
+      refute Repo.get(Proposal, manual.id)
+    end)
   end
 
   test "operator reconciliation refuses a live tenant and captures cleanup for a historical deleted ID" do

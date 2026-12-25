@@ -49,6 +49,30 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
     assert_route_authorization(route, "bank_transfer")
   end
 
+  test "an unparsed body is rejected before claiming the key" do
+    for {path, scopes} <- [
+          {"/v1/invoices/#{Ecto.UUID.generate()}/post", ["finance:write"]},
+          {"/v1/proposals", ["proposals:write"]}
+        ] do
+      client = ApiClientsFixtures.api_client_fixture(%{scopes: scopes})
+      key = Ecto.UUID.generate()
+
+      rejected =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{client.token}")
+        |> put_req_header("content-type", "text/plain")
+        |> put_req_header("idempotency-key", key)
+        |> post(path, "{}")
+
+      assert json_response(rejected, 400)["code"] == "invalid_request_body"
+      assert get_resp_header(rejected, "idempotency-replayed") == []
+
+      corrected = request(client, :post, path, key, "{}")
+      assert get_resp_header(corrected, "idempotency-replayed") == ["false"]
+      assert corrected.status == 422
+    end
+  end
+
   test "scope restoration preserves a real response without reexecuting and revocation still denies" do
     client = ApiClientsFixtures.api_client_fixture(%{scopes: ["connectors:write"]})
     key = "webhook-#{Ecto.UUID.generate()}"
@@ -94,7 +118,23 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
     assert json_response(request(client, :post, path, key, body), 401)["code"] == "unauthorized"
   end
 
-  defp assert_route_authorization(route, record_type \\ "invoice") do
+  defp assert_route_authorization(route, record_type \\ "invoice")
+
+  # Human review never consults the API-client replay cache. Even a wildcard
+  # key with an exact cached result cannot substitute for the operator.
+  defp assert_route_authorization(%{plug: controller} = route, _)
+       when controller in [Api.Operator.SessionController, Api.Operator.BatchController] do
+    client = ApiClientsFixtures.api_client_fixture(%{scopes: ["*"]})
+    key = "operator-#{Ecto.UUID.generate()}"
+    path = Regex.replace(~r/:[a-z_]+/, route.path, Ecto.UUID.generate())
+    body = "{}"
+    seed_response(client, route.verb, path, key, body, Jason.encode!(%{"cached" => true}))
+    denied = request(client, route.verb, path, key, body)
+    assert json_response(denied, 401)["code"] == "unauthorized"
+    assert get_resp_header(denied, "idempotency-replayed") == []
+  end
+
+  defp assert_route_authorization(route, record_type) do
     grants = required_grants(route.plug, record_type)
     client = ApiClientsFixtures.api_client_fixture(%{scopes: ["banking:read"]})
     key = "route-#{Ecto.UUID.generate()}"
@@ -135,7 +175,14 @@ defmodule BackfillWeb.Api.IdempotencyAuthorizationTest do
   defp required_grants(Api.JournalEntries.Controller, _),
     do: [["ledger:write"], ["finance:write"]]
 
+  defp required_grants(Api.InvoiceDepositsController, _),
+    do: [
+      ~w(finance:read banking:read finance:write),
+      ~w(finance:read banking:read banking:apply_payment)
+    ]
+
   defp required_grants(Api.BankAccounts.Controller, _), do: [["banking:write"]]
+  defp required_grants(Api.Proposals.Controller, _), do: [["proposals:write"]]
   defp required_grants(Api.Attachments.Controller, "bank_transfer"), do: [["banking:write"]]
   defp required_grants(Api.Attachments.Controller, _), do: [["finance:write"]]
   defp required_grants(Api.WebhookEndpointsController, _), do: [["connectors:write"]]

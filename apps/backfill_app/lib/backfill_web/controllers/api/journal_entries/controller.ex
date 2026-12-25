@@ -12,9 +12,10 @@ defmodule BackfillWeb.Api.JournalEntries.Controller do
   plug(
     BackfillWeb.Plugs.RequireScope,
     [scopes: ["ledger:write", "finance:write"]]
-    when action in [:create, :update, :delete, :confirm, :update_memo]
+    when action in [:update, :delete, :confirm, :update_memo]
   )
 
+  plug(BackfillWeb.Plugs.BookkeepingScope, :journal_create when action == :create)
   plug(BackfillWeb.Plugs.Idempotency)
 
   import Ash.Query

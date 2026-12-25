@@ -8,6 +8,7 @@ defmodule BackfillWeb.Api.BankAccounts.Controller do
   """
   use BackfillWeb, :controller
 
+  plug(BackfillWeb.Plugs.RequireScope, [scope: "banking:read"] when action in [:index, :show])
   plug(BackfillWeb.Plugs.RequireScope, [scope: "banking:write"] when action == :sync)
   plug(BackfillWeb.Plugs.Idempotency)
 

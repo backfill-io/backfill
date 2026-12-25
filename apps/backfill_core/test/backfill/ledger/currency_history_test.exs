@@ -222,6 +222,48 @@ defmodule Backfill.Ledger.CurrencyHistoryTest do
     assert is_nil(foreign.currency_conversion_status)
   end
 
+  test "classifies only the selected entries and leaves blocked history alone", ctx do
+    selected = legacy_entry!(ctx, "USD", "65.00")
+    other = legacy_entry!(ctx, "USD", "15.00")
+    foreign = legacy_entry!(ctx, "EUR", "20.00")
+    for entry <- [selected, other], do: erase_currency_history!(ctx.tenant.id, entry.id)
+
+    assert %{
+             selected.id => %{category: :attestable, evidence_currency: nil},
+             foreign.id => %{category: :known_foreign, evidence_currency: "EUR"}
+           } == CurrencyHistory.categorize_entries(ctx.tenant.id, [selected.id, foreign.id])
+
+    plan = CurrencyHistory.plan_tenant!(ctx.tenant.id, [selected.id])
+    assert plan.target_count == 1
+
+    assert plan.target_digest !=
+             CurrencyHistory.plan_tenant!(ctx.tenant.id, [other.id]).target_digest
+
+    opts = [
+      attested_currency: "USD",
+      expected_attestable_count: 1,
+      expected_plan_digest: plan.target_digest,
+      attestation_ref: "user:reviewer"
+    ]
+
+    # A plan for one set of entries never authorizes another.
+    assert_raise ArgumentError, ~r/plan digest changed/, fn ->
+      CurrencyHistory.classify_tenant!(ctx.tenant.id, [entry_ids: [other.id]] ++ opts)
+    end
+
+    with_rls_role(fn ->
+      assert %{attested: 1} =
+               CurrencyHistory.classify_tenant!(ctx.tenant.id, [entry_ids: [selected.id]] ++ opts)
+    end)
+
+    status =
+      &Ledger.read_one_journal_entry!(&1.id, tenant: ctx.tenant.id).currency_conversion_status
+
+    assert status.(selected) == :not_required
+    assert status.(other) == nil
+    assert status.(foreign) == nil
+  end
+
   test "does not attest over surviving partial line-level currency evidence", ctx do
     entry = legacy_entry!(ctx, "USD", "25.00")
     erase_currency_history!(ctx.tenant.id, entry.id)

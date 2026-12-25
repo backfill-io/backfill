@@ -1,6 +1,6 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule BackfillWeb.AssistantCards do
+defmodule BackfillWeb.FinancialProposals.Cards do
   @moduledoc "Shared accounting proposal preview for chat and review."
   use BackfillWeb, :html
 
@@ -9,6 +9,7 @@ defmodule BackfillWeb.AssistantCards do
   attr(:event, :string, default: "approve_proposal")
 
   attr(:disabled, :boolean, default: false)
+  attr(:batch_only, :boolean, default: false)
   attr(:target, :any, default: nil)
   attr(:show_links, :boolean, default: true)
 
@@ -17,7 +18,7 @@ defmodule BackfillWeb.AssistantCards do
     <section id={"proposal-#{@proposal.id}"} class="rounded-xl border border-base-300 bg-base-100 p-4 my-3 space-y-3">
       <div class="flex justify-between gap-2 text-sm font-medium">
         <span>{label(@proposal.kind)}</span>
-        <span class="text-xs text-base-content/60">{@proposal.result["state"] || to_string(@proposal.status)}</span>
+        <span class="text-xs text-base-content/60">{status_label(@proposal)}</span>
       </div>
       <p :if={@proposal.payload["memo"]} class="text-sm">{@proposal.payload["memo"]}</p>
       <%= case @proposal.kind do %>
@@ -38,13 +39,8 @@ defmodule BackfillWeb.AssistantCards do
         <% :invoice -> %>
           <p class="text-sm">{@proposal.payload["customer_name"]} · {@proposal.payload["currency"]} {@proposal.payload["total_amount"]}</p>
           <.link navigate={"/invoices/#{@proposal.result["document_id"]}"} class="link text-sm">Open draft invoice</.link>
-        <% :payment -> %>
-          <p class="text-sm">{@proposal.result["customer_name"]} · Invoice {@proposal.result["invoice_number"]}</p>
-          <p class="text-sm font-medium">{@proposal.payload["currency"]} {@proposal.payload["amount"]} on {@proposal.payload["payment_date"]}</p>
-          <p class="text-xs">Receive into {Map.get(@accounts, @proposal.payload["deposit_account_id"], @proposal.payload["deposit_account_id"])}</p>
-          <p class="text-xs">Invoice balance before payment: {@proposal.result["balance_due"]}</p>
-          <p :if={@proposal.status == :complete} class="text-xs">Payment recorded. Ledger processing may still be in progress.</p>
-          <.link navigate={"/invoices/#{@proposal.payload["invoice_id"]}"} class="link text-sm">View invoice</.link>
+        <% kind when kind in [:invoice_import, :payment] -> %>
+          <.review_details proposal={@proposal} accounts={@accounts} />
         <% :invoice_extraction -> %>
           <p class="text-sm">
             Invoice {@proposal.result["invoice_number"] || "—"} · line total {@proposal.result["line_subtotal"]}
@@ -93,16 +89,18 @@ defmodule BackfillWeb.AssistantCards do
         <% :category -> %>
           <p class="text-sm font-medium">{Map.get(@accounts, @proposal.payload["account_id"], @proposal.payload["account_id"])}</p>
           <p class="text-sm">{@proposal.payload["reason"]}</p>
-          <button type="button" phx-click="use_category" phx-value-id={@proposal.id} class="btn btn-sm btn-outline">Use category</button>
+          <button :if={@proposal.status == :draft} type="button" phx-click="use_category" phx-value-id={@proposal.id} class="btn btn-sm btn-outline">Use category</button>
       <% end %>
+      <.evidence :if={!@show_links} proposal={@proposal} />
       <div class="flex flex-wrap gap-2">
-        <button :if={@proposal.status == :draft and @proposal.kind in [:journal_entry, :payment]} type="button"
+        <p :if={@batch_only} role="status">{Backfill.FinancialProposals.error_message(:workspace_required)}</p>
+        <button :if={not @batch_only and @proposal.status == :draft and @proposal.kind in [:journal_entry, :invoice_import, :payment]} type="button"
           phx-click={@event} phx-target={@target} phx-value-id={@proposal.id} phx-value-digest={@proposal.digest}
           disabled={@disabled} phx-disable-with="Saving…" class="btn btn-sm btn-primary">
-          {if @proposal.kind == :payment, do: "Record payment", else: "Approve & post"}
+          {approve_label(@proposal.kind)}
         </button>
         <.link :if={@show_links and @proposal.kind == :journal_entry and @proposal.status == :draft}
-          navigate={if @proposal.result["task_id"], do: ~p"/inbox/#{@proposal.result["task_id"]}", else: "/assistant/review/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
+          navigate={if @proposal.result["task_id"], do: ~p"/inbox/#{@proposal.result["task_id"]}", else: ~p"/inbox/proposals/#{@proposal.id}"} class="btn btn-sm btn-ghost">Edit</.link>
         <.link :if={@show_links && @proposal.result["task_id"]} navigate={~p"/inbox/#{@proposal.result["task_id"]}"}
           class="btn btn-sm btn-ghost">Review in Inbox</.link>
       </div>
@@ -110,8 +108,102 @@ defmodule BackfillWeb.AssistantCards do
     """
   end
 
+  attr(:proposal, :map, required: true)
+  attr(:accounts, :map, default: %{})
+
+  def review_details(assigns) do
+    assigns = assign(assigns, :payload, assigns.proposal.payload)
+
+    ~H"""
+    <div class="space-y-2 break-words text-sm">
+      <div class="flex flex-wrap justify-between gap-2 font-medium">
+        <span>{@proposal.result["customer_name"]} · Invoice {@proposal.result["invoice_number"]}</span>
+        <span class="tabular-nums">{@payload["currency"]} {@payload["total_amount"] || @payload["amount"]}</span>
+      </div>
+      <p :if={@proposal.batch_id} class="text-xs text-base-content/60">Batch {@proposal.batch_id}</p>
+      <%= if @proposal.kind == :invoice_import do %>
+        <p>Issued {@payload["document_date"]} · Due {@payload["due_date"]}</p>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead>
+              <tr class="text-left">
+                <th class="py-2">Description / Account</th>
+                <th class="text-right">Qty</th>
+                <th class="text-right">Unit price</th>
+                <th class="text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={line <- @payload["lines"]} class="border-t border-base-200 align-top">
+                <td class="py-2 pr-2">
+                  {line["description"]}
+                  <span class="block text-base-content/60">
+                    {Map.get(@proposal.result["account_names"] || @accounts, line["account_id"], line["account_id"])}
+                  </span>
+                </td>
+                <td class="py-2 pl-3 text-right tabular-nums">{line["quantity"] || "—"}</td>
+                <td class="py-2 pl-3 text-right tabular-nums">{line["unit_price"] || "—"}</td>
+                <td class="py-2 pl-3 text-right tabular-nums">{line["amount"]}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p :if={@proposal.status == :draft} class="text-xs text-base-content/70">
+          This records an already-issued invoice. No email will be sent.
+        </p>
+        <p :if={@proposal.result["posting"] == "pending_approval"} class="text-xs text-base-content/70">
+          This invoice was imported for approval. Check its status before recording payments.
+        </p>
+        <.link :if={@proposal.status == :complete} navigate={~p"/invoices/#{@proposal.result["document_id"]}"} class="link">
+          View imported invoice
+        </.link>
+      <% else %>
+        <p>
+          Received {@payload["payment_date"]} into {@proposal.result["deposit_account_name"] || Map.get(@accounts, @payload["deposit_account_id"], @payload["deposit_account_id"])}
+        </p>
+        <p :if={@payload["reference"]} class="text-xs">Reference {@payload["reference"]}</p>
+        <p class="text-xs">Balance before payment · {@payload["currency"]} {@proposal.result["balance_due"]}</p>
+        <p :if={@proposal.status == :complete} class="text-xs">Payment recorded. Ledger processing may still be in progress.</p>
+        <.link :if={@payload["invoice_id"] || @proposal.result["invoice_id"]}
+          navigate={~p"/invoices/#{@payload["invoice_id"] || @proposal.result["invoice_id"]}"} class="link">View invoice</.link>
+        <.link :if={@payload["invoice_proposal_id"] && !@proposal.result["invoice_id"]}
+          href={~p"/inbox/proposals/#{@payload["invoice_proposal_id"]}"} target="_blank" rel="noopener" class="link">
+          View linked invoice import
+        </.link>
+      <% end %>
+    </div>
+    """
+  end
+
+  attr(:proposal, :map, required: true)
+
+  def evidence(assigns) do
+    ~H"""
+    <section :if={(@proposal.evidence["attachments"] || []) != []}
+      class="rounded-lg border border-neutral bg-base-200/30 p-3 space-y-2">
+      <h3 class="text-xs font-medium text-base-content">Source files</h3>
+      <.link :for={attachment <- @proposal.evidence["attachments"]}
+        href={~p"/assistant/evidence/#{@proposal.id}/#{attachment["id"]}"}
+        class="flex items-center gap-2 text-sm text-primary hover:underline">
+        <.icon name="hero-paper-clip" class="size-4 shrink-0" />
+        <span class="break-all">{attachment["filename"]}</span>
+      </.link>
+    </section>
+    """
+  end
+
+  defp approve_label(:journal_entry), do: "Approve & post"
+  defp approve_label(:invoice_import), do: "Import invoice"
+  defp approve_label(:payment), do: "Record payment"
+
+  defp status_label(%{status: :dismissed}), do: "dismissed"
+  defp status_label(%{result: %{"state" => state}}) when is_binary(state), do: state
+  defp status_label(%{status: :draft}), do: "needs approval"
+  defp status_label(%{status: status}), do: to_string(status)
+
   defp label(:journal_entry), do: "Journal entry"
   defp label(:invoice), do: "Invoice draft"
+  defp label(:invoice_import), do: "Issued invoice import"
   defp label(:payment), do: "Payment review"
   defp label(:category), do: "Suggested category"
   defp label(:bank_categorization), do: "Bank transaction categories"

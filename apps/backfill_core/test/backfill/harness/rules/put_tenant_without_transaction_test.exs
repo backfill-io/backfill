@@ -46,6 +46,21 @@ defmodule Backfill.Harness.Rules.PutTenantWithoutTransactionTest do
       assert hd(findings).rule == "BF009"
     end
 
+    test "passes when mutation is inside Repo.transact" do
+      contents = """
+      defmodule ApiClients do
+        def create(tenant_id, changeset) do
+          Repo.transact(fn ->
+            Repo.put_tenant(tenant_id)
+            Repo.insert(changeset)
+          end)
+        end
+      end
+      """
+
+      assert PutTenantWithoutTransaction.check(@test_path, contents) == []
+    end
+
     test "passes when mutation is inside Repo.transaction" do
       contents = """
       defmodule ApiClients do

@@ -19,23 +19,31 @@ defmodule Backfill.Testing.Audit.Reports do
     report = ArAging.generate(tenant_id, as_of)
     control = control_balance(tenant_id, "ar", as_of, :debit)
     report_total = report.functional_total_outstanding
-    unused = UnappliedPayments.total(tenant_id, :payment, as_of, report.functional_currency)
-    complete? = report.functional_totals_complete? and not is_nil(unused)
-    net = if complete?, do: Decimal.sub(report_total, unused)
+    currency = report.functional_currency
+    credits = unapplied_credits(tenant_id, :credit_memo, as_of, currency)
+    payments = UnappliedPayments.total(tenant_id, :payment, as_of, currency)
+
+    complete? =
+      report.functional_totals_complete? and not is_nil(credits) and not is_nil(payments)
+
+    net = if complete?, do: Decimal.sub(report_total, Decimal.add(credits, payments))
     passed? = complete? and Decimal.equal?(control, net)
 
     Check.result("subledger.ar_reconciles", passed?,
       expected: %{ar_control: control},
       actual: %{
         aging_total: report_total,
-        unapplied_payments: unused,
+        unapplied_payments: payments,
+        unapplied_credit_memos: credits,
         net_receivables: net,
         functional_totals_complete: complete?
       },
       message:
         if(passed?,
-          do: "Open invoices less unapplied payments reconcile to the AR control account",
-          else: "Open invoices less unapplied payments do not reconcile to the AR control account"
+          do:
+            "Open invoices less unapplied payments and credit memos reconcile to the AR control account",
+          else:
+            "Open invoices less unapplied payments and credit memos do not reconcile to the AR control account"
         )
     )
   end
@@ -46,7 +54,7 @@ defmodule Backfill.Testing.Audit.Reports do
     control = control_balance(tenant_id, "ap", as_of, :credit)
     report_total = report.functional_total_outstanding
     currency = report.functional_currency
-    credits = unapplied_vendor_credits(tenant_id, as_of, currency)
+    credits = unapplied_credits(tenant_id, :vendor_credit, as_of, currency)
     payments = UnappliedPayments.total(tenant_id, :bill_payment, as_of, currency)
 
     complete? =
@@ -74,10 +82,10 @@ defmodule Backfill.Testing.Audit.Reports do
     )
   end
 
-  # Issuance debits AP immediately. Applied amounts already reduce the bills
-  # in aging, so only the unused portion at this cutoff offsets open bills.
-  defp unapplied_vendor_credits(tenant_id, as_of, currency) do
-    {credits, history} = AgingHistory.open_documents(tenant_id, :vendor_credit, as_of)
+  # Issuance reduces the control balance. Applications already reduce aging,
+  # so only the unused credit at this cutoff offsets open invoices or bills.
+  defp unapplied_credits(tenant_id, kind, as_of, currency) do
+    {credits, history} = AgingHistory.open_documents(tenant_id, kind, as_of)
 
     if history.historical_complete? and Enum.all?(credits, &(&1.currency == currency)) do
       Enum.reduce(credits, Decimal.new(0), &Decimal.add(&1.balance_due, &2))

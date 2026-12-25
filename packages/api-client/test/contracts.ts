@@ -21,6 +21,65 @@ declare const fetchImpl: typeof fetch | undefined;
 declare const optionalKey: string | undefined;
 declare const pageQuery: OperationQuery<"listAccounts"> | undefined;
 const config = { baseUrl: "https://example.test", token: "example" };
+
+const login = {
+  tenant_id: "company",
+  email: "review@example.test",
+  password: "fixture",
+};
+const session = await BackfillApiClient.createOperatorSession(config, login);
+const reviewer = new BackfillApiClient({
+  ...config,
+  token: session.data.token,
+});
+const batch = await reviewer.proposalBatches.create(
+  { title: "Close" },
+  { idempotencyKey: "new" },
+);
+const selection = {
+  revision: batch.revision,
+  ids: ["item"],
+} satisfies OperationBody<"previewProposalBatch">;
+const preview = await reviewer.proposalBatches.preview(batch.id, selection);
+const execute = { ...selection, fingerprint: preview.fingerprint };
+reviewer.proposalBatches.execute(batch.id, execute, {
+  idempotencyKey: "apply",
+});
+reviewer.proposalBatches.getEvidence(batch.id, selection.ids[0]);
+// @ts-expect-error evidence requires the batch and the item IDs
+reviewer.proposalBatches.getEvidence(batch.id);
+// @ts-expect-error execution requires an idempotency key
+reviewer.proposalBatches.execute(batch.id, execute);
+// @ts-expect-error execution requires the reviewed fingerprint
+reviewer.proposalBatches.execute(batch.id, selection, {
+  idempotencyKey: "apply",
+});
+reviewer.proposalBatches.preview(batch.id, selection, {
+  // @ts-expect-error preview never accepts an idempotency key
+  idempotencyKey: "preview",
+});
+reviewer.operator.deleteSession();
+const access = await client.access.get();
+access.capabilities.summary_reports satisfies boolean;
+access.schema_version satisfies 1;
+const trial = await client.summary.getTrialBalance({
+  as_of_date: "2026-03-31",
+});
+trial.metrics.balanced satisfies boolean;
+trial.metrics.debits satisfies string;
+const period = { start_date: "2026-03-01", end_date: "2026-03-31" };
+const payments = await client.summary.listPayments({ ...period, page: 1 });
+payments.through_inclusive satisfies string;
+const journals = await client.summary.listJournals(period);
+for (const journal of journals.data) {
+  if (journal.available) journal.debits satisfies string;
+  // @ts-expect-error private activity rows have no stable record IDs
+  journal.id;
+}
+// @ts-expect-error report summary queries require an explicit period
+client.summary.getIncomeStatement();
+// @ts-expect-error no free-text searches on private finance activity
+client.summary.listInvoices({ ...period, search: "customer" });
 new BackfillApiClient({ ...config, headers, fetch: fetchImpl });
 new BackfillApiClient({ ...config, headers: undefined, fetch: undefined });
 client.request("GET", "/custom", {
@@ -182,6 +241,74 @@ client.operation("updateCustomer", { path, body: { tax_ids: [] } });
 client.operation("updateVendor", { path, body: { tax_ids: [] } });
 
 const idempotencyKey = "example";
+const importInvoice: OperationBody<"createProposal"> = {
+  action: "import_invoice",
+  payload: {
+    customer_id: "customer",
+    document_number: "INV-42",
+    document_date: "2026-06-01",
+    due_date: "2026-06-30",
+    currency: "USD",
+    total_amount: "75.00",
+    lines: [{ description: "Support", account_id: "income", amount: "75.00" }],
+  },
+  evidence: [
+    {
+      filename: "issued.pdf",
+      content_type: "application/pdf",
+      base64_content: "JVBERi0=",
+    },
+  ],
+};
+const proposal = await client.operation("createProposal", {
+  idempotencyKey,
+  body: importInvoice,
+});
+proposal.object satisfies "proposal";
+const payment = {
+  currency: "USD",
+  payment_date: "2026-06-10",
+  deposit_account_id: "cash",
+  amount: "75.00",
+};
+const recordPayment: OperationBody<"createProposal"> = {
+  action: "record_payment",
+  payload: { ...payment, invoice_proposal_id: proposal.id },
+  evidence: [
+    {
+      filename: "bank.jpg",
+      content_type: "image/jpeg",
+      base64_content: "/9j/2Q==",
+    },
+  ],
+};
+client.operation("createProposal", {
+  idempotencyKey: "payment",
+  body: recordPayment,
+});
+// @ts-expect-error every submission needs an idempotency key
+client.operation("createProposal", { body: importInvoice });
+// @ts-expect-error a payment needs an invoice or an invoice proposal
+recordPayment.payload = payment;
+// @ts-expect-error the two invoice references are mutually exclusive
+recordPayment.payload = {
+  ...payment,
+  invoice_id: "id",
+  invoice_proposal_id: proposal.id,
+};
+// @ts-expect-error a proposal requires exactly one file
+recordPayment.evidence = [];
+// @ts-expect-error an invoice requires a PDF
+importInvoice.evidence = recordPayment.evidence;
+const receipt = await client.operation("getProposal", {
+  path: { id: proposal.id },
+});
+receipt.data.status satisfies "pending_review" | "applied" | "dismissed";
+receipt.data.document_id satisfies string | null;
+receipt.data.inbox_task_id satisfies string | null;
+// @ts-expect-error status receipts never return private evidence
+receipt.data.evidence;
+
 client.operation("confirmJournalEntry", { path, idempotencyKey });
 client.operation("confirmJournalEntry", {
   path,

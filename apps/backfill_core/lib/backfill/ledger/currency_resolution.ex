@@ -30,9 +30,12 @@ defmodule Backfill.Ledger.CurrencyResolution do
   end
 
   @doc "Enforces the currency guard for a reader's count of unresolved journal entries."
-  def ensure_resolved_count!(_tenant_id, _start_date, _end_date, 0), do: :ok
+  def ensure_resolved_count!(tenant_id, start_date, end_date, entry_count, account_id \\ nil)
 
-  def ensure_resolved_count!(tenant_id, start_date, end_date, entry_count) when entry_count > 0 do
+  def ensure_resolved_count!(_tenant_id, _start_date, _end_date, 0, _account_id), do: :ok
+
+  def ensure_resolved_count!(tenant_id, start_date, end_date, entry_count, account_id)
+      when entry_count > 0 do
     details = [
       tenant_id: tenant_id,
       start_date: start_date,
@@ -41,7 +44,35 @@ defmodule Backfill.Ledger.CurrencyResolution do
     ]
 
     Backfill.Telemetry.currency_event(:legacy_unresolved_journal_entry, Map.new(details))
-    raise UnresolvedCurrencyError, details
+    raise UnresolvedCurrencyError, [account_id: account_id] ++ details
+  end
+
+  @doc "Limits an Explorer query, bound as :entry, to the entries that this guard refuses."
+  def filter_unresolved(query) do
+    unresolved =
+      from(e in JournalEntry,
+        join: l in JournalEntryLine,
+        on: l.journal_entry_id == e.id and l.tenant_id == e.tenant_id,
+        where: e.id == parent_as(:entry).id and e.tenant_id == parent_as(:entry).tenant_id,
+        where: e.status in ^@gl_statuses,
+        where: ^unresolved_valuation(nil),
+        select: 1
+      )
+
+    from(e in query, where: exists(unresolved))
+  end
+
+  @doc "Whether this guard refuses an entry whose lines are loaded."
+  def unresolved?(%{lines: lines} = entry) when is_list(lines) do
+    entry.status in @gl_statuses and lines != [] and
+      (entry.currency_conversion_status not in [:complete, :not_required] or
+         is_nil(entry.functional_currency) or Enum.any?(lines, &unvalued?/1))
+  end
+
+  defp unvalued?(line) do
+    is_nil(line.functional_currency) or
+      (line.debit_amount != nil and is_nil(line.functional_debit_amount)) or
+      (line.credit_amount != nil and is_nil(line.functional_credit_amount))
   end
 
   defp unresolved_valuation(nil) do
@@ -90,7 +121,7 @@ defmodule Backfill.Ledger.CurrencyResolution do
       count_query = Ecto.Query.exclude(query, :select)
       entry_count = Repo.one(from(e in count_query, select: count(e.id, :distinct)))
 
-      ensure_resolved_count!(tenant_id, start_date, end_date, entry_count)
+      ensure_resolved_count!(tenant_id, start_date, end_date, entry_count, account_id)
     else
       :ok
     end

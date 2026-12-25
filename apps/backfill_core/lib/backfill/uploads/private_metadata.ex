@@ -10,6 +10,22 @@ defmodule Backfill.Uploads.PrivateMetadata do
     before = changeset.data.meta || %{}
     after_meta = Ash.Changeset.get_attribute(changeset, :meta) || %{}
 
+    if proposal_evidence?(before) or proposal_evidence?(after_meta) do
+      changeset.action.name == :stage_proposal_evidence
+    else
+      valid_ownership?(before, after_meta, actor)
+    end
+  end
+
+  defp proposal_evidence?(meta) do
+    # JSON storage normalizes atom keys and values to strings.
+    Enum.any?(
+      [meta["purpose"], meta[:purpose]],
+      &(&1 in ["financial_proposal", :financial_proposal])
+    )
+  end
+
+  defp valid_ownership?(before, after_meta, actor) do
     case {before, after_meta, actor} do
       {%{"purpose" => "assistant"}, %{"purpose" => "assistant"}, _} ->
         after_meta["user_id"] == before["user_id"]

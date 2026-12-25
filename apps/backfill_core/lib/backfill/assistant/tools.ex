@@ -25,7 +25,7 @@ defmodule Backfill.Assistant.Tools do
     [
       tool(
         "list_inbox_items",
-        "List Finance Inbox work: uploaded documents, bank transactions needing attention, draft journal entries and payments, and errors. For an account's pending transactions use list_bank_transactions. An open inbox item can represent a pending bank transaction.",
+        "List Finance Inbox work: uploaded documents, bank transactions needing attention, proposals to approve (category drafts), and errors. For an account's pending transactions use list_bank_transactions. An open inbox item can represent a pending bank transaction.",
         %{
           category: %{
             type: "string",
@@ -152,7 +152,7 @@ defmodule Backfill.Assistant.Tools do
       ),
       tool(
         "draft_journal_entry",
-        "Save a balanced journal entry draft in Finance Inbox. Ask questions first when facts are missing. Never posts.",
+        "Save a balanced journal entry proposal in the Finance Inbox. Ask questions first when facts are missing. Never posts.",
         %{
           entry_date: @string,
           currency: @string,
@@ -192,7 +192,7 @@ defmodule Backfill.Assistant.Tools do
       ),
       tool(
         "prepare_payment",
-        "Save a payment draft in the Finance Inbox Drafts tab and show a review card in chat. Check existing payments first. User confirmation is required to record it.",
+        "Save a payment proposal in the Finance Inbox Proposals tab and show a review card in chat. Check existing payments first. User confirmation is required to record it.",
         %{
           invoice_id: @string,
           amount: @string,

@@ -12,8 +12,18 @@ defmodule BackfillWeb.Plugs.ApiAuth do
   def init(opts), do: opts
 
   def call(conn, _opts) do
+    conn =
+      if conn.private[:api_surface] in [:summary, :access, :proposal] do
+        conn
+        |> put_resp_header("cache-control", "no-store")
+        |> put_resp_header("x-request-id", Plug.RequestId.generate())
+      else
+        conn
+      end
+
     with {:ok, token} <- fetch_bearer_token(conn),
-         %{} = client <- ApiClients.get_by_token(token) do
+         %{} = client <- ApiClients.get_by_token(token),
+         true <- ApiClients.Profile.allows?(client.profile, conn.private[:api_surface]) do
       TenantContext.put(client.tenant_id)
 
       actor =
@@ -32,7 +42,17 @@ defmodule BackfillWeb.Plugs.ApiAuth do
         conn
       end)
     else
-      _ -> unauthorized(conn)
+      false ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          :forbidden,
+          Jason.encode!(%{status: "error", code: "forbidden", message: "Forbidden"})
+        )
+        |> halt()
+
+      _ ->
+        unauthorized(conn)
     end
   end
 

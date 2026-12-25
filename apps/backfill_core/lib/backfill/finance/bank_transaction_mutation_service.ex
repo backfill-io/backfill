@@ -77,6 +77,10 @@ defmodule Backfill.Finance.BankTransactionMutationService do
     execute_post(transaction, categorization, :standard, tenant, opts)
   end
 
+  @doc "Identifies the receipt for this bank transaction and its current posting cycle."
+  def invoice_payment_source_id(%BankTransaction{} = transaction),
+    do: posting_source_id(transaction, "payment")
+
   @doc "Applies a bank receipt to the explicitly selected Invoice allocations."
   def apply_to_invoices(%BankTransaction{} = transaction, allocations, tenant, opts)
       when is_map(allocations) and is_list(opts) do
@@ -965,7 +969,7 @@ defmodule Backfill.Finance.BankTransactionMutationService do
   defp invoice_plan(transaction, categorization, allocations, tenant, opts) do
     with true <- map_size(allocations) > 0 or {:error, :invoice_allocation_required},
          :ok <- require_transaction_direction(transaction, :inflow),
-         payment_source_id = posting_source_id(transaction, "payment"),
+         payment_source_id = invoice_payment_source_id(transaction),
          {:ok, invoices, allocation_rows} <-
            resolve_invoice_allocations(allocations, tenant.id, payment_source_id),
          :ok <- require_full_allocation(allocation_rows, transaction.amount),

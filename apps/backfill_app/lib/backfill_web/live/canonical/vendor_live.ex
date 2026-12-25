@@ -62,6 +62,7 @@ defmodule BackfillWeb.Canonical.VendorLive do
         total_paid: Decimal.new(0),
         balance_due: Decimal.new(0),
         unapplied_credits: Decimal.new(0),
+        unapplied_payments: Decimal.new(0),
         net_balance: Decimal.new(0)
       })
       |> assign(:open_bill_count, 0)

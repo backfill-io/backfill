@@ -51,8 +51,10 @@ defmodule Backfill.Checks.HasPermission do
 
   def match?(%{is_system_admin: true}, _context, _opts), do: true
 
-  def match?(actor, _context, opts) do
+  def match?(actor, context, opts) do
     permission = Keyword.fetch!(opts, :permission)
-    Permissions.has_permission?(actor, permission)
+
+    Permissions.has_permission?(actor, permission) or
+      Backfill.BookkeepingAccess.permits?(actor, context, permission)
   end
 end

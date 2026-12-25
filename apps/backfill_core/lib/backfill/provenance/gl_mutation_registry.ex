@@ -95,6 +95,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
       ingress_families: [
         :operator_demo,
         :assistant,
+        :financial_proposals,
         :live_view,
         :document_review_approval,
         :rest_api,
@@ -201,7 +202,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
       provenance_legacy_document_types: ["payment"],
       posting_policy: Backfill.Policies.PaymentPack,
       ingress_families: [
-        :assistant,
+        :financial_proposals,
         :live_view,
         :rest_api,
         :connector_sync,
@@ -617,7 +618,7 @@ defmodule Backfill.Provenance.GlMutationRegistry do
     ],
     public_helpers: [:validate, :to_resource_attrs],
     ingress_families: [
-      :assistant,
+      :financial_proposals,
       :live_view,
       :rest_api,
       :manual_journal,
@@ -937,15 +938,30 @@ defmodule Backfill.Provenance.GlMutationRegistry do
       status: :covered,
       production_disposition: :enabled,
       residual_action_disposition: :disabled,
+      covered_resource_actions: %{invoice: [:create]},
+      identity_source: "authenticated actor and persisted assistant turn command key",
+      reason: nil,
+      path_prefixes: ["apps/backfill_core/lib/backfill/assistant/commands.ex"]
+    },
+    %{
+      id: :financial_proposals,
+      surface: :ui,
+      status: :covered,
+      production_disposition: :enabled,
+      residual_action_disposition: :disabled,
       covered_resource_actions: %{
-        journal_entry: [:create, :update_draft, :post],
         invoice: [:create],
+        journal_entry: [:create, :update_draft, :post],
         payment: [:apply]
       },
       identity_source:
         "authenticated actor, persisted proposal command key, reviewed payload digest, and locked target revision",
       reason: nil,
-      path_prefixes: ["apps/backfill_core/lib/backfill/assistant/commands.ex"]
+      path_prefixes: [
+        "apps/backfill_core/lib/backfill/financial_proposals/invoice_import.ex",
+        "apps/backfill_core/lib/backfill/financial_proposals/journal.ex",
+        "apps/backfill_core/lib/backfill/financial_proposals/payment.ex"
+      ]
     },
     %{
       id: :synthetic_scenario,
@@ -1055,7 +1071,10 @@ defmodule Backfill.Provenance.GlMutationRegistry do
         "authenticated API actor plus strict Idempotency-Key or Plug.RequestId command identity for covered Invoice, Expense, Payment, BankTransfer, CreditMemo, Deposit, Manual JournalEntry, RefundReceipt, SalesReceipt, VendorBill, VendorCredit, and BillPayment commands",
       reason:
         "ordinary Invoice, Expense, Payment, BankTransfer, CreditMemo, Deposit, Manual JournalEntry, RefundReceipt, SalesReceipt, VendorBill, VendorCredit, and BillPayment REST mutations are covered; every other generated action row is explicitly disabled",
-      path_prefixes: ["apps/backfill_app/lib/backfill_web/controllers/api/"]
+      path_prefixes: [
+        "apps/backfill_app/lib/backfill_web/controllers/api/",
+        "apps/backfill_core/lib/backfill/inbound/finance/invoice_approval.ex"
+      ]
     },
     %{
       id: :connector_sync_expense,

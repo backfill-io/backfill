@@ -1,8 +1,8 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.Resources.Inbox.Task do
-  alias Backfill.Domains.Assistant, as: AssistantStore
-  alias Backfill.Domains.Ledger
+  alias Backfill.Domains.{Finance, Ledger}
+  alias Backfill.FinancialProposals
 
   @moduledoc """
   Ash resource for inbox tasks.
@@ -39,7 +39,26 @@ defmodule Backfill.Resources.Inbox.Task do
     authorizers: [Ash.Policy.Authorizer]
 
   use Backfill.ResourceRls
-  use Backfill.ResourcePolicy
+
+  use Backfill.ResourcePolicy,
+    write_actions: [
+      :create,
+      :update,
+      :destroy,
+      :start,
+      :resolve,
+      :auto_resolve,
+      :dismiss,
+      :snooze,
+      :unsnooze,
+      :reopen
+    ]
+
+  policies do
+    policy action(:stage_proposal) do
+      authorize_if({Backfill.FinancialProposals.Submitter, []})
+    end
+  end
 
   postgres do
     table("inbox_tasks")
@@ -52,7 +71,7 @@ defmodule Backfill.Resources.Inbox.Task do
   end
 
   attributes do
-    uuid_primary_key(:id)
+    uuid_primary_key(:id, writable?: true)
     attribute(:tenant_id, :uuid, allow_nil?: false)
 
     # Task identification
@@ -68,7 +87,8 @@ defmodule Backfill.Resources.Inbox.Task do
           :policy_failure,
           :document_review,
           :journal_entry_review,
-          :payment_review
+          :payment_review,
+          :invoice_import_review
         ]
       )
 
@@ -127,7 +147,15 @@ defmodule Backfill.Resources.Inbox.Task do
   actions do
     defaults([:read, :destroy])
 
+    create :stage_proposal do
+      accept([:id, :tenant_id, :task_type, :source_id, :title, :description, :metadata])
+      change(set_attribute(:source_type, "financial_proposal"))
+      validate(one_of(:task_type, [:invoice_import_review, :payment_review]))
+    end
+
     create :create do
+      primary?(true)
+
       accept([
         :tenant_id,
         :task_type,
@@ -159,8 +187,8 @@ defmodule Backfill.Resources.Inbox.Task do
                 actor: context.actor
               )
 
-            :payment_review ->
-              AssistantStore.get_proposal(changeset.data.source_id,
+            type when type in [:payment_review, :invoice_import_review] ->
+              Finance.get_proposal(changeset.data.source_id,
                 tenant: changeset.data.tenant_id,
                 actor: context.actor
               )
@@ -178,6 +206,15 @@ defmodule Backfill.Resources.Inbox.Task do
 
           {:payment_review, {:ok, %{kind: :payment, status: :complete}}} ->
             changeset
+
+          {:invoice_import_review, {:ok, %{kind: :invoice_import, status: :complete}}} ->
+            changeset
+
+          {:invoice_import_review, _} ->
+            Ash.Changeset.add_error(changeset,
+              field: :status,
+              message: "review and import the invoice before resolving this task"
+            )
 
           {type, _} ->
             message =
@@ -228,6 +265,7 @@ defmodule Backfill.Resources.Inbox.Task do
     end
 
     update :dismiss do
+      change(fn changeset, context -> sync_proposal(changeset, context.actor, :dismissed) end)
       require_atomic?(false)
       accept([:resolution_notes])
       argument(:resolved_by_id, :uuid)
@@ -276,6 +314,8 @@ defmodule Backfill.Resources.Inbox.Task do
     end
 
     update :reopen do
+      require_atomic?(false)
+      change(fn changeset, context -> sync_proposal(changeset, context.actor, :draft) end)
       change(set_attribute(:status, :open))
       change(set_attribute(:resolved_at, nil))
       change(set_attribute(:resolved_by_id, nil))
@@ -335,5 +375,44 @@ defmodule Backfill.Resources.Inbox.Task do
       :boolean,
       expr(status == :snoozed and snoozed_until <= ^DateTime.utc_now())
     )
+  end
+
+  defp sync_proposal(
+         %{data: %{task_type: type, metadata: %{"proposal_id" => id}}} = changeset,
+         actor,
+         status
+       )
+       when type in [:journal_entry_review, :payment_review, :invoice_import_review] do
+    changeset
+    |> Ash.Changeset.before_action(fn changeset ->
+      case FinancialProposals.transition_task(actor, changeset.data, status) do
+        {:ok, _} ->
+          changeset
+
+        {:error, _} ->
+          Ash.Changeset.add_error(changeset,
+            field: :status,
+            message: "proposal is no longer available for review"
+          )
+      end
+    end)
+    |> notify_transition(actor, id)
+  end
+
+  defp sync_proposal(changeset, _actor, _status), do: changeset
+
+  # The enclosing operator edit owns the commit and notification.
+  defp notify_transition(changeset, %{bookkeeping_operation: :workspace_dismiss}, _),
+    do: changeset
+
+  defp notify_transition(changeset, actor, id) do
+    Ash.Changeset.after_transaction(changeset, fn _changeset, result ->
+      with {:ok, _} <- result,
+           {:ok, proposal} <- Finance.get_proposal(id, tenant: actor.tenant.id, actor: actor) do
+        FinancialProposals.notify(actor, proposal)
+      end
+
+      result
+    end)
   end
 end

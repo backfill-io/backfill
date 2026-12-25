@@ -6,7 +6,15 @@ defmodule BackfillWeb.ReportsLive.Components do
   """
   use BackfillWeb, :html
 
+  alias Backfill.Cldr.Number, as: CldrNumber
+  alias Backfill.Documents.RecordDisplay
+  alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.Reports.ReportPeriod
+  alias Backfill.Ledger.UnresolvedCurrencyError
+  alias Backfill.Permissions
+  alias BackfillWeb.Helpers.Formatting
+
+  @notice_entries 3
 
   def node_own_amount(node), do: Map.get(node, :amount, Map.get(node, :balance, Decimal.new(0)))
 
@@ -55,6 +63,113 @@ defmodule BackfillWeb.ReportsLive.Components do
   defp maybe_put_dimension(map, _key, ""), do: map
 
   defp maybe_put_dimension(map, key, value), do: Map.put(map, key, value)
+
+  @doc "Loads a report, or explains that entries without a currency block its totals."
+  def load_totals(socket, empty, load) do
+    socket |> load.() |> assign(:currency_notice, nil)
+  rescue
+    error in UnresolvedCurrencyError ->
+      socket
+      |> assign(empty)
+      |> assign(:currency_notice, currency_notice_for(error, socket.assigns[:actor]))
+  end
+
+  # Names the entries that block the report, for people who can open the ledger.
+  defp currency_notice_for(error, actor) do
+    params =
+      for {key, %Date{} = date} <- [from: error.start_date, to: error.end_date],
+          into: %{currency_status: "unresolved"},
+          do: {key, Date.to_iso8601(date)}
+
+    params = if error.account_id, do: Map.put(params, :account, error.account_id), else: params
+    readable? = Permissions.permitted_in_tenant?(actor, error.tenant_id, "finance:read")
+
+    entries =
+      if readable? do
+        filters = %{
+          date_from: params[:from],
+          date_to: params[:to],
+          account_filter: error.account_id,
+          status_filter: nil,
+          currency_status: "unresolved",
+          sort_by: :entry_date,
+          sort_order: :asc,
+          page: 1
+        }
+
+        {entries, _count} = Explorer.entries(error.tenant_id, actor, filters, @notice_entries)
+        entries
+      else
+        []
+      end
+
+    %{entry_count: error.entry_count, params: params, entries: entries, readable?: readable?}
+  end
+
+  attr(:notice, :map, default: nil)
+  attr(:subject, :string, default: "This report")
+
+  @doc "Explains why totals are on hold and links to the exact entries to fix."
+  def currency_notice(assigns) do
+    ~H"""
+    <section :if={@notice} id="report-currency-notice" role="alert"
+      class="mx-auto max-w-3xl space-y-4 rounded-xl border border-warning/50 bg-base-100 p-5 text-sm shadow-sm">
+      <div class="flex gap-3">
+        <.icon name="hero-exclamation-triangle" class="mt-0.5 size-5 shrink-0 text-warning" />
+        <div class="space-y-1">
+          <h2 class="text-base font-semibold text-base-content">
+            {@notice.entry_count} journal {if @notice.entry_count == 1, do: "entry has", else: "entries have"} no currency
+          </h2>
+          <p class="text-base-content/80">
+            {@subject} is on hold because Backfill can’t add {if @notice.entry_count == 1,
+              do: "this entry",
+              else: "these entries"} to the totals until {if @notice.entry_count == 1, do: "its", else: "their"} currency is confirmed.
+          </p>
+        </div>
+      </div>
+      <ul :if={@notice.entries != []} class="divide-y divide-neutral rounded-lg border border-neutral">
+        <li :for={entry <- @notice.entries}>
+          <.link navigate={~p"/ledger/entries/#{entry.id}?#{@notice.params}"} id={"currency-entry-#{entry.id}"}
+            class="flex items-center gap-4 px-4 py-3 hover:bg-base-200">
+            <span class="w-24 shrink-0 text-base-content/70">{Formatting.format_date(entry.entry_date)}</span>
+            <span class="min-w-0 flex-1 truncate font-medium text-base-content">
+              {[RecordDisplay.number(entry), entry.memo] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join(" · ") |> then(&if &1 == "", do: "Journal entry", else: &1)}
+            </span>
+            <span class="tabular-nums text-base-content">{saved_total(entry)}</span>
+            <.icon name="hero-chevron-right" class="size-4 shrink-0 text-base-content/50" />
+          </.link>
+        </li>
+      </ul>
+      <.link :if={@notice.readable?} id="review-currency-entries" navigate={review_path(@notice)} class="btn btn-primary btn-sm">
+        {if @notice.entry_count == 1, do: "Review this entry", else: "Review all #{@notice.entry_count} entries"}
+      </.link>
+      <p :if={!@notice.readable?} class="text-base-content/70">
+        Ask someone with access to the ledger to review {if @notice.entry_count == 1, do: "it", else: "them"}.
+      </p>
+    </section>
+    """
+  end
+
+  defp review_path(%{entry_count: 1, entries: [entry], params: params}),
+    do: ~p"/ledger/entries/#{entry.id}?#{params}"
+
+  defp review_path(%{params: params}), do: ~p"/ledger?#{params}"
+
+  defp saved_total(entry) do
+    entry.lines
+    |> Enum.map(&(&1.debit_amount || Decimal.new(0)))
+    |> Enum.reduce(Decimal.new(0), &Decimal.add/2)
+    |> saved_amount()
+  end
+
+  @doc """
+  Shows an amount whose currency is unknown. No currency is implied, and every
+  saved digit stays visible because currencies differ in how many they use.
+  """
+  def saved_amount(%Decimal{} = amount) do
+    digits = amount |> Decimal.normalize() |> Decimal.scale() |> max(2)
+    CldrNumber.to_string!(amount, format: :standard, fractional_digits: digits)
+  end
 
   @doc "Keeps legacy cash-basis links explicit about the supported accrual report."
   def assign_accounting_method(socket, params) do
@@ -206,10 +321,10 @@ defmodule BackfillWeb.ReportsLive.Components do
   defp filter_params(preset, method, year) do
     %{}
     |> then(fn p ->
-      if preset not in [nil, "this_month"], do: Map.put(p, :preset, preset), else: p
+      if preset in [nil, "this_month"], do: p, else: Map.put(p, :preset, preset)
     end)
     |> then(fn p ->
-      if method not in [nil, "accrual"], do: Map.put(p, :method, method), else: p
+      if method in [nil, "accrual"], do: p, else: Map.put(p, :method, method)
     end)
     |> then(fn p ->
       if year, do: Map.put(p, :year, year), else: p

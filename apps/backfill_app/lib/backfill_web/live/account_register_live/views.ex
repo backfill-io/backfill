@@ -17,6 +17,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
   alias BackfillWeb.Components.ListPage.Layout
   alias BackfillWeb.Components.ListPage.SavedViews
   alias BackfillWeb.Helpers.Formatting
+  alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
   # ============================================================================
   # Main Page View
@@ -165,7 +166,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
       </div>
 
-      <%= if @account && @register do %>
+      <%= if @account && (@register || @currency_notice) do %>
         <%= if @books_closed_through do %>
           <div class="px-6 py-2 border-b border-warning/30 bg-warning/10 text-sm text-warning flex items-center gap-2">
             <.icon name="hero-lock-closed" class="size-4" />
@@ -199,13 +200,17 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
               ]}
             />
           </form>
-          <div class="text-sm text-base-content/60 pb-2">
+          <div :if={@register} class="text-sm text-base-content/60 pb-2">
             Page {@register.page} of {@register.total_pages}
           </div>
         </div>
 
+        <div :if={@currency_notice} class="p-6">
+          <ReportComponents.currency_notice notice={@currency_notice} subject="This register" />
+        </div>
+
         <%!-- Transactions Table --%>
-        <div class="flex-1 overflow-auto">
+        <div :if={@register} class="flex-1 overflow-auto">
           <section
             :if={@reconciliation && (@carried_page.entries != [] or @carried_page.number > 1)}
             id="earlier-outstanding"
@@ -336,7 +341,7 @@ defmodule BackfillWeb.AccountRegisterLive.Views do
         </div>
 
         <%!-- Pagination --%>
-        <%= if @register.total_pages > 1 do %>
+        <%= if @register && @register.total_pages > 1 do %>
           <Layout.pagination
             page={@register.page}
             total_pages={@register.total_pages}

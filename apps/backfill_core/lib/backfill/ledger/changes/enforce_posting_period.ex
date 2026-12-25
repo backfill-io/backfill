@@ -106,6 +106,10 @@ defmodule Backfill.Ledger.Changes.EnforcePostingPeriod do
 
   defp settings_reader(%{actor: actor}, tenant_id) do
     cond do
+      Backfill.BookkeepingAccess.active?(actor, :journal_create) and
+          Permissions.permitted_in_tenant?(actor, tenant_id, "finance:read") ->
+        {:ok, actor}
+
       not Permissions.permitted_in_tenant?(actor, tenant_id, "ledger:write") ->
         {:error, Forbidden.exception([])}
 

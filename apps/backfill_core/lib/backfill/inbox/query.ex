@@ -16,7 +16,7 @@ defmodule Backfill.Inbox.Query do
   @categories %{
     transactions: [:uncategorized_transaction, :needs_account, :bank_amount_change],
     document_review: [:document_review],
-    drafts: [:journal_entry_review, :payment_review],
+    drafts: [:journal_entry_review, :payment_review, :invoice_import_review],
     errors: [:import_error, :policy_failure]
   }
   @statuses %{open: [:open, :in_progress], resolved: [:resolved], dismissed: [:dismissed]}
@@ -78,6 +78,8 @@ defmodule Backfill.Inbox.Query do
       title: t.title,
       description: t.description,
       transaction_type: type(^nil, :string),
+      origin: fragment("?->>'origin'", t.metadata),
+      batch_id: fragment("?->>'batch_id'", t.metadata),
       workflow: fragment("?->>'workflow'", t.metadata),
       document_type: fragment("?->>'document_type'", t.metadata)
     })
@@ -108,6 +110,8 @@ defmodule Backfill.Inbox.Query do
     |> select_merge(^%{description: transaction_description(surface)})
     |> select_merge([t], %{
       transaction_type: t.transaction_type,
+      origin: type(^nil, :string),
+      batch_id: type(^nil, :string),
       workflow: type(^nil, :string),
       document_type: type(^nil, :string)
     })
@@ -241,7 +245,8 @@ defmodule Backfill.Inbox.Query do
     dynamic(
       [i],
       fragment("strpos(lower(?), lower(?)) > 0", i.title, ^text) or
-        fragment("strpos(lower(?), lower(?)) > 0", i.description, ^text)
+        fragment("strpos(lower(?), lower(?)) > 0", i.description, ^text) or
+        fragment("strpos(lower(?), lower(?)) > 0", i.batch_id, ^text)
     )
   end
 

@@ -190,8 +190,14 @@ defmodule BackfillWeb.DashboardLiveTest do
              )
 
       assert has_element?(view, "#currency-unavailable-banner")
-      assert html =~ "1 journal entry needs currency classification"
-      assert has_element?(view, "#currency-unavailable-banner a[href='/ledger']", "Review ledger")
+      assert html =~ "1 journal entry needs a currency"
+
+      assert has_element?(
+               view,
+               "#currency-unavailable-banner a[href*='currency_status=unresolved']",
+               "Review entries"
+             )
+
       assert html =~ "Receivables"
       assert html =~ "Payables"
       assert html =~ "Needs review"

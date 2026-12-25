@@ -54,6 +54,11 @@ defmodule Backfill.Domains.Import do
     end
 
     resource Backfill.Resources.Upload do
+      define(:stage_proposal_evidence,
+        action: :stage_proposal_evidence,
+        default_options: [authorize?: true]
+      )
+
       define(:create_upload, action: :create)
       define(:get_upload, action: :read, get_by: [:id])
       define(:mark_upload_uploaded, action: :mark_uploaded)

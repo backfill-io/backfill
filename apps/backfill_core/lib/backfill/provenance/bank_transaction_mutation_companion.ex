@@ -305,9 +305,11 @@ defmodule Backfill.Provenance.BankTransactionMutationCompanion do
            lock_bank_account(companion.tenant_id, transaction.bank_account_id),
          :ok <- validate_read(bank_account_read(bank_account), state["bank_account_read"]),
          :ok <- lock_and_validate_accounts(companion.tenant_id, state["account_reads"]),
+         # Payment applications take invoice rows before their version locks,
+         # matching direct receipts, deposit approvals and Workspace execution.
+         {:ok, inner_state} <- prepare_inner(companion, context, claim),
          :ok <- lock_and_validate_resource_heads(companion.tenant_id, state["resource_heads"]),
-         {:ok, edge} <- prepare_edge(companion, transaction),
-         {:ok, inner_state} <- prepare_inner(companion, context, claim) do
+         {:ok, edge} <- prepare_edge(companion, transaction) do
       {:ok,
        %{
          actor: Keyword.get(opts, :actor),

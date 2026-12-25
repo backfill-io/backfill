@@ -23,6 +23,7 @@ defmodule BackfillWeb.InboxLive do
 
   alias Backfill.Resources.Finance.Customer
   alias BackfillWeb.Components.LineItemsColumns
+  alias BackfillWeb.Components.LineItemsEditor
   alias BackfillWeb.Components.ListPage.BulkActionBar
   alias BackfillWeb.Components.ListPage.DataTable
   alias BackfillWeb.Components.ListPage.DetailPane
@@ -30,6 +31,7 @@ defmodule BackfillWeb.InboxLive do
   alias BackfillWeb.Components.PartyCreatorPane
   alias BackfillWeb.InboxLive.CategorizationHandlers
   alias BackfillWeb.InboxLive.DocumentReviewHandlers
+  alias BackfillWeb.InboxLive.ProposalReview
   alias BackfillWeb.InboxLive.TaskActions
   alias BackfillWeb.InboxLive.TaskFiltering
   alias BackfillWeb.InboxLive.Views
@@ -68,9 +70,10 @@ defmodule BackfillWeb.InboxLive do
      |> assign(:search, "")
      # Selection
      |> assign(:selected_id, nil)
-     |> assign(:selected_ids, MapSet.new())
-     |> assign(:selected_retry_blocked_ids, MapSet.new())
+     |> TaskActions.clear_selection()
+     |> stream(:proposal_previews, [])
      |> assign(:detail, nil)
+     |> assign(:open_proposal, nil)
      |> assign(:detail_source, nil)
      |> assign(:detail_quarantine, nil)
      |> assign(:resubmit_editor_open, false)
@@ -141,6 +144,9 @@ defmodule BackfillWeb.InboxLive do
           if socket.assigns.selected_id == params["id"],
             do: socket,
             else: TaskActions.select_task(socket, params["id"])
+
+        :proposal ->
+          TaskActions.select_proposal(socket, params["id"])
       end
 
     {:noreply, socket}
@@ -158,15 +164,15 @@ defmodule BackfillWeb.InboxLive do
     assigns =
       assigns
       |> assign(:columns, columns)
-      |> assign(:bulk_actions, bulk_actions(assigns.selected_retry_blocked_ids))
+      |> assign(:bulk_actions, bulk_actions(assigns))
 
     ~H"""
     <div id="assistant-page-context" phx-hook="AssistantContext" data-assistant-context data-type={if @detail_source == :bank_transaction, do: "bank_transaction", else: "inbox_task"} data-id={@detail && @detail.id || ""}></div>
     <ListPageLayout.list_page_layout
-      title={@page_title}
+      title="Finance Inbox"
       total_count={@total_count}
       selected_count={MapSet.size(@selected_ids)}
-      show_detail={@detail != nil}
+      show_detail={@detail != nil or @open_proposal != nil}
       page={@page}
       total_pages={@total_pages}
       per_page={@per_page}
@@ -203,7 +209,7 @@ defmodule BackfillWeb.InboxLive do
             count={Map.get(@counts_by_type, :document_review, 0)}
             active={@type_filter == "document_review"}
           />
-          <Views.type_tab type="drafts" label="Drafts" count={Map.get(@counts_by_type, :drafts, 0)} active={@type_filter == "drafts"} />
+          <Views.type_tab type="drafts" label="Proposals" count={Map.get(@counts_by_type, :drafts, 0)} active={@type_filter == "drafts"} />
           <Views.type_tab
             type="errors"
             label="Errors"
@@ -241,7 +247,7 @@ defmodule BackfillWeb.InboxLive do
                   type="text"
                   name="search"
                   value={@search}
-                  placeholder="Search tasks..."
+                  placeholder="Search tasks or batch IDs..."
                   phx-debounce="300"
                   class="w-64 pl-9 pr-3 py-2 text-sm border border-neutral rounded-lg bg-base-100 focus:ring-2 focus:ring-primary focus:border-primary"
                 />
@@ -265,7 +271,7 @@ defmodule BackfillWeb.InboxLive do
           sort_field={@sort_field}
           sort_dir={@sort_dir}
           sort_event="sort_change"
-          show_detail={@detail != nil}
+          show_detail={@detail != nil or @open_proposal != nil}
           row_click_event="select_record"
           toggle_select_event="toggle_select"
           select_all_event="select_all"
@@ -290,6 +296,9 @@ defmodule BackfillWeb.InboxLive do
                     {item.description}
                   </span>
                 <% end %>
+                <span :if={item.origin == "api"} class="text-xs text-primary truncate max-w-md">
+                  API submission<span :if={item.batch_id}> · Batch {item.batch_id}</span>
+                </span>
               </div>
             </td>
             <td class="px-4 py-3">
@@ -304,6 +313,7 @@ defmodule BackfillWeb.InboxLive do
           <DetailPane.detail_pane
             id="inbox-detail-pane"
             title={Views.detail_title(@detail, @detail_source)}
+            split={@detail_source == :inbox_task and Views.proposal?(@detail)}
             breadcrumbs={[{"Inbox", @inbox_path}]}
             expanded={@detail_expanded}
             on_toggle_expand="toggle_detail_expand"
@@ -315,12 +325,23 @@ defmodule BackfillWeb.InboxLive do
             <:actions>
               <Views.detail_actions {assigns} />
             </:actions>
-            <:footer :if={@detail_source != :bank_transaction}>
+            <:footer :if={@detail_source != :bank_transaction and Views.footer?(@detail)}>
               <Views.detail_footer {assigns} />
             </:footer>
             <Views.detail_content {assigns} />
           </DetailPane.detail_pane>
         <% end %>
+        <DetailPane.detail_pane
+          :if={@open_proposal}
+          id="inbox-detail-pane"
+          title="Review proposal"
+          split
+          breadcrumbs={[{"Inbox", @inbox_path}]}
+          expanded={@detail_expanded}
+          on_toggle_expand="toggle_detail_expand"
+        >
+          <Views.proposal_review proposal_id={@open_proposal.id} actor={@actor} />
+        </DetailPane.detail_pane>
       </:detail>
 
       <:bulk_actions>
@@ -330,6 +351,8 @@ defmodule BackfillWeb.InboxLive do
         />
       </:bulk_actions>
     </ListPageLayout.list_page_layout>
+
+    <ProposalReview.dialog :if={@proposal_review} review={@proposal_review} previews={@streams.proposal_previews} />
 
     <.live_component
       module={PartyCreatorPane}
@@ -390,7 +413,19 @@ defmodule BackfillWeb.InboxLive do
     """
   end
 
-  defp bulk_actions(selected_retry_blocked_ids) do
+  defp bulk_actions(%{selected_ids: ids, selected_proposal_ids: ids}) do
+    [
+      %{
+        id: :review,
+        label: "Review selected",
+        icon: "hero-document-magnifying-glass",
+        event: "review_selected"
+      },
+      %{id: :dismiss, label: "Dismiss", icon: "hero-x-mark", event: "bulk_dismiss"}
+    ]
+  end
+
+  defp bulk_actions(%{selected_retry_blocked_ids: selected_retry_blocked_ids}) do
     actions = [
       %{id: :resolve, label: "Resolve", icon: "hero-check", event: "bulk_resolve"},
       %{id: :dismiss, label: "Dismiss", icon: "hero-x-mark", event: "bulk_dismiss"}
@@ -465,6 +500,19 @@ defmodule BackfillWeb.InboxLive do
 
   @impl true
   def handle_event("clear_selection", _, socket), do: TaskActions.handle_clear_selection(socket)
+
+  @impl true
+  def handle_event("review_selected", _, socket), do: ProposalReview.open(socket)
+
+  @impl true
+  def handle_event("leave_open", params, socket), do: ProposalReview.leave_open(socket, params)
+
+  @impl true
+  def handle_event("approve_selected", params, socket), do: ProposalReview.approve(socket, params)
+
+  @impl true
+  def handle_event("close_proposal_review", _, socket),
+    do: {:noreply, assign(socket, :proposal_review, nil)}
 
   @impl true
   def handle_event("resolve", params, socket), do: TaskActions.handle_resolve(params, socket)
@@ -668,17 +716,8 @@ defmodule BackfillWeb.InboxLive do
 
         if item do
           line_items =
-            List.update_at(socket.assigns.line_items, index, fn line ->
-              line
-              |> Map.put("item_id", item.id)
-              |> Map.put("account_id", item.revenue_account_id)
-              |> then(fn l ->
-                if (l["description"] || "") == "",
-                  do: Map.put(l, "description", item.description || item.name),
-                  else: l
-              end)
-            end)
-            |> BackfillWeb.Components.LineItemsEditor.ensure_trailing_empty_line()
+            List.update_at(socket.assigns.line_items, index, &set_line_item(&1, item))
+            |> LineItemsEditor.ensure_trailing_empty_line()
 
           assign(socket, :line_items, line_items)
         else
@@ -721,7 +760,7 @@ defmodule BackfillWeb.InboxLive do
   end
 
   @impl true
-  def handle_info({:assistant_proposal_updated, proposal}, socket) do
+  def handle_info({:financial_proposal_updated, proposal}, socket) do
     socket = TaskFiltering.load_tasks(socket)
 
     socket =
@@ -756,6 +795,14 @@ defmodule BackfillWeb.InboxLive do
   @impl true
   def handle_info({:task_created, _task}, socket) do
     {:noreply, TaskFiltering.load_tasks(socket)}
+  end
+
+  defp set_line_item(line, item) do
+    line = line |> Map.put("item_id", item.id) |> Map.put("account_id", item.revenue_account_id)
+
+    if (line["description"] || "") == "",
+      do: Map.put(line, "description", item.description || item.name),
+      else: line
   end
 
   defp load_document_review_customers(socket) do

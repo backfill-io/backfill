@@ -16,7 +16,7 @@ defmodule Backfill.Accounts do
   alias Backfill.Privacy.Deletion
   alias Backfill.Repo
 
-  alias Backfill.Accounts.User
+  alias Backfill.Accounts.{OperatorSession, User}
   alias Backfill.Resources.TenantUser
 
   ## Database getters
@@ -363,9 +363,12 @@ defmodule Backfill.Accounts do
   Updates a user's TOTP (MFA) enabled status.
   """
   def update_user_totp_status(%User{} = user, enabled) when is_boolean(enabled) do
-    user
-    |> User.totp_changeset(enabled)
-    |> Repo.update()
+    Repo.transact(fn ->
+      with {:ok, updated} <- user |> User.totp_changeset(enabled) |> Repo.update() do
+        OperatorSession.revoke_on_mfa_change(user, updated)
+        {:ok, updated}
+      end
+    end)
   end
 
   @doc """
@@ -391,13 +394,18 @@ defmodule Backfill.Accounts do
   Returns {:ok, user} on success, {:error, reason} on failure.
   """
   def delete_user_account(%User{} = user) do
-    tenant_users =
-      case list_tenant_users_for_user(user.id) do
-        {:ok, list} -> list
-        list when is_list(list) -> list
-      end
-
     Repo.transact(fn ->
+      # Wait for private workspace writes before collecting their files and
+      # prevent new writes throughout the cleanup of every company.
+      owner = Repo.one(from(u in User, where: u.id == ^user.id, select: u.id, lock: "FOR UPDATE"))
+      if is_nil(owner), do: Repo.rollback(:not_found)
+
+      tenant_users =
+        case list_tenant_users_for_user(user.id) do
+          {:ok, list} -> list
+          list when is_list(list) -> list
+        end
+
       Deletion.delete_private_user_data(user.id)
       Enum.each(tenant_users, &remove_account_membership(user, &1))
 

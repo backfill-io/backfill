@@ -158,6 +158,20 @@ defmodule Backfill.Ledger.Queries.CustomerBalanceTest do
       assert Decimal.equal?(result.net_balance, Decimal.new("500.00"))
     end
 
+    test "only approved credit memos are available to offset receivables", %{
+      tenant: tenant,
+      customer: customer
+    } do
+      create_invoice!(tenant, "open", Decimal.new(100), customer.id)
+
+      for status <- ~w(draft pending_approval rejected) do
+        create_credit_memo!(tenant, customer, Decimal.new(30), status)
+      end
+
+      assert CustomerBalance.unapplied_credits(tenant.id, customer.id) == []
+      assert Decimal.eq?(CustomerBalance.balance(tenant.id, customer.id).net_balance, 100)
+    end
+
     test "excludes void credit memos from unapplied credits", %{
       tenant: tenant,
       customer: customer

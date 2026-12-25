@@ -8,6 +8,15 @@ defmodule BackfillWeb.Api.BankAccounts.ControllerTest do
   alias Backfill.Domains.Banking
   alias Backfill.Resources.Finance.BankAccount
 
+  test "finance read alone does not grant linked bank account access" do
+    client = api_client_fixture(%{scopes: ["finance:read"]})
+
+    for path <- ["/v1/bank/accounts", "/v1/bank/accounts/#{Ecto.UUID.generate()}"] do
+      assert %{"code" => "forbidden"} =
+               build_conn() |> bearer_auth(client) |> get(path) |> json_response(403)
+    end
+  end
+
   describe "GET /v1/bank/accounts" do
     test "returns empty list when no accounts", %{conn: conn} do
       client = api_client_fixture()

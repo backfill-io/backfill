@@ -117,6 +117,7 @@ defmodule Backfill.Release do
     IO.puts("Release preflight passed.")
   end
 
+  @doc "Reverts the first unwanted migration and every later one, including the given version."
   def rollback(repo, version) do
     load_app()
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))

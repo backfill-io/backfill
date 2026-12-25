@@ -475,6 +475,22 @@ defmodule Backfill.Provenance.Adapters.Payment do
   defp dependency_query(_resource, _tenant_id, _payload, _reference),
     do: raise(ArgumentError, "payment dependency reference is invalid")
 
+  @doc "Resolve invoice targets for ordered settlement locking before dependency authentication."
+  def invoice_dependency_ids(tenant_id, payload) do
+    Enum.flat_map(invoice_references(payload), fn reference ->
+      case Ecto.UUID.cast(reference) do
+        {:ok, id} ->
+          [id]
+
+        :error ->
+          Invoice
+          |> dependency_query(tenant_id, payload, reference)
+          |> select([invoice], invoice.id)
+          |> Repo.all()
+      end
+    end)
+  end
+
   defp invoice_references(payload) do
     allocation_refs =
       payload

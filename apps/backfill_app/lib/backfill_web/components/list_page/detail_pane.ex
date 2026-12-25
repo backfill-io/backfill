@@ -48,6 +48,7 @@ defmodule BackfillWeb.Components.ListPage.DetailPane do
   attr(:class, :string, default: nil, doc: "Additional CSS classes")
   attr(:id, :string, default: "detail-pane", doc: "Element ID for animations")
   attr(:wide, :boolean, default: false, doc: "Use wider pane for forms with line items")
+  attr(:split, :boolean, default: false, doc: "Keep the list in view beside the pane")
   attr(:expanded, :boolean, default: false, doc: "Whether the pane is expanded to full width")
   attr(:on_toggle_expand, :string, default: nil, doc: "Event name for expand/minimize toggle")
 
@@ -67,6 +68,7 @@ defmodule BackfillWeb.Components.ListPage.DetailPane do
       phx-hook="DetailPane"
       data-expanded={to_string(@expanded)}
       data-wide={to_string(@wide)}
+      data-split={to_string(@split)}
       data-on-click-away={!@expanded && hide_detail(@id, @on_close)}
       class={
         [

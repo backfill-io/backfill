@@ -1,23 +1,32 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
-defmodule BackfillWeb.Assistant.ReviewComponent do
-  @moduledoc "Shared draft editor and approval controls for review surfaces."
+defmodule BackfillWeb.FinancialProposals.ReviewComponent do
+  @moduledoc "Shared proposal editor and approval controls for review surfaces."
   use BackfillWeb, :live_component
-  alias Backfill.Assistant
-  alias Backfill.Assistant.Commands
-  alias Backfill.Domains.Assistant, as: Store
+
   alias Backfill.Domains.Ledger
-  alias BackfillWeb.AssistantCards
+  alias Backfill.FinancialProposals
+  alias BackfillWeb.FinancialProposals.{Cards, Details}
   alias BackfillWeb.Helpers.DimensionLoader
 
+  defguardp editable_journal?(proposal, batch_only)
+            when proposal.kind == :journal_entry and proposal.status == :draft and not batch_only
+
   @impl true
-  def update(%{selection: {event, %{id: value, transaction_id: index}}}, socket) do
+  def update(%{selection: {event, %{id: value, transaction_id: index}}}, socket)
+      when editable_journal?(socket.assigns.proposal, socket.assigns.batch_only) do
     lines =
-      List.update_at(
-        socket.assigns.form.params["lines"],
-        String.to_integer(index),
-        &update_line_selection(&1, event, value)
-      )
+      case line_index(index) do
+        nil ->
+          socket.assigns.form.params["lines"]
+
+        index ->
+          List.update_at(
+            socket.assigns.form.params["lines"],
+            index,
+            &update_line_selection(&1, event, value)
+          )
+      end
 
     {:ok,
      assign(
@@ -27,11 +36,12 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
      )}
   end
 
+  def update(%{selection: _}, socket), do: {:ok, socket}
+
   def update(assigns, socket) do
     socket =
       socket
       |> assign(assigns)
-      |> assign_new(:inline_footer, fn -> true end)
       |> assign_new(:classes, fn -> [] end)
       |> assign_new(:locations, fn -> [] end)
       |> assign_new(:proposal, fn -> nil end)
@@ -40,9 +50,9 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
       |> assign_new(:form, fn -> to_form(%{}, as: :entry) end)
 
     if connected?(socket) and is_nil(socket.assigns.proposal) do
-      with {:ok, proposal} <-
-             Store.get_proposal(assigns.proposal_id, Assistant.opts(assigns.actor)),
-           {:ok, accounts} <- Ledger.list_canonical_accounts(Assistant.opts(assigns.actor)) do
+      with {:ok, proposal} <- FinancialProposals.get(assigns.actor, assigns.proposal_id),
+           {:ok, accounts} <-
+             Ledger.list_canonical_accounts(FinancialProposals.opts(assigns.actor)) do
         {classes, locations} =
           DimensionLoader.load_classes_and_locations(assigns.actor.tenant,
             actor: assigns.actor
@@ -53,10 +63,15 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
          |> assign(:classes, classes)
          |> assign(:locations, locations)
          |> assign(:proposal, proposal)
+         |> assign(
+           :batch_only,
+           proposal.status == :draft and
+             FinancialProposals.batch_review_required?(assigns.actor, [proposal])
+         )
          |> assign(:accounts, accounts)
          |> assign(:form, to_form(proposal.payload, as: :entry))}
       else
-        _ -> {:ok, assign(socket, :error, "Draft unavailable.")}
+        _ -> {:ok, assign(socket, :error, "Proposal unavailable.")}
       end
     else
       {:ok, socket}
@@ -69,7 +84,7 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
     <div id={@id} class="min-w-0">
       <p :if={@error} role="alert" class="px-6 py-4 text-sm text-error">{@error}</p>
       <%= if @proposal do %>
-        <%= if @proposal.kind == :journal_entry and @proposal.status == :draft do %>
+        <%= if editable_journal?(@proposal, @batch_only) do %>
           <BackfillWeb.LedgerExplorerLive.Views.entry_inline_form
             panel_mode={:edit} form_id="journal-draft-editor" event_target={@myself}
             select_recipient={{__MODULE__, @id}} recover_event="validate_form"
@@ -78,30 +93,32 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
             form_lines={Enum.map(@form.params["lines"], &Map.put(&1, "memo", &1["description"] || ""))}
             form_errors={%{}} accounts={@accounts} classes={@classes} locations={@locations}
             books_closed_through={@actor.tenant.books_closed_through} />
-          <div :if={@inline_footer} class="border-t border-neutral bg-base-100 px-4 py-3">
-            <BackfillWeb.Components.ListPage.DetailPaneFooter.detail_pane_footer
-              form_id="journal-draft-editor" cancel_path="/inbox" save_label="Save Draft" save_close_label="Post Entry" />
+          <div class="mx-6 mb-4">
+            <Cards.evidence proposal={@proposal} />
           </div>
         <% else %>
-          <div class="px-6 py-4">
-            <AssistantCards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} />
+          <Details.details :if={@proposal.kind in [:payment, :invoice_import, :bank_deposit, :bank_category]}
+            proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} batch_only={@batch_only} />
+          <div :if={@proposal.kind not in [:payment, :invoice_import, :bank_deposit, :bank_category]} class="px-6 py-4">
+            <Cards.card proposal={@proposal} accounts={Map.new(@accounts, &{&1.id, &1.name})} target={@myself} show_links={false} batch_only={@batch_only} />
           </div>
         <% end %>
-        <section :if={(@proposal.evidence["attachments"] || []) != []} class="mx-6 mb-4 bg-base-200/30 rounded-lg border border-neutral p-4 space-y-3">
-          <h2 class="text-sm font-medium text-base-content">Source files</h2>
-          <.link :for={attachment <- @proposal.evidence["attachments"] || []}
-            href={"/assistant/evidence/#{@proposal.id}/#{attachment["id"]}"} class="flex items-center gap-2 text-sm text-primary hover:underline">
-            <.icon name="hero-paper-clip" class="size-4" />{attachment["filename"]}
-          </.link>
-        </section>
       <% else %>
-        <p :if={!@error} role="status" class="px-6 py-4 text-sm text-base-content/60">Loading draft…</p>
+        <p :if={!@error} role="status" class="px-6 py-4 text-sm text-base-content/60">Loading proposal…</p>
       <% end %>
     </div>
     """
   end
 
   @impl true
+  def handle_event(_event, _params, %{assigns: %{proposal: proposal}} = socket)
+      when is_nil(proposal) or proposal.status != :draft, do: {:noreply, socket}
+
+  def handle_event(event, _params, socket)
+      when event in ~w(validate_form add_line remove_line save_entry) and
+             not editable_journal?(socket.assigns.proposal, socket.assigns.batch_only),
+      do: {:noreply, socket}
+
   def handle_event("validate_form", params, socket),
     do:
       {:noreply, assign(socket, :form, to_form(journal_form_payload(params, socket), as: :entry))}
@@ -121,8 +138,8 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
   def handle_event("remove_line", %{"index" => index}, socket) do
     params = socket.assigns.form.params
 
-    case Integer.parse(index) do
-      {index, ""} when index >= 0 ->
+    case line_index(index) do
+      index when is_integer(index) ->
         lines = params["lines"]
 
         params =
@@ -142,7 +159,7 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
     payload = journal_form_payload(params, socket)
     post? = params["save_action"] == "save_and_close" or payload["post_mode"] == "post"
 
-    case Commands.revise_journal(
+    case FinancialProposals.revise_journal(
            socket.assigns.actor,
            proposal.id,
            proposal.digest,
@@ -153,27 +170,40 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
           socket |> assign(:proposal, saved) |> assign(:form, to_form(saved.payload, as: :entry))
 
         if post? do
-          handle_event("approve_proposal", %{"id" => saved.id, "digest" => saved.digest}, socket)
+          handle_event("approve_proposal", %{"digest" => saved.digest}, socket)
         else
-          send(self(), {:assistant_proposal_updated, saved})
-          {:noreply, notify_flash(socket, :info, "Draft updated")}
+          send(self(), {:financial_proposal_updated, saved})
+          {:noreply, notify_flash(socket, :info, "Proposal updated")}
         end
 
       {:error, reason} ->
-        {:noreply, notify_flash(socket, :error, Assistant.error_message(reason))}
+        {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
 
-  def handle_event("approve_proposal", %{"id" => id, "digest" => digest}, socket) do
-    case Commands.approve(socket.assigns.actor, id, digest) do
+  def handle_event("approve_proposal", %{"digest" => digest}, socket)
+      when digest == socket.assigns.proposal.digest do
+    case FinancialProposals.approve(socket.assigns.actor, socket.assigns.proposal.id, digest) do
       {:ok, proposal} ->
-        send(self(), {:assistant_proposal_updated, proposal})
-        {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, "Entry posted")}
+        send(self(), {:financial_proposal_updated, proposal})
+        message = approval_message(proposal.kind)
+        {:noreply, socket |> assign(:proposal, proposal) |> notify_flash(:info, message)}
+
+      {:error, :workspace_required} ->
+        {:noreply, assign(socket, :batch_only, true)}
 
       {:error, reason} ->
-        {:noreply, notify_flash(socket, :error, Assistant.error_message(reason))}
+        {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(reason))}
     end
   end
+
+  def handle_event("approve_proposal", _, socket) do
+    {:noreply, notify_flash(socket, :error, FinancialProposals.error_message(:stale_proposal))}
+  end
+
+  defp approval_message(:payment), do: "Payment recorded"
+  defp approval_message(:invoice_import), do: "Invoice imported"
+  defp approval_message(:journal_entry), do: "Entry posted"
 
   defp notify_flash(socket, kind, message) do
     send(self(), {:put_flash, kind, message})
@@ -207,12 +237,22 @@ defmodule BackfillWeb.Assistant.ReviewComponent do
     )
   end
 
+  # Row numbers come from the browser, so ignore anything that is not one.
+  defp line_index(value) do
+    case Integer.parse(to_string(value)) do
+      {index, ""} when index >= 0 -> index
+      _ -> nil
+    end
+  end
+
   defp journal_form_payload(params, socket) do
     lines =
       (params["lines"] || %{})
-      |> Enum.sort_by(fn {index, _} -> String.to_integer(index) end)
+      |> Enum.map(fn {index, line} -> {line_index(index), line} end)
+      |> Enum.reject(fn {index, _} -> is_nil(index) end)
+      |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map(fn {index, line} ->
-        existing = Enum.at(socket.assigns.form.params["lines"], String.to_integer(index), %{})
+        existing = Enum.at(socket.assigns.form.params["lines"], index, %{})
 
         existing
         |> Map.merge(Map.take(line, ["line_ref", "account_id", "debit_amount", "credit_amount"]))

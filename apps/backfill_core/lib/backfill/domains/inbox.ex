@@ -41,6 +41,7 @@ defmodule Backfill.Domains.Inbox do
 
   resources do
     resource Backfill.Resources.Inbox.Task do
+      define(:stage_proposal_task, action: :stage_proposal, default_options: [authorize?: true])
       define(:create_task, action: :create)
       define(:get_task, action: :read, get_by: [:id])
       define(:list_tasks, action: :read)

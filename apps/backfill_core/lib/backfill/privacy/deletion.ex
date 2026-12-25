@@ -8,13 +8,17 @@ defmodule Backfill.Privacy.Deletion do
   alias Backfill.{Accounts, Repo, Storage, Tenants}
   alias Backfill.Accounts.User
   alias Backfill.Domains.Platform
+  alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
   alias Backfill.Privacy.DeletionManifest
-  alias Backfill.Resources.Assistant.{Conversation, Message, Proposal}
+  alias Backfill.Resources.Assistant.{Conversation, Message}
+  alias Backfill.Resources.Finance.Proposal
+  alias Backfill.Resources.Inbox.Task
   alias Backfill.Resources.{Tenant, TenantDestination, Upload}
   alias Backfill.Workers.TenantDeletionCleanupWorker
   alias Ecto.Changeset
 
   @orphan_tables ~w(
+    proposal_batch_requests proposal_batches
     assistant_messages assistant_proposals assistant_conversations audit_logs
     batch_import_dedup digest_sends finance_bank_reconciliations
     finance_bank_transaction_rules finance_classes finance_locations finance_payment_methods
@@ -73,6 +77,7 @@ defmodule Backfill.Privacy.Deletion do
     Enum.each(tenants, fn tenant ->
       Repo.with_tenant(tenant.id, fn ->
         delete_private_uploads(tenant.id, user_id)
+        delete_private_batches(tenant.id, user_id)
         delete_private_conversations(tenant.id, user_id)
         delete_private_notifications(tenant.id, user_id)
       end)
@@ -125,6 +130,49 @@ defmodule Backfill.Privacy.Deletion do
             fragment("?->>'user_id'", u.meta) == ^user_id
       )
 
+    delete_uploads(tenant_id, uploads)
+  end
+
+  # Batches, their unfinished drafts and source files are private to one reviewer.
+  # Submissions from API keys and completed changes belong to the company, so
+  # removing the batch returns its unfinished submissions to the Inbox.
+  defp delete_private_batches(tenant_id, user_id) do
+    batches =
+      from(b in Batch, where: b.tenant_id == ^tenant_id and b.owner_id == ^user_id, select: b.id)
+
+    # An execution locks its batch before each item. Take the same lock first.
+    ids = Repo.all(from(b in batches, order_by: b.id, lock: "FOR UPDATE"))
+
+    drafts =
+      from(p in Proposal,
+        where:
+          p.tenant_id == ^tenant_id and p.origin == :operator and
+            p.proposed_by_id == ^user_id and p.status in [:draft, :dismissed]
+      )
+
+    delete_source_files(tenant_id, drafts)
+    Repo.delete_all(drafts)
+    Repo.delete_all(from(r in Request, where: r.tenant_id == ^tenant_id and r.batch_id in ^ids))
+    Repo.delete_all(from(b in Batch, where: b.tenant_id == ^tenant_id and b.id in ^ids))
+  end
+
+  defp delete_source_files(tenant_id, drafts) do
+    files =
+      for evidence <- Repo.all(from(p in drafts, select: p.evidence)),
+          file <- evidence["attachments"] || [],
+          do: file["id"]
+
+    uploads =
+      from(u in Upload,
+        where:
+          u.tenant_id == ^tenant_id and u.id in ^files and
+            fragment("?->>'purpose'", u.meta) == "financial_proposal"
+      )
+
+    delete_uploads(tenant_id, uploads)
+  end
+
+  defp delete_uploads(tenant_id, uploads) do
     keys = Repo.all(from(u in uploads, where: not is_nil(u.storage_path), select: u.storage_path))
 
     if keys != [] do
@@ -149,12 +197,24 @@ defmodule Backfill.Privacy.Deletion do
         select: c.id
       )
 
-    # Completed proposals are shared accounting evidence; private text and drafts are not.
+    # Completed proposals and manual reviews belong to the company.
+    {_, removed} =
+      Repo.delete_all(
+        from(p in Proposal,
+          where:
+            p.tenant_id == ^tenant_id and p.origin == :assistant and
+              p.conversation_id in subquery(conversations) and p.status in [:draft, :dismissed],
+          select: p.id
+        )
+      )
+
+    # A document extraction receipt can refer to a separate upload review.
+    # Only remove tasks owned by the deleted proposals.
     Repo.delete_all(
-      from(p in Proposal,
+      from(t in Task,
         where:
-          p.tenant_id == ^tenant_id and p.conversation_id in subquery(conversations) and
-            p.status == :draft
+          t.tenant_id == ^tenant_id and t.task_type in [:payment_review, :journal_entry_review] and
+            fragment("?->>'proposal_id'", t.metadata) in ^removed
       )
     )
 

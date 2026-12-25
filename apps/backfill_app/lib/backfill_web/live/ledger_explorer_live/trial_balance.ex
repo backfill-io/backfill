@@ -17,6 +17,7 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
   alias Backfill.Ledger.Explorer
   alias Backfill.Ledger.Reports.DimensionFilter
   alias BackfillWeb.LedgerExplorerLive.SourceDocuments
+  alias BackfillWeb.ReportsLive.Components, as: ReportComponents
 
   @account_type_order ~w(asset liability equity revenue expense)
   @account_detail_page_size 50
@@ -87,7 +88,7 @@ defmodule BackfillWeb.LedgerExplorerLive.TrialBalance do
     socket
     |> assign(:trial_balance_as_of, as_of)
     |> assign(:trial_balance_dimensions, dimensions)
-    |> load_trial_balance_report()
+    |> ReportComponents.load_totals([trial_balance_report: nil], &load_trial_balance_report/1)
     |> select_trial_balance_account(account_id)
   end
 

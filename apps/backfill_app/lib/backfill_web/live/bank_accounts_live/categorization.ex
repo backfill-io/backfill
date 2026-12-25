@@ -19,6 +19,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
   alias Backfill.Finance.{BankTransactionPostingService, BankTransactionSuccessorService}
   alias Backfill.Matching.BillMatcher
   alias Backfill.Matching.InvoiceMatcher
+  alias Backfill.Matching.RuleMatcher
   alias BackfillWeb.BankAccountsLive.Data
   alias BackfillWeb.SettlementErrors
 
@@ -894,7 +895,7 @@ defmodule BackfillWeb.BankAccountsLive.Categorization do
     match_pattern = transaction.description || transaction.merchant_name || "Unknown"
     rule_name = "Rule for #{String.slice(String.trim(match_pattern), 0, 80)}"
 
-    case Backfill.Matching.RuleMatcher.create_rule_from_transaction(
+    case RuleMatcher.create_rule_from_transaction(
            transaction,
            rule_name,
            tenant,

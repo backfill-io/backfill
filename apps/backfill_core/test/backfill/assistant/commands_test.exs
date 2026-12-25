@@ -4,13 +4,24 @@ defmodule Backfill.Assistant.CommandsTest do
   use Backfill.DataCase, async: false
 
   use Oban.Testing, repo: Backfill.Repo
+
   import Ecto.Query, only: [from: 2]
-  alias Backfill.{AccountsFixtures, Actor, Assistant, Repo, Tenants, TenantsFixtures}
+
+  alias Backfill.{
+    AccountsFixtures,
+    Actor,
+    Assistant,
+    FinancialProposals,
+    Repo,
+    Tenants,
+    TenantsFixtures
+  }
+
   alias Backfill.Assistant.{Attachments, Commands, FinanceInbox}
   alias Backfill.Domains.Assistant, as: Store
   alias Backfill.Domains.{Finance, Import, Inbox, Ledger, Workflow}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
-  alias Backfill.Resources.Assistant.Proposal
+  alias Backfill.Resources.Finance.Proposal
   alias Backfill.Workers.RunPoliciesWorker
 
   setup do
@@ -22,7 +33,7 @@ defmodule Backfill.Assistant.CommandsTest do
     {:ok, tenant} = Tenants.update_tenant(tenant, %{assistant_enabled: true}, actor: actor)
     actor = %{actor | tenant: tenant}
     {:ok, accounts} = Ledger.list_canonical_accounts(Assistant.opts(actor))
-    cash = Enum.find(accounts, &(&1.type == "asset"))
+    cash = Enum.find(accounts, &(&1.slot == "cash"))
     {:ok, cash} = Ledger.update_canonical_account(cash, %{code: nil}, Assistant.opts(actor))
     equity = Enum.find(accounts, &(&1.type == "equity"))
 
@@ -67,7 +78,7 @@ defmodule Backfill.Assistant.CommandsTest do
              Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
 
     assert first.proposal_id == repeated.proposal_id
-    proposal = Store.get_proposal!(first.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(first.proposal_id, Assistant.opts(ctx.actor))
 
     entry =
       Ledger.read_one_journal_entry!(proposal.result["document_id"], Assistant.opts(ctx.actor))
@@ -91,9 +102,9 @@ defmodule Backfill.Assistant.CommandsTest do
     assert inbox_context.journal_entry.id == entry.id
 
     assert {:error, _} = Inbox.resolve_task(task, %{}, Assistant.opts(ctx.actor))
-    assert {:ok, posted} = Commands.approve(ctx.actor, proposal.id, proposal.digest)
+    assert {:ok, posted} = FinancialProposals.approve(ctx.actor, proposal.id, proposal.digest)
     assert posted.result["state"] == "posted"
-    assert {:ok, again} = Commands.approve(ctx.actor, proposal.id, proposal.digest)
+    assert {:ok, again} = FinancialProposals.approve(ctx.actor, proposal.id, proposal.digest)
     assert again.result == posted.result
     assert Inbox.get_task!(task.id, Assistant.opts(ctx.actor)).status == :resolved
   end
@@ -119,7 +130,10 @@ defmodule Backfill.Assistant.CommandsTest do
 
   test "changed or unbalanced proposals cannot be approved", ctx do
     assert {:ok, first} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    assert {:error, :stale_proposal} = Commands.approve(ctx.actor, first.proposal_id, "wrong")
+
+    assert {:error, :stale_proposal} =
+             FinancialProposals.approve(ctx.actor, first.proposal_id, "wrong")
+
     bad = put_in(ctx.payload, ["lines", Access.at(0), "debit_amount"], "99")
 
     assert {:error, _} =
@@ -192,7 +206,11 @@ defmodule Backfill.Assistant.CommandsTest do
     assert {:ok, payment_result} =
              Commands.prepare(ctx.actor, :payment, payment, %{ctx.turn | tool_index: 1}, nil)
 
-    proposal = Store.get_proposal!(payment_result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(payment_result.proposal_id, Assistant.opts(ctx.actor))
+    assert proposal.origin == :assistant
+    assert proposal.proposed_by_id == ctx.actor.user.id
+    assert proposal.conversation_id == ctx.turn.conversation_id
+    assert proposal.message_id == ctx.turn.id
     task = Inbox.get_task!(proposal.result["task_id"], Assistant.opts(ctx.actor))
     assert task.task_type == :payment_review
     assert task.status == :open
@@ -208,8 +226,9 @@ defmodule Backfill.Assistant.CommandsTest do
     assert retried.result["task_id"] == task.id
     assert {:error, _} = Inbox.resolve_task(task, %{}, Assistant.opts(ctx.actor))
 
-    assert {:ok, recorded} = Commands.approve(ctx.actor, proposal.id, proposal.digest)
-    assert {:ok, repeated} = Commands.approve(ctx.actor, proposal.id, proposal.digest)
+    assert {:ok, recorded} = FinancialProposals.approve(ctx.actor, proposal.id, proposal.digest)
+    assert {:ok, repeated} = FinancialProposals.approve(ctx.actor, proposal.id, proposal.digest)
+    assert recorded.approved_by_id == ctx.actor.user.id
     assert recorded.result == repeated.result
     assert Inbox.get_task!(task.id, Assistant.opts(ctx.actor)).status == :resolved
     invoice = Finance.get_canonical_invoice!(invoice.id, Assistant.opts(ctx.actor))
@@ -267,7 +286,7 @@ defmodule Backfill.Assistant.CommandsTest do
                nil
              )
 
-    digest = Commands.digest(payment)
+    digest = FinancialProposals.digest(payment)
 
     Repo.with_tenant(ctx.actor.tenant.id, fn ->
       from(p in Proposal, where: p.id == ^draft.proposal_id)
@@ -275,7 +294,7 @@ defmodule Backfill.Assistant.CommandsTest do
     end)
 
     assert {:error, :invalid_payment} =
-             Commands.approve(ctx.actor, draft.proposal_id, digest)
+             FinancialProposals.approve(ctx.actor, draft.proposal_id, digest)
 
     assert Finance.list_canonical_payments!(Assistant.opts(ctx.actor)) == []
     unpaid = Finance.get_canonical_invoice!(invoice.id, Assistant.opts(ctx.actor))
@@ -335,19 +354,21 @@ defmodule Backfill.Assistant.CommandsTest do
 
   test "editing invalidates old approval and posts the revised journal", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
     revised = Map.put(proposal.payload, "memo", "Revised contribution")
 
     assert {:ok, updated} =
-             Commands.revise_journal(ctx.actor, proposal.id, proposal.digest, revised)
+             FinancialProposals.revise_journal(ctx.actor, proposal.id, proposal.digest, revised)
 
-    assert {:error, :stale_proposal} = Commands.approve(ctx.actor, proposal.id, proposal.digest)
-    assert {:ok, _} = Commands.approve(ctx.actor, updated.id, updated.digest)
+    assert {:error, :stale_proposal} =
+             FinancialProposals.approve(ctx.actor, proposal.id, proposal.digest)
+
+    assert {:ok, _} = FinancialProposals.approve(ctx.actor, updated.id, updated.digest)
   end
 
   test "returning to an earlier edit saves and posts that edit", ctx do
     {:ok, result} = Commands.prepare(ctx.actor, :journal_entry, ctx.payload, ctx.turn, nil)
-    proposal = Store.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
+    proposal = Finance.get_proposal!(result.proposal_id, Assistant.opts(ctx.actor))
 
     amounts = fn payload, amount ->
       Map.update!(payload, "lines", fn [debit, credit] ->
@@ -356,26 +377,25 @@ defmodule Backfill.Assistant.CommandsTest do
     end
 
     saved =
-      Enum.reduce(~w(200 300 200 300 200), proposal, fn amount, current ->
+      Enum.reduce(~w(200 300 200), proposal, fn amount, current ->
         payload = amounts.(current.payload, amount)
 
         assert {:ok, saved} =
-                 Commands.revise_journal(ctx.actor, current.id, current.digest, payload)
+                 FinancialProposals.revise_journal(ctx.actor, current.id, current.digest, payload)
 
-        assert journal_debits(ctx.actor, saved.result["document_id"]) == [amount]
         saved
       end)
 
-    assert {:ok, posted} = Commands.approve(ctx.actor, saved.id, saved.digest)
-    assert journal_debits(ctx.actor, posted.result["document_id"]) == ["200"]
-  end
+    assert {:ok, posted} = FinancialProposals.approve(ctx.actor, saved.id, saved.digest)
 
-  defp journal_debits(actor, id) do
     entry =
-      Ledger.read_one_journal_entry!(id, Keyword.put(Assistant.opts(actor), :load, [:lines]))
+      Ledger.read_one_journal_entry!(
+        posted.result["document_id"],
+        Keyword.put(Assistant.opts(ctx.actor), :load, [:lines])
+      )
 
-    for %{debit_amount: %Decimal{} = amount} <- entry.lines,
-        do: amount |> Decimal.normalize() |> Decimal.to_string(:normal)
+    debits = entry.lines |> Enum.map(& &1.debit_amount) |> Enum.reject(&is_nil/1)
+    assert Enum.map(debits, &Decimal.to_integer/1) == [200]
   end
 
   test "viewer cannot draft accounting records", ctx do

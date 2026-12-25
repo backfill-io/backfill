@@ -4,40 +4,54 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   use BackfillWeb, :live_component
 
   alias Backfill.ApiClients
+  alias Backfill.ApiClients.Profile
   alias Backfill.UserManagement
 
   import BackfillWeb.CoreComponents, only: [icon: 1]
   import BackfillWeb.SettingsLive, only: [settings_card: 1]
-  import BackfillWeb.Components.Modal, only: [modal: 1]
 
+  # Grant, short name for the key list, choice on the form, and what it means.
   @scope_defs [
-    {"reports:summary", "Private report totals",
-     "Fixed metrics across reporting periods. No account names, IDs or exports of raw records."},
-    {"finance:activity", "Private activity",
-     "Allow amounts, dates, currencies and status for invoices, payments, journals and pending bank rows."},
-    {"receivables:approve", "Approve pending invoices",
-     "Requires operator and financial read access. Confirm the reviewed revision."},
-    {"finance:read", "Financial data (read)",
-     "Read invoices, customers, accounts, and other entities"},
-    {"banking:read", "Linked bank accounts (read)",
-     "View linked bank accounts, balances and ledger mappings for deposit review."},
-    {"receivables:write", "Customer invoices and payments",
-     "Requires financial read access. Create and submit drafts, attach PDFs, post where allowed and record allocated payments."},
-    {"journals:create", "Manual journals",
-     "Requires financial read access. Create and optionally post a new journal entry."},
-    {"banking:categorize", "Bank categorization",
-     "Requires financial read access. Assign expense accounts to uncategorized pending withdrawals."},
-    {"banking:apply_payment", "Apply invoice deposits",
-     "Requires financial and linked bank account read access. Apply one pending USD deposit to one approved, unpaid invoice in full."},
-    {"finance:write", "Financial data (write)",
-     "Broad access to create, modify and delete financial records, including journal entries."},
-    {"proposals:write", "Proposals for review",
-     "Submit issued invoices and payments for human review and check their status. This permission cannot approve or post them."},
-    {"reports:read", "Reports", "Access profit & loss, balance sheet, and other reports"}
+    {"finance:read", "Records", "All records",
+     "Invoices, bills, customers, vendors, accounts and journal entries."},
+    {"reports:summary", "Totals only", "Totals only",
+     "Report totals for each period. No names, account details or individual records."},
+    {"reports:read", "Reports", "Financial reports",
+     "Profit & loss, balance sheet, cash flow and the rest."},
+    {"banking:read", "Bank accounts", "Bank accounts", "Linked accounts and their balances."},
+    {"finance:activity", "Unnamed activity", "Individual amounts and dates",
+     "One line per invoice, payment, journal entry and pending bank item, still without names."},
+    {"proposals:write", "Suggest", "Suggest invoices and payments",
+     "Nothing is recorded until a person approves it in the Inbox."},
+    {"receivables:write", "Invoices and payments", "Create invoices and record payments",
+     "Customer invoices, their PDFs and the payments received for them."},
+    {"receivables:approve", "Approve invoices", "Approve invoices",
+     "Approve invoices that are waiting for approval."},
+    {"journals:create", "Journal entries", "Create journal entries",
+     "Save them as drafts or post them."},
+    {"banking:categorize", "Categorize withdrawals", "Categorize bank withdrawals",
+     "Choose the expense account for withdrawals that don’t have one."},
+    {"banking:apply_payment", "Match deposits", "Match bank deposits to invoices",
+     "Record a deposit as full payment of one unpaid invoice. USD only."},
+    {"finance:write", "Change any record", "Change any record",
+     "Create, edit and delete records, including invoices, bills, customers and journal entries."}
   ]
 
-  @scopes Enum.map(@scope_defs, &elem(&1, 0))
-  @scope_labels Map.new(@scopes, &{&1, &1})
+  @narrow_writes ~w(receivables:write receivables:approve journals:create banking:categorize banking:apply_payment)
+
+  # What a key can see decides what else it can be given. "always" is granted
+  # with the choice itself.
+  @access [
+    {"records",
+     %{
+       always: ["finance:read"],
+       see: ~w(reports:read banking:read),
+       act: ["proposals:write"] ++ @narrow_writes ++ ["finance:write"]
+     }},
+    {"totals",
+     %{always: ["reports:summary"], see: ["finance:activity"], act: ["proposals:write"]}},
+    {"nothing", %{always: ["proposals:write"], see: [], act: ["proposals:write"]}}
+  ]
 
   @impl true
   def update(assigns, socket) do
@@ -45,8 +59,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
       socket
       |> assign(:tenant, assigns.tenant)
       |> assign(:actor, assigns[:actor])
-      |> assign_new(:scope_defs, fn -> @scope_defs end)
-      |> assign_new(:editing_client, fn -> nil end)
+      |> assign_new(:key_form, fn -> nil end)
 
     socket =
       if connected?(socket) && !socket.assigns[:loaded] do
@@ -66,7 +79,9 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="space-y-6">
+    <div id="api-keys">
+      <.key_form :if={@key_form} form={@key_form} myself={@myself} />
+      <div :if={!@key_form} class="space-y-6">
       <div class="flex items-center justify-between">
         <div>
           <h2 class="text-lg font-semibold text-base-content">API Keys</h2>
@@ -75,7 +90,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
           </p>
         </div>
         <button
-          phx-click="open_key_modal"
+          phx-click="open_key_form"
           phx-target={@myself}
           class="px-4 py-2 bg-primary text-primary-content rounded-full hover:bg-primary/90 transition text-sm font-medium"
         >
@@ -130,7 +145,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                 </div>
               </div>
               <div class="mt-3 text-sm text-base-content/60">
-                Scopes: {format_scope_list(@new_credentials[:scopes] || [])}
+                Access: {Enum.map_join(@new_credentials.scopes, ", ", &short_name/1)}
               </div>
               <button
                 phx-click="dismiss_new_credentials"
@@ -159,7 +174,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                   Name
                 </th>
                 <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-base-content/60">
-                  Scopes
+                  Access
                 </th>
                 <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-base-content/60">
                   Token
@@ -186,7 +201,6 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                 <tr class="hover:bg-base-200/30">
                   <td class="px-4 py-3">
                     <div class="font-medium text-base-content">{client.name}</div>
-                    <div class="text-xs text-base-content/60">{client.profile}</div>
                   </td>
                   <td class="px-4 py-3">
                     <div class="flex flex-wrap gap-1">
@@ -194,9 +208,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                         <span class="badge badge-ghost badge-sm">none</span>
                       <% else %>
                         <%= for scope <- client.scopes do %>
-                          <span class="badge badge-ghost badge-sm">
-                            {scope}
-                          </span>
+                          <span class="badge badge-ghost badge-sm" title={scope}>{short_name(scope)}</span>
                         <% end %>
                       <% end %>
                     </div>
@@ -268,101 +280,119 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
         </div>
       </.settings_card>
 
-      <%= if @editing_client do %>
-        <.modal
-          title={if @editing_client == :new, do: "Create API Key", else: "Edit API Key"}
-          on_close="close_key_modal"
-          size="md"
-          id="api-key-modal"
-          phx_target={@myself}
-        >
-          <.form for={%{}} phx-submit="save_api_key" phx-target={@myself} id="api-key-form">
-            <%= if @editing_client != :new do %>
-              <input type="hidden" name="client_id" value={@editing_client.id} />
-            <% end %>
-            <div class="space-y-4">
-              <div>
-                <label class="block text-sm font-medium text-base-content mb-1">Name</label>
-                <input
-                  type="text"
-                  name="name"
-                  value={if @editing_client != :new, do: @editing_client.name, else: ""}
-                  placeholder="e.g. CI Deploy Key"
-                  required
-                  class="input input-bordered w-full"
-                />
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content mb-1">
-                  Expiration
-                </label>
-                <input
-                  type="datetime-local"
-                  name="expires_at"
-                  value={
-                    if @editing_client != :new,
-                      do: format_datetime_local(@editing_client.expires_at),
-                      else: ""
-                  }
-                  class="input input-bordered w-full"
-                />
-              </div>
-              <div>
-                <label for="key-purpose" class="block text-sm font-medium mb-1">Key purpose</label>
-                <%= if @editing_client == :new do %>
-                  <select name="profile" id="key-purpose" class="select select-bordered w-full">
-                    <option value="private_agent">Private agent · report totals with optional activity or proposals</option>
-                    <option value="detailed_agent">Detailed agent · financial read with optional reports, banking or proposals</option>
-                    <option value="submission">Submission only · proposals for review</option>
-                    <option value="operator">Operator · financial read and selected bookkeeping commands</option>
-                    <option value="legacy">Compatibility · general API access with editable permissions</option>
-                  </select>
-                <% else %>
-                  <div id="key-purpose">{@editing_client.profile}</div>
-                <% end %>
-                <p class="mt-1 text-xs text-base-content/60">
-                  Purpose-specific keys can only lose permissions. Create a replacement to expand access.
-                  Only a signed-in human can execute proposals.
-                </p>
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content mb-2">Permissions</label>
-                <div class="space-y-1 rounded-lg border border-neutral/50 divide-y divide-neutral/50">
-                  <%= for {scope, label, description} <- @scope_defs do %>
-                    <label class="flex items-center justify-between p-3 cursor-pointer">
-                      <div>
-                        <div class="text-sm font-medium text-base-content">{label}</div>
-                        <div class="text-xs text-base-content/60">{description}</div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        name={"scopes[#{scope}]"}
-                        value="true"
-                        checked={@editing_client != :new and scope in @editing_client.scopes}
-                        class="toggle toggle-primary toggle-sm"
-                      />
-                    </label>
-                  <% end %>
-                </div>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:form, :map, required: true)
+  attr(:myself, :any, required: true)
+
+  # A page section rather than a dialog, so the whole form scrolls with the page.
+  defp key_form(assigns) do
+    assigns = assign(assigns, see: rows(assigns.form, :see), act: rows(assigns.form, :act))
+
+    ~H"""
+    <section id="api-key-editor" class="space-y-5">
+      <div>
+        <button type="button" phx-click="close_key_form" phx-target={@myself}
+          class="inline-flex items-center gap-1 text-sm text-base-content/70 hover:text-base-content">
+          <.icon name="hero-arrow-left" class="size-4" /> API keys
+        </button>
+        <h2 class="mt-2 text-lg font-semibold text-base-content">
+          {if @form.client, do: "Edit API Key", else: "Create API Key"}
+        </h2>
+      </div>
+
+      <.form for={%{}} id="api-key-form" phx-change="change_key_form" phx-submit="save_api_key" phx-target={@myself}
+        class="overflow-hidden rounded-xl border border-neutral/50 bg-base-100 shadow-sm">
+        <input :if={@form.client} type="hidden" name="client_id" value={@form.client.id} />
+
+        <div class="grid gap-4 p-5 sm:grid-cols-2">
+          <div>
+            <label for="key-name" class="mb-1 block text-sm font-medium text-base-content">Name</label>
+            <input type="text" id="key-name" name="name" value={@form.name} placeholder="e.g. Month-end reports"
+              required phx-debounce="blur" class="input input-bordered w-full" />
+          </div>
+          <div>
+            <label for="key-expiration" class="mb-1 block text-sm font-medium text-base-content">
+              Expiration <span class="font-normal text-base-content/60">(UTC)</span>
+            </label>
+            <input type="datetime-local" id="key-expiration" name="expires_at" value={@form.expires_at}
+              class="input input-bordered w-full" />
+            <p class="mt-1 text-xs text-base-content/60">
+              {if @form.client, do: "Leave blank to never expire.", else: "Leave blank to expire in one year."}
+            </p>
+          </div>
+        </div>
+
+        <fieldset id="key-see" class="border-t border-neutral/50 p-5">
+          <legend class="float-left mb-3 w-full font-medium text-base-content">What can this key see?</legend>
+          <div class="clear-both space-y-3">
+            <div :for={{access, label, description} <- access_choices(@form)}>
+              <label class="flex cursor-pointer gap-3">
+                <input type="radio" name="access" value={access} checked={@form.access == access}
+                  class="radio radio-primary radio-sm mt-0.5" />
+                <.choice_text label={label} description={description} />
+              </label>
+              <div :if={@form.access == access and @see != []} class="mt-3 ml-8 space-y-3">
+                <.choice :for={row <- @see} row={row} />
               </div>
             </div>
-          </.form>
-          <:footer>
-            <button
-              type="button"
-              phx-click="close_key_modal"
-              phx-target={@myself}
-              class="btn btn-ghost btn-sm"
-            >
-              Cancel
-            </button>
-            <button type="submit" form="api-key-form" class="btn btn-primary btn-sm">
-              {if @editing_client == :new, do: "Create Key", else: "Save Changes"}
-            </button>
-          </:footer>
-        </.modal>
-      <% end %>
-    </div>
+            <.choice :for={row <- @see} :if={is_nil(@form.access)} row={row} />
+          </div>
+        </fieldset>
+
+        <fieldset id="key-do" class="border-t border-neutral/50 p-5">
+          <legend class="float-left mb-3 w-full font-medium text-base-content">What can it do?</legend>
+          <div class="clear-both space-y-3">
+            <p :if={@act == []} class="text-sm text-base-content/70">Nothing. It can only read.</p>
+            <.choice :for={row <- @act} row={row} />
+          </div>
+        </fieldset>
+
+        <p :if={@form.client && @form.client.profile != "legacy"} class="border-t border-neutral/50 px-5 py-4 text-sm text-base-content/70">
+          You can remove access here. To add access, create a new key.
+        </p>
+
+        <div class="flex flex-wrap items-center justify-end gap-3 border-t border-neutral/50 px-5 py-4">
+          <p :if={@form.error} id="api-key-error" role="alert" class="mr-auto text-sm text-error">{@form.error}</p>
+          <button type="button" phx-click="close_key_form" phx-target={@myself} class="btn btn-ghost btn-sm">
+            Cancel
+          </button>
+          <button type="submit" class="btn btn-primary btn-sm" phx-disable-with="Saving…">
+            {if @form.client, do: "Save Changes", else: "Create Key"}
+          </button>
+        </div>
+      </.form>
+    </section>
+    """
+  end
+
+  attr(:row, :map, required: true)
+
+  defp choice(assigns) do
+    ~H"""
+    <label class={["flex gap-3", if(@row.locked?, do: "cursor-default", else: "cursor-pointer")]}>
+      <input type="checkbox" name={"scopes[#{@row.scope}]"} value="true" checked={@row.checked?} disabled={@row.locked?}
+        class="checkbox checkbox-primary checkbox-sm mt-0.5" />
+      <.choice_text label={@row.label} description={@row.description} note={@row.note} />
+    </label>
+    """
+  end
+
+  attr(:label, :string, required: true)
+  attr(:description, :string, required: true)
+  attr(:note, :string, default: nil)
+
+  defp choice_text(assigns) do
+    ~H"""
+    <span>
+      <span class="block text-sm text-base-content">
+        {@label} <span :if={@note} class="text-xs text-base-content/60">({@note})</span>
+      </span>
+      <span class="block text-xs text-base-content/60">{@description}</span>
+    </span>
     """
   end
 
@@ -371,13 +401,19 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   # ========================================
 
   @impl true
-  def handle_event("open_key_modal", _, socket) do
-    {:noreply, assign(socket, :editing_client, :new)}
+  def handle_event("open_key_form", _, socket) do
+    {:noreply, assign(socket, :key_form, new_form())}
   end
 
-  def handle_event("close_key_modal", _, socket) do
-    {:noreply, assign(socket, :editing_client, nil)}
+  def handle_event("close_key_form", _, socket) do
+    {:noreply, assign(socket, :key_form, nil)}
   end
+
+  def handle_event("change_key_form", params, %{assigns: %{key_form: %{} = form}} = socket) do
+    {:noreply, assign(socket, :key_form, put_params(form, params))}
+  end
+
+  def handle_event("change_key_form", _params, socket), do: {:noreply, socket}
 
   def handle_event("edit_api_key", %{"id" => id}, socket) do
     tenant_id = socket.assigns.tenant.id
@@ -387,7 +423,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
         {:noreply, notify_flash(socket, :error, "API key not found")}
 
       client ->
-        {:noreply, assign(socket, :editing_client, client)}
+        {:noreply, assign(socket, :key_form, edit_form(client))}
     end
   end
 
@@ -413,17 +449,156 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   # Private Helpers
   # ========================================
 
+  defp new_form do
+    %{
+      client: nil,
+      access: "records",
+      name: "",
+      expires_at: "",
+      scopes: ["finance:read"],
+      error: nil
+    }
+  end
+
+  defp edit_form(client) do
+    %{
+      client: client,
+      access: if(client.profile != "legacy", do: access_for(client.scopes)),
+      name: client.name,
+      expires_at: format_datetime_local(client.expires_at),
+      scopes: client.scopes,
+      error: nil
+    }
+  end
+
+  defp access_for(scopes) do
+    cond do
+      "finance:read" in scopes -> "records"
+      "reports:summary" in scopes -> "totals"
+      true -> "nothing"
+    end
+  end
+
+  defp put_params(form, params) do
+    chosen = for {scope, "true"} <- params["scopes"] || %{}, do: scope
+    access = if form.client, do: form.access, else: known_access(params["access"], form)
+
+    form = %{
+      form
+      | access: access,
+        name: params["name"] || form.name,
+        expires_at: params["expires_at"] || form.expires_at,
+        error: nil
+    }
+
+    %{form | scopes: allowed_scopes(form, chosen)}
+  end
+
+  defp known_access(access, form),
+    do: if(List.keymember?(@access, access, 0), do: access, else: form.access)
+
+  # Keeps only what the form offers, plus what the choices bring with them.
+  defp allowed_scopes(form, chosen) do
+    offered = offered(form)
+    kept = Enum.filter(offered.see ++ offered.act, &(&1 in chosen))
+    kept = if "finance:write" in kept, do: kept -- @narrow_writes, else: kept
+
+    kept =
+      if "banking:apply_payment" in kept and "banking:read" in offered.see,
+        do: ["banking:read" | kept],
+        else: kept
+
+    Enum.uniq(offered.always ++ kept)
+  end
+
+  defp offered(%{client: nil, access: access}), do: access(access)
+
+  # Keys made before these choices existed can hold any combination of grants.
+  defp offered(%{client: %{profile: "legacy"} = client}) do
+    records = access("records")
+    see = ["finance:read" | records.see]
+    extra = client.scopes -- (see ++ records.act)
+    # Only a key that can already change any record can approve through this route.
+    actions = Enum.reject(records.act, &(&1 == "receivables:approve" and &1 not in client.scopes))
+    %{always: [], see: see, act: actions ++ extra}
+  end
+
+  # Other keys can only lose access.
+  defp offered(%{client: client, access: access}) do
+    Map.new(access(access), fn {part, scopes} ->
+      {part, Enum.filter(scopes, &(&1 in client.scopes))}
+    end)
+  end
+
+  defp access(access), do: @access |> List.keyfind!(access, 0) |> elem(1)
+
+  defp rows(form, part) do
+    offered = offered(form)
+    for scope <- offered[part], do: row(form, offered, scope)
+  end
+
+  defp row(form, offered, scope) do
+    {_, _, label, description} = scope_def(scope)
+
+    note =
+      cond do
+        scope in offered.always ->
+          "always on"
+
+        scope in @narrow_writes and "finance:write" in form.scopes ->
+          "included in Change any record"
+
+        scope == "banking:read" and "banking:apply_payment" in form.scopes ->
+          "needed to match deposits"
+
+        true ->
+          nil
+      end
+
+    %{
+      scope: scope,
+      label: label,
+      description: description,
+      note: note,
+      locked?: note != nil,
+      checked?: note != nil or scope in form.scopes
+    }
+  end
+
+  defp access_choices(%{client: nil}) do
+    for {access, %{always: [scope]}} <- @access do
+      {_, _, label, description} = scope_def(scope)
+
+      if access == "nothing",
+        do:
+          {access, "Nothing",
+           "It can send you invoices and payments to review, and nothing else."},
+        else: {access, label, description}
+    end
+  end
+
+  defp access_choices(%{access: access} = form) do
+    Enum.filter(access_choices(%{form | client: nil}), &(elem(&1, 0) == access))
+  end
+
+  defp scope_def(scope), do: List.keyfind(@scope_defs, scope, 0, {scope, scope, scope, ""})
+  defp short_name(scope), do: scope |> scope_def() |> elem(1)
+
+  defp form_error(socket, params, message) do
+    form =
+      (socket.assigns.key_form || new_form()) |> put_params(params) |> Map.put(:error, message)
+
+    {:noreply, assign(socket, :key_form, form)}
+  end
+
   defp mutate_api_key("save_api_key", %{"client_id" => client_id} = params, socket) do
     tenant_id = socket.assigns.tenant.id
     name = String.trim(params["name"] || "")
 
-    scopes =
-      @scopes
-      |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
-
     with {:ok, expires_at} <- parse_expires_at(params["expires_at"]),
          %{} = client <- ApiClients.get_api_client(client_id, tenant_id) do
       old_scopes = client.scopes
+      scopes = put_params(edit_form(client), params).scopes
 
       case ApiClients.update_api_client(client, %{
              name: name,
@@ -451,16 +626,15 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
           {:noreply,
            socket
            |> assign(:api_clients, ApiClients.list_for_tenant(tenant_id))
-           |> assign(:editing_client, nil)
+           |> assign(:key_form, nil)
            |> notify_flash(:success, "API key updated")}
 
         {:error, _changeset} ->
-          {:noreply,
-           notify_flash(socket, :error, "Check permissions. Issue a new key to expand access.")}
+          form_error(socket, params, save_error(scopes))
       end
     else
       nil -> {:noreply, notify_flash(socket, :error, "API key not found")}
-      :error -> {:noreply, notify_flash(socket, :error, "Invalid expiration")}
+      :error -> form_error(socket, params, "Enter a valid expiration date and time.")
     end
   end
 
@@ -469,23 +643,26 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
     tenant_id = tenant.id
     name = String.trim(params["name"] || "")
 
-    scopes =
-      @scopes
-      |> Enum.filter(fn scope -> get_in(params, ["scopes", scope]) == "true" end)
+    form = put_params(new_form(), params)
+    scopes = form.scopes
 
     token_data = ApiClients.generate_token()
 
     case parse_expires_at(params["expires_at"]) do
       {:ok, expires_at} ->
-        case ApiClients.create_api_client(%{
-               name: name,
-               profile: params["profile"] || "legacy",
-               token_hash: token_data.token_hash,
-               token_prefix: token_data.token_prefix,
-               tenant_id: tenant_id,
-               scopes: scopes,
-               expires_at: expires_at
-             }) do
+        attrs = %{
+          name: name,
+          profile: Profile.for_scopes(scopes),
+          token_hash: token_data.token_hash,
+          token_prefix: token_data.token_prefix,
+          tenant_id: tenant_id,
+          scopes: scopes
+        }
+
+        # Without an expiration the key gets the default of one year.
+        attrs = if expires_at, do: Map.put(attrs, :expires_at, expires_at), else: attrs
+
+        case ApiClients.create_api_client(attrs) do
           {:ok, client} ->
             Backfill.Audit.log(tenant_id, %{
               actor_type: "user",
@@ -499,7 +676,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
                 profile: client.profile,
                 scopes: scopes,
                 token_prefix: token_data.token_prefix,
-                expires_at: expires_at && DateTime.to_iso8601(expires_at)
+                expires_at: DateTime.to_iso8601(client.expires_at)
               },
               ip_address: actor_ip(socket)
             })
@@ -508,20 +685,15 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
              socket
              |> assign(:new_credentials, %{token: token_data.token, scopes: scopes})
              |> assign(:api_clients, ApiClients.list_for_tenant(tenant_id))
-             |> assign(:editing_client, nil)
+             |> assign(:key_form, nil)
              |> notify_flash(:success, "API key created for #{tenant.name}")}
 
           {:error, _changeset} ->
-            {:noreply,
-             notify_flash(
-               socket,
-               :error,
-               "Check the key purpose, permissions, name and expiration."
-             )}
+            form_error(socket, params, save_error(scopes))
         end
 
       :error ->
-        {:noreply, notify_flash(socket, :error, "Invalid expiration")}
+        form_error(socket, params, "Enter a valid expiration date and time.")
     end
   end
 
@@ -557,6 +729,9 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
         end
     end
   end
+
+  defp save_error([]), do: "Choose at least one thing this key can see or do."
+  defp save_error(_scopes), do: "Check the name, expiration and access, then try again."
 
   defp notify_flash(socket, kind, msg) do
     send(self(), {:put_flash, kind, msg})
@@ -597,12 +772,6 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
       <p class="mt-1 text-sm text-base-content/60">{@description}</p>
     </div>
     """
-  end
-
-  defp format_scope_list([]), do: "none"
-
-  defp format_scope_list(scopes) do
-    Enum.map_join(scopes, ", ", fn scope -> Map.get(@scope_labels, scope, scope) end)
   end
 
   defp format_datetime(nil), do: "—"

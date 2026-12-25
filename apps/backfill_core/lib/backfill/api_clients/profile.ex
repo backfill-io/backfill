@@ -1,13 +1,29 @@
 # Copyright 2026 Backfill, Inc. SPDX-License-Identifier: AGPL-3.0-only
 
 defmodule Backfill.ApiClients.Profile do
-  @moduledoc "Purpose and maximum grants for a tenant API credential."
+  @moduledoc "Route access and maximum grants for a tenant API credential."
   import Ecto.Changeset
 
   @summary ~w(reports:summary finance:activity)
   @private @summary ++ ["proposals:write"]
   @detailed ~w(finance:read reports:read banking:read proposals:write)
-  @operator ~w(finance:read reports:read banking:read receivables:write receivables:approve journals:create banking:categorize banking:apply_payment)
+  @operator ~w(finance:read reports:read banking:read receivables:write receivables:approve journals:create banking:categorize banking:apply_payment proposals:write)
+
+  @doc """
+  The narrowest profile that can use every chosen grant.
+
+  People choose what a key can see and do. The profile only records which API
+  routes that choice needs, so nobody has to pick one.
+  """
+  def for_scopes(scopes) do
+    cond do
+      scopes == ["proposals:write"] -> "submission"
+      "reports:summary" in scopes -> "private_agent"
+      scopes -- @detailed == [] -> "detailed_agent"
+      scopes -- @operator == [] -> "operator"
+      true -> "legacy"
+    end
+  end
 
   def validate(changeset) do
     profile = get_field(changeset, :profile)

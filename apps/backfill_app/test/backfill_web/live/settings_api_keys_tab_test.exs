@@ -6,6 +6,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
   import Phoenix.LiveViewTest
 
   alias Backfill.ApiClients
+  alias Backfill.ApiClientsFixtures
   alias Backfill.Domains.Platform
 
   setup [:register_and_log_in_user]
@@ -28,27 +29,25 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
     end
   end
 
-  describe "API key creation modal" do
-    test "opens modal when clicking Generate New Key", %{conn: conn} do
+  describe "API key creation" do
+    test "opens the form when clicking Generate New Key", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
-      html =
-        view
-        |> element("button", "Generate New Key")
-        |> render_click()
+      view |> element("button", "Generate New Key") |> render_click()
+      html = render(view)
 
       assert html =~ "Create API Key"
-      assert html =~ "Permissions"
-      assert html =~ "Financial data (read)"
-      assert html =~ "Financial data (write)"
+      assert html =~ "What can this key see?"
+      assert html =~ "What can it do?"
+      assert html =~ "scopes[finance:write]"
       assert html =~ "scopes[banking:read]"
       assert html =~ "scopes[banking:categorize]"
       assert html =~ "scopes[banking:apply_payment]"
-      assert html =~ "Reports"
+      assert html =~ "Financial reports"
       refute html =~ "Extensions"
     end
 
-    test "closes modal when clicking Cancel", %{conn: conn} do
+    test "closes the form when clicking Cancel", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view |> element("button", "Generate New Key") |> render_click()
@@ -68,16 +67,20 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
-        "profile" => "detailed_agent",
         "name" => "Reporting Key",
-        "scopes" => %{"finance:read" => "true", "reports:read" => "true"}
+        "scopes" => %{"reports:read" => "true"}
       })
       |> render_submit()
 
       html = render(view)
       assert html =~ "New API Key Created"
       assert html =~ "Reporting Key"
-      assert html =~ "Scopes: finance:read, reports:read"
+      assert html =~ "Access: Records, Reports"
+    end
+
+    test "a key without an expiration lasts one year", %{conn: conn, tenant: tenant} do
+      %{expires_at: expires_at} = create!(conn, tenant, "No date", "records", [])
+      assert DateTime.diff(expires_at, DateTime.utc_now(), :day) in 364..365
     end
 
     test "creates key with expiration", %{conn: conn} do
@@ -87,29 +90,131 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
-        "profile" => "detailed_agent",
         "name" => "Expiring Key",
-        "expires_at" => "2026-12-31T23:59",
-        "scopes" => %{"finance:read" => "true"}
+        "expires_at" => "2027-12-31T23:59"
       })
       |> render_submit()
 
       html = render(view)
       assert html =~ "Expiring Key"
-      assert html =~ "Dec 31, 2026 at 23:59"
+      assert html =~ "Dec 31, 2027 at 23:59"
     end
 
-    test "rejects key with no scopes", %{conn: conn} do
+    test "what a key can see decides what it can do", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+      view |> element("button", "Generate New Key") |> render_click()
 
+      writes =
+        ~w(receivables:write receivables:approve journals:create banking:categorize banking:apply_payment finance:write)
+
+      assert offered(view) == Enum.sort(~w(reports:read banking:read proposals:write) ++ writes)
+
+      see(view, "totals")
+      assert offered(view) == ~w(finance:activity proposals:write)
+
+      see(view, "nothing")
+      assert offered(view) == ["proposals:write"]
+      assert has_element?(view, "input[name='scopes[proposals:write]'][checked][disabled]")
+    end
+
+    test "every choice makes a working key of the narrowest type", %{conn: conn, tenant: tenant} do
+      for {access, chosen, profile, scopes} <- [
+            {"records", [], "detailed_agent", ["finance:read"]},
+            {"records", ~w(reports:read proposals:write), "detailed_agent",
+             ~w(finance:read proposals:write reports:read)},
+            {"records", ~w(proposals:write receivables:write receivables:approve), "operator",
+             ~w(finance:read proposals:write receivables:approve receivables:write)},
+            {"records", ["banking:apply_payment"], "operator",
+             ~w(banking:apply_payment banking:read finance:read)},
+            {"records", ["finance:write"], "legacy", ~w(finance:read finance:write)},
+            {"totals", [], "private_agent", ["reports:summary"]},
+            {"totals", ~w(finance:activity proposals:write), "private_agent",
+             ~w(finance:activity proposals:write reports:summary)},
+            {"nothing", [], "submission", ["proposals:write"]}
+          ] do
+        name = Enum.join([access | chosen], " ")
+        client = create!(conn, tenant, name, access, chosen)
+        assert {client.profile, Enum.sort(client.scopes)} == {profile, scopes}
+      end
+    end
+
+    test "changing any record covers the narrower actions", %{conn: conn, tenant: tenant} do
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+      view |> element("button", "Generate New Key") |> render_click()
+      chosen = %{"receivables:write" => "true", "finance:write" => "true"}
+      view |> form("#api-key-form", %{"scopes" => chosen}) |> render_change()
+
+      assert has_element?(view, "input[name='scopes[receivables:write]'][checked][disabled]")
+      refute has_element?(view, "input[name='scopes[proposals:write]'][disabled]")
+
+      view |> form("#api-key-form", %{"name" => "Everything"}) |> render_submit()
+      assert [%{scopes: scopes}] = ApiClients.list_for_tenant(tenant.id)
+      assert Enum.sort(scopes) == ~w(finance:read finance:write)
+    end
+
+    test "matching deposits brings the bank access it needs", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
       view |> element("button", "Generate New Key") |> render_click()
 
       view
-      |> form("#api-key-form", %{"name" => "No Scope Key"})
-      |> render_submit()
+      |> form("#api-key-form", %{"scopes" => %{"banking:apply_payment" => "true"}})
+      |> render_change()
 
-      html = render(view)
-      refute html =~ "New API Key Created"
+      assert has_element?(view, "input[name='scopes[banking:read]'][checked][disabled]")
+      assert has_element?(view, "#key-see", "needed to match deposits")
+    end
+
+    test "a forged grant outside the chosen access is ignored", %{conn: conn, tenant: tenant} do
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+
+      view
+      |> with_target("#api-keys")
+      |> render_submit("save_api_key", %{
+        "name" => "Forged",
+        "access" => "totals",
+        "scopes" => %{"finance:write" => "true", "*" => "true"}
+      })
+
+      assert [%{scopes: ["reports:summary"]}] = ApiClients.list_for_tenant(tenant.id)
+    end
+
+    test "a limited key can lose access but isn't offered more", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      client =
+        ApiClientsFixtures.api_client_fixture(%{
+          tenant: tenant,
+          name: "Summaries",
+          profile: "private_agent",
+          scopes: ["reports:summary", "finance:activity"]
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+
+      view
+      |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")
+      |> render_click()
+
+      assert has_element?(
+               view,
+               "#api-key-form input[name='scopes[finance:activity]'][checked]"
+             )
+
+      refute has_element?(view, "#api-key-form input[name='scopes[proposals:write]']")
+      refute has_element?(view, "input[name=access][value=records]")
+      assert has_element?(view, "#api-key-form", "To add access, create a new key.")
+
+      # Browsers leave out a cleared checkbox. A forged grant is ignored.
+      view
+      |> with_target("#api-keys")
+      |> render_submit("save_api_key", %{
+        "client_id" => client.id,
+        "name" => client.name,
+        "scopes" => %{"proposals:write" => "true"}
+      })
+
+      assert ApiClients.get_api_client(client.id, tenant.id).scopes == ["reports:summary"]
     end
   end
 
@@ -149,7 +254,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert html =~ "finance:read"
     end
 
-    test "shows Scopes column header", %{conn: conn, tenant: tenant} do
+    test "shows Access column header", %{conn: conn, tenant: tenant} do
       token_data = ApiClients.generate_token()
 
       {:ok, _client} =
@@ -162,7 +267,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
         })
 
       {:ok, _view, html} = live(conn, ~p"/settings/api-keys")
-      assert html =~ "Scopes"
+      assert html =~ "Access"
     end
 
     test "shows lifecycle columns and status badges", %{conn: conn, tenant: tenant} do
@@ -190,35 +295,55 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
   end
 
   describe "API keys tab events" do
-    test "admins can grant proposals alone and optionally add read access", %{
-      conn: conn,
-      tenant: tenant
-    } do
+    test "an older key keeps its grants and can be given more", %{conn: conn, tenant: tenant} do
+      %{id: id} =
+        ApiClientsFixtures.api_client_fixture(%{
+          tenant: tenant,
+          name: "Invoice reviewer",
+          profile: "legacy",
+          scopes: ["proposals:write", "connectors:read"]
+        })
+
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
-      view |> element("button", "Generate New Key") |> render_click()
-
-      view
-      |> form("#api-key-form", %{
-        "profile" => "legacy",
-        "name" => "Invoice reviewer",
-        "scopes" => %{"proposals:write" => "true"}
-      })
-      |> render_submit()
-
-      assert [%{id: id, scopes: ["proposals:write"]}] = ApiClients.list_for_tenant(tenant.id)
 
       view
       |> element("button[phx-click='edit_api_key'][phx-value-id='#{id}']")
       |> render_click()
 
       assert has_element?(view, "#api-key-form input[name='scopes[proposals:write]'][checked]")
+      assert has_element?(view, "#api-key-form input[name='scopes[connectors:read]'][checked]")
+      # The API would refuse this grant on an older key, so it isn't offered.
+      refute has_element?(view, "#api-key-form input[name='scopes[receivables:approve]']")
 
       view
       |> form("#api-key-form", %{"scopes" => %{"finance:read" => "true"}})
       |> render_submit()
 
-      assert [%{id: ^id, scopes: ["finance:read", "proposals:write"]}] =
-               ApiClients.list_for_tenant(tenant.id)
+      assert Enum.sort(ApiClients.get_api_client(id, tenant.id).scopes) ==
+               ~w(connectors:read finance:read proposals:write)
+    end
+
+    test "an older key can't be left with no access", %{conn: conn, tenant: tenant} do
+      client =
+        ApiClientsFixtures.api_client_fixture(%{
+          tenant: tenant,
+          name: "Old",
+          profile: "legacy",
+          scopes: ["finance:read"]
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+
+      view
+      |> element("button[phx-click='edit_api_key'][phx-value-id='#{client.id}']")
+      |> render_click()
+
+      view
+      |> with_target("#api-keys")
+      |> render_submit("save_api_key", %{"client_id" => client.id, "name" => "Still old"})
+
+      assert has_element?(view, "#api-key-error", "Choose at least one thing")
+      assert has_element?(view, "#key-name[value='Still old']")
     end
 
     test "a demoted admin cannot create keys using a cached LiveView actor", %{
@@ -238,8 +363,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
-        "name" => "Stale Admin Key",
-        "scopes" => %{"finance:read" => "true", "finance:write" => "true"}
+        "name" => "Stale Admin Key"
       })
       |> render_submit()
 
@@ -255,9 +379,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       view
       |> form("#api-key-form", %{
-        "profile" => "detailed_agent",
-        "name" => "Dismiss Test",
-        "scopes" => %{"finance:read" => "true"}
+        "name" => "Dismiss Test"
       })
       |> render_submit()
 
@@ -353,7 +475,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert html =~ "Edit"
     end
 
-    test "opens edit modal with pre-populated name and scopes", %{conn: conn, client: client} do
+    test "opens the edit form with pre-populated name and scopes", %{conn: conn, client: client} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       html =
@@ -413,6 +535,8 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert current.name == client.name
       assert current.scopes == client.scopes
 
+      view |> element("button", "Cancel") |> render_click()
+
       view
       |> element("button[phx-click='delete_api_key'][phx-value-id='#{client.id}']")
       |> render_click()
@@ -439,7 +563,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert html =~ "Nov 15, 2026 at 08:45"
     end
 
-    test "closes edit modal on cancel", %{conn: conn, client: client} do
+    test "closes the edit form on cancel", %{conn: conn, client: client} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
 
       view
@@ -453,5 +577,29 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
 
       refute html =~ "Edit API Key"
     end
+  end
+
+  defp see(view, access) do
+    view |> form("#api-key-form", %{"access" => access}) |> render_change()
+  end
+
+  defp offered(view) do
+    for "scopes[" <> scope <-
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#api-key-form input[type=checkbox]")
+          |> LazyHTML.attribute("name")
+          |> Enum.sort(),
+        do: String.trim_trailing(scope, "]")
+  end
+
+  defp create!(conn, tenant, name, access, chosen) do
+    {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+    view |> element("button", "Generate New Key") |> render_click()
+    see(view, access)
+    scopes = if chosen == [], do: %{}, else: %{"scopes" => Map.new(chosen, &{&1, "true"})}
+    view |> form("#api-key-form", Map.put(scopes, "name", name)) |> render_submit()
+    Enum.find(ApiClients.list_for_tenant(tenant.id), &(&1.name == name))
   end
 end

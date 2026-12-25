@@ -152,6 +152,27 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert Enum.sort(scopes) == ~w(finance:read finance:write)
     end
 
+    test "select all gives a new key everything on the form", %{conn: conn, tenant: tenant} do
+      {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
+      view |> element("button", "Generate New Key") |> render_click()
+
+      view
+      |> form("#api-key-form", %{"name" => "Everything", "access" => "totals"})
+      |> render_change()
+
+      view |> element("#select-all-access") |> render_click()
+
+      assert has_element?(view, "input[name=access][value=records][checked]")
+      refute has_element?(view, "#api-key-form input[type=checkbox]:not([checked])")
+
+      view |> form("#api-key-form") |> render_submit()
+
+      assert [%{name: "Everything", scopes: scopes}] = ApiClients.list_for_tenant(tenant.id)
+
+      assert Enum.sort(scopes) ==
+               ~w(banking:read finance:read finance:write proposals:write reports:read)
+    end
+
     test "matching deposits brings the bank access it needs", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings/api-keys")
       view |> element("button", "Generate New Key") |> render_click()
@@ -204,6 +225,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       refute has_element?(view, "#api-key-form input[name='scopes[proposals:write]']")
       refute has_element?(view, "input[name=access][value=records]")
       assert has_element?(view, "#api-key-form", "To add access, create a new key.")
+      refute has_element?(view, "#select-all-access")
 
       # Browsers leave out a cleared checkbox. A forged grant is ignored.
       view
@@ -314,6 +336,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTabTest do
       assert has_element?(view, "#api-key-form input[name='scopes[connectors:read]'][checked]")
       # The API would refuse this grant on an older key, so it isn't offered.
       refute has_element?(view, "#api-key-form input[name='scopes[receivables:approve]']")
+      assert has_element?(view, "#select-all-access")
 
       view
       |> form("#api-key-form", %{"scopes" => %{"finance:read" => "true"}})

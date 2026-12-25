@@ -326,6 +326,14 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
           </div>
         </div>
 
+        <div :if={can_add_access?(@form)} class="flex items-center justify-between gap-3 border-t border-neutral/50 px-5 py-3">
+          <span class="font-medium text-base-content">Access</span>
+          <button type="button" id="select-all-access" phx-click="select_all_access" phx-target={@myself}
+            class="btn btn-outline btn-sm">
+            Select all
+          </button>
+        </div>
+
         <fieldset id="key-see" class="border-t border-neutral/50 p-5">
           <legend class="float-left mb-3 w-full font-medium text-base-content">What can this key see?</legend>
           <div class="clear-both space-y-3">
@@ -351,7 +359,7 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
           </div>
         </fieldset>
 
-        <p :if={@form.client && @form.client.profile != "legacy"} class="border-t border-neutral/50 px-5 py-4 text-sm text-base-content/70">
+        <p :if={!can_add_access?(@form)} class="border-t border-neutral/50 px-5 py-4 text-sm text-base-content/70">
           You can remove access here. To add access, create a new key.
         </p>
 
@@ -414,6 +422,13 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
   end
 
   def handle_event("change_key_form", _params, socket), do: {:noreply, socket}
+
+  def handle_event("select_all_access", _, %{assigns: %{key_form: %{} = form}} = socket) do
+    form = if can_add_access?(form), do: select_all(form), else: form
+    {:noreply, assign(socket, :key_form, form)}
+  end
+
+  def handle_event("select_all_access", _, socket), do: {:noreply, socket}
 
   def handle_event("edit_api_key", %{"id" => id}, socket) do
     tenant_id = socket.assigns.tenant.id
@@ -493,6 +508,15 @@ defmodule BackfillWeb.SettingsLive.ApiKeysTab do
 
     %{form | scopes: allowed_scopes(form, chosen)}
   end
+
+  # Everything the form offers, which only "All records" covers on a new key.
+  defp select_all(form) do
+    form = if form.client, do: form, else: %{form | access: "records"}
+    offered = offered(form)
+    %{form | scopes: allowed_scopes(form, offered.see ++ offered.act), error: nil}
+  end
+
+  defp can_add_access?(%{client: client}), do: is_nil(client) or client.profile == "legacy"
 
   defp known_access(access, form),
     do: if(List.keymember?(@access, access, 0), do: access, else: form.access)

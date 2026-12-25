@@ -67,11 +67,11 @@ defmodule BackfillWeb.Api.ReportsControllerTest do
     end
   end
 
-  test "the proposal trial operator can read all four statements without write access", %{
+  test "a read-only operator can read all four statements without write access", %{
     conn: conn,
     tenant: tenant
   } do
-    client = trial_operator_reader(tenant)
+    client = operator_reader(tenant)
     assert client.profile == "operator"
     assert Enum.sort(client.scopes) == ["finance:read", "reports:read"]
 

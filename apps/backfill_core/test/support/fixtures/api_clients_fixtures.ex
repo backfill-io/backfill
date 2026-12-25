@@ -8,10 +8,10 @@ defmodule Backfill.ApiClientsFixtures do
   alias Backfill.Repo
   import Backfill.TenantsFixtures
 
-  def trial_operator_reader(tenant) do
+  def operator_reader(tenant) do
     api_client_fixture(%{
       tenant: tenant,
-      name: "Trial chart and report reader",
+      name: "Chart and report reader",
       profile: "operator",
       scopes: ["finance:read", "reports:read"]
     })

@@ -38,7 +38,7 @@ defmodule Backfill.Release.ProposalRollbackTest do
   end
 
   test "rollback cannot silently turn a purpose-bound key into a legacy key" do
-    client = ApiClientsFixtures.trial_operator_reader(TenantsFixtures.tenant_fixture())
+    client = ApiClientsFixtures.operator_reader(TenantsFixtures.tenant_fixture())
 
     assert_raise Postgrex.Error, ~r/api_clients_rollback_requires_legacy_profiles/, fn ->
       rollback(@profiles)

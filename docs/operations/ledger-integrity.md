@@ -13,13 +13,8 @@ documents enter through their registered workflow/reactor pipelines.
   `CanonicalMutation` retain immutable request, actor, executor, connector,
   idempotency, and causal identities. Web mutations continue to pass an Ash
   actor; trusted workers use the explicit internal authorization boundary.
-- **Semantic previews.** The authenticated `/ledger-ci/preview` page evaluates
-  hypothetical canonical and policy changes without persisting them. The pure
-  planner returns deterministic semantic hashes, read-set fingerprints, policy
-  outcomes, and fail-closed invariant results. Cross-document or tombstone cases
-  are labeled `requires_expanded_review`; they do not provision another database.
 - **Close and period protection.** The primary ledger's period-close settings,
-  posting-period checks, planner closed-period invariants, and forward-date rules
+  posting-period checks, and forward-date rules
   remain authoritative.
 - **Forward-only correction.** The incident-rewind primitives retain exact
   mutation-group selection, affected-scope resolution, current-state

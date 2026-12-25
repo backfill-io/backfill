@@ -271,7 +271,6 @@ defmodule BackfillWeb.Router do
       live("/files/:id", FilesLive, :show)
 
       live("/destinations", DestinationConfigLive, :index)
-      live("/ledger-ci/preview", LedgerCIPreviewLive, :index)
 
       live(
         "/destinations/:destination_id/mappings",

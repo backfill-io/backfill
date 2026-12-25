@@ -7,8 +7,11 @@ defmodule Backfill.Policies.EngineTransitionTest do
   import Backfill.FinanceFixtures
   import Backfill.TenantsFixtures
 
+  alias Backfill.Domains.Finance
   alias Backfill.LedgerCI.{DriftAnalysis, ExecutionManifests, SnapshotTransaction}
+  alias Backfill.LedgerCI.TransitionPlanner
   alias Backfill.LedgerCI.TransitionPlanner.Preparation
+  alias Backfill.Money.CurrencyCapability
   alias Backfill.Policies.{AccountingPolicy, AppliedVoid, Config, Engine, Registry}
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalVersion, ExecutionManifest, PolicyRun, QuarantineRecord}
@@ -95,6 +98,167 @@ defmodule Backfill.Policies.EngineTransitionTest do
     assert :ok = perform(replacement)
     assert primary_entry(replacement).status == :posted
     assert_complete_replacement(context, original, replacement)
+  end
+
+  for {mode, status} <- [auto_post: :posted, require_approval: :draft] do
+    @tag :production_shaped
+    test "an unchanged #{status} replacement leaves a closed period, but an edit cannot",
+         context do
+      first = version!(context, 1, "100.00")
+      assert :ok = perform(first)
+      close!(context, first.document_date)
+
+      {:ok, _tenant} = Tenants.update_tenant(context.tenant, %{posting_mode: unquote(mode)})
+      settled = version!(context, 2, "100.00")
+      planned = planned_dates(settled)
+      assert :ok = perform(settled)
+
+      entry = primary_entry(settled)
+      open_date = Date.add(first.document_date, 1)
+      assert entry.status == unquote(status)
+      assert entry.entry_date == open_date
+      assert entry.posting_period == "2026-07"
+      assert entry.metadata["deferred_from"] == Date.to_iso8601(first.document_date)
+      assert planned == [replacement: open_date, reversal: open_date]
+      assert entry_dates(settled) == planned
+      assert_no_drift(context, settled)
+
+      edited = version!(context, 3, "125.00")
+      assert {:error, {:policy_execution_failed, _reason}} = perform(edited)
+      assert primary_entry(settled).status == unquote(status)
+
+      # Reopened books accept the edit on the document's own date.
+      close!(context, ~D[2026-06-30])
+      planned = planned_dates(edited)
+      assert :ok = perform(edited)
+      assert Keyword.get(planned, :replacement) == first.document_date
+      assert primary_entry(edited).entry_date == first.document_date
+      assert entry_dates(edited) == planned
+      assert_no_drift(context, edited)
+    end
+  end
+
+  @tag :production_shaped
+  test "a late version is skipped only when its journal is already recorded", context do
+    [same, different, newest] =
+      for {amount, index} <- Enum.with_index(["150.00", "125.00", "150.00"], 1),
+          do: version!(context, index, amount)
+
+    assert :ok = perform(newest)
+    assert {:ok, :skipped_superseded_version} = Engine.run_for_canonical(same)
+
+    independently(context.tenant.id, fn -> refute Repo.exists?(QuarantineRecord) end)
+
+    assert {:ok, :late_data_quarantined} = Engine.run_for_canonical(different)
+    assert primary_entry(newest).status == :posted
+
+    independently(context.tenant.id, fn ->
+      assert Repo.one!(QuarantineRecord).details["incoming_version_id"] == different.id
+      assert Repo.one!(PolicyRun).canonical_document_version_id == newest.id
+    end)
+  end
+
+  @tag :production_shaped
+  test "a late edit is quarantined when only an older journal matches it", context do
+    for {amount, index} <- Enum.with_index(["100.00", "200.00"], 1),
+        do: assert(:ok = perform(version!(context, index, amount)))
+
+    late = version!(context, 3, "100.00")
+    assert :ok = perform(version!(context, 4, "250.00"))
+    assert_late!(context, late)
+  end
+
+  @tag :production_shaped
+  test "a late version is quarantined when only a more distant later journal matches it",
+       context do
+    late = version!(context, 1, "100.00")
+
+    for {amount, index} <- Enum.with_index(["200.00", "100.00"], 2),
+        do: assert(:ok = perform(version!(context, index, amount)))
+
+    assert_late!(context, late)
+  end
+
+  @tag :production_shaped
+  test "a late settlement is skipped when it repeats the journal before a later edit",
+       context do
+    assert :ok = perform(version!(context, 1, "100.00"))
+    late = version!(context, 2, "100.00")
+    assert :ok = perform(version!(context, 3, "120.00"))
+
+    assert {:ok, :skipped_superseded_version} = Engine.run_for_canonical(late)
+    independently(context.tenant.id, fn -> refute Repo.exists?(QuarantineRecord) end)
+  end
+
+  for {gap, opts} <- [
+        void: [version_type: :tombstone],
+        empty: [payload: %{"currency" => "USD", "total_amount" => "0", "lines" => []}]
+      ] do
+    @tag :production_shaped
+    test "a late version that restores a journal after a #{gap} version is quarantined",
+         context do
+      assert :ok = perform(version!(context, 1, "100.00"))
+      amount = if unquote(gap) == :void, do: "100.00", else: "0"
+      assert :ok = perform(version!(context, 2, amount, unquote(Macro.escape(opts))))
+
+      late = version!(context, 3, "100.00")
+      assert :ok = perform(version!(context, 4, "150.00"))
+      assert_late!(context, late)
+    end
+  end
+
+  @tag :production_shaped
+  test "a late unapproved version is skipped after its approved successor posts", context do
+    draft = version!(context, 1, "80.00", payload: %{"approval_status" => "draft"})
+    approved = version!(context, 2, "100.00")
+    assert :ok = perform(approved)
+    {:ok, _} = Tenants.update_tenant(context.tenant, %{posting_mode: :require_approval})
+
+    assert {:ok, :skipped_unapproved} = Engine.run_for_canonical(draft)
+    assert :ok = perform(draft)
+    assert primary_entry(approved).status == :posted
+    independently(context.tenant.id, fn -> refute Repo.exists?(QuarantineRecord) end)
+  end
+
+  @tag :production_shaped
+  test "a closed period keeps an effective date that differs from the document date",
+       context do
+    first = version!(context, 1, "100.00", effective_date: ~D[2026-07-10])
+    assert :ok = perform(first)
+    close!(context, first.document_date)
+
+    settled = version!(context, 2, "100.00", effective_date: ~D[2026-07-10])
+    assert :ok = perform(settled)
+    assert primary_entry(settled).entry_date == ~D[2026-07-02]
+    assert_no_drift(context, settled)
+
+    edited = version!(context, 3, "100.00", effective_date: ~D[2026-07-12])
+    assert {:error, {:policy_execution_failed, _reason}} = perform(edited)
+    assert primary_entry(settled).status == :posted
+  end
+
+  @tag :production_shaped
+  test "a foreign-currency journal is unchanged only while its exchange rate is", context do
+    {:ok, _} = CurrencyCapability.transition(context.tenant.id, :foreign_documents)
+    {:ok, _} = CurrencyCapability.transition(context.tenant.id, :foreign_posting)
+    record_rate!(context, "1.0837264519283746", ~U[2026-07-01 08:00:00Z])
+
+    [first, late, settled] =
+      for index <- 1..3, do: version!(context, index, "100.00", currency: "EUR")
+
+    assert :ok = perform(first)
+    close!(context, first.document_date)
+    assert :ok = perform(settled)
+    entry = primary_entry(settled)
+    assert entry.entry_date == ~D[2026-07-02]
+    assert_no_drift(context, settled)
+    assert {:ok, :skipped_superseded_version} = Engine.run_for_canonical(late)
+
+    # Both rates convert EUR 100.00 to USD 108.37.
+    record_rate!(context, "1.0837", ~U[2026-07-01 09:00:00Z])
+    corrected = version!(context, 4, "100.00", currency: "EUR")
+    assert {:error, {:policy_execution_failed, _reason}} = perform(corrected)
+    assert primary_entry(settled).status == :posted
   end
 
   for stage <- [
@@ -682,6 +846,77 @@ defmodule Backfill.Policies.EngineTransitionTest do
     end
   end
 
+  defp record_rate!(context, rate, observed_at) do
+    Finance.create_exchange_rate!(
+      %{
+        tenant_id: context.tenant.id,
+        rate_date: ~D[2026-07-01],
+        from_currency: "EUR",
+        to_currency: "USD",
+        rate: Decimal.new(rate),
+        source: "manual",
+        source_reference: "rate-#{rate}",
+        observed_at: observed_at
+      },
+      tenant: context.tenant.id,
+      authorize?: false
+    )
+  end
+
+  defp assert_late!(context, version) do
+    assert {:ok, :late_data_quarantined} = Engine.run_for_canonical(version)
+
+    independently(context.tenant.id, fn ->
+      assert Repo.one!(QuarantineRecord).details["incoming_version_id"] == version.id
+    end)
+  end
+
+  defp close!(context, through) do
+    assert {:ok, _tenant} =
+             Tenants.set_closing_date(context.tenant, %{
+               books_closed_through: through,
+               closing_date_enforcement: :hard_block
+             })
+  end
+
+  defp planned_dates(version) do
+    {:ok, dates} =
+      SnapshotTransaction.run(version.tenant_id, fn ->
+        runs = Repo.all(from(r in PolicyRun, where: r.tenant_id == ^version.tenant_id))
+
+        entries =
+          from(e in JournalEntry, where: e.tenant_id == ^version.tenant_id)
+          |> Repo.all()
+          |> Ash.load!(:lines, tenant: version.tenant_id, authorize?: false)
+
+        {:ok, bundles} = Preparation.prepare(version)
+
+        assert {:ok, %{status: :planned} = plan} =
+                 TransitionPlanner.plan_transition(version, bundles, runs, entries, [])
+
+        plan.entries_created |> Enum.map(&{&1.role, &1.entry_date}) |> Enum.sort()
+      end)
+
+    dates
+  end
+
+  defp entry_dates(version) do
+    independently(version.tenant_id, fn ->
+      from(e in JournalEntry, where: e.canonical_document_version_id == ^version.id)
+      |> Repo.all()
+      |> Enum.map(&{if(&1.reverses_entry_id, do: :reversal, else: :replacement), &1.entry_date})
+      |> Enum.sort()
+    end)
+  end
+
+  defp assert_no_drift(context, version) do
+    assert {:ok, %{body: body, status: :reported}} =
+             DriftAnalysis.run(context.tenant.id, [version.id])
+
+    report = Jason.decode!(body)
+    assert [%{"policy_id" => _}] = report["no_drift"], inspect(report, pretty: true)
+  end
+
   defp invoice_policy!(tenant_id, name, priority) do
     Repo.with_tenant(tenant_id, fn ->
       Repo.insert!(%AccountingPolicy{
@@ -712,17 +947,18 @@ defmodule Backfill.Policies.EngineTransitionTest do
         tenant_id: context.tenant.id,
         document_id: context.document.id,
         document_type: Keyword.get(opts, :document_type, "invoice"),
-        currency: "USD",
+        currency: Keyword.get(opts, :currency, "USD"),
         total_amount: Decimal.new(amount),
         payload:
           Keyword.get(opts, :payload, %{
             "invoice_id" => context.document.source_id,
-            "currency" => "USD",
+            "currency" => Keyword.get(opts, :currency, "USD"),
             "total_amount" => amount,
             "lines" => [%{"description" => "Service", "amount" => amount}]
           }),
         payload_hash: Ecto.UUID.generate(),
         document_date: ~D[2026-07-01],
+        effective_date: Keyword.get(opts, :effective_date),
         recorded_at: Keyword.get(opts, :recorded_at, DateTime.add(now, sequence, :second)),
         version_sequence: sequence,
         version_type: Keyword.get(opts, :version_type, :initial),

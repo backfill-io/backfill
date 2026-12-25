@@ -142,6 +142,56 @@ defmodule Backfill.LedgerCI.TransitionPlannerTest do
     assert original.status == :reversed
   end
 
+  test "an unchanged journal follows its reversal out of a closed period" do
+    run = run(@run1_id, @v1_id, :completed, @entry1_id)
+
+    # Post in an open period first, so the entry has the values a policy stores.
+    assert {:ok, %{entries_created: [posted]}} = plan(version(@v1_id), bundle(), [], [])
+
+    original =
+      @entry1_id
+      |> entry(run, :posted, "100.00", nil, entry_date: ~D[2026-05-15])
+      |> Map.merge(Map.take(posted, [:lines, :currency_conversion_status]))
+
+    may = [document_date: ~D[2026-05-15]]
+    settled = version(@v2_id, may)
+
+    assert {:ok, result} = plan(settled, bundle(), [run], [original])
+    assert Enum.map(result.entries_created, & &1.entry_date) == [~D[2026-06-01], ~D[2026-06-01]]
+
+    # Dates may arrive as ISO strings.
+    text = %{settled | document_date: "2026-05-15", effective_date: "2026-05-15"}
+    assert {:ok, result} = plan(text, bundle(), [run], [original])
+    assert Enum.map(result.entries_created, & &1.entry_date) == [~D[2026-06-01], ~D[2026-06-01]]
+
+    # A reversal can only come from the planned version. Chains get a full review.
+    restored = version(@v3_id, [parent_version_id: @v2_id] ++ may)
+    bundles = %{@v2_id => [bundle(outcome: :no_lines)], @v3_id => [bundle()]}
+
+    assert {:ok, %{status: :requires_expanded_review, entries_created: []} = chain} =
+             plan([settled, restored], bundles, [run], [original])
+
+    assert Enum.any?(chain.escalations, &(inspect(&1) =~ "dependent_version_chain"))
+  end
+
+  test "a correction keeps an earlier run linked to its reversal" do
+    first_run =
+      @run1_id |> run(@v1_id, :reversed, @entry1_id) |> Map.put(:reversal_entry_id, @entry2_id)
+
+    original = entry(@entry1_id, first_run, :reversed, "100.00")
+
+    reversal =
+      @entry2_id
+      |> entry(first_run, :posted, "100.00")
+      |> Map.put(:reverses_entry_id, @entry1_id)
+
+    assert {:ok, result} =
+             plan(version(@v2_id), bundle(), [first_run], [original, reversal])
+
+    assert %{status: :passed} =
+             Enum.find(result.invariant_results, &(&1.name == :lifecycle_lineage))
+  end
+
   test "reversal fields match the production reversal builder" do
     run = run(@run1_id, @v1_id, :completed, @entry1_id)
 
@@ -526,6 +576,7 @@ defmodule Backfill.LedgerCI.TransitionPlannerTest do
 
   defp entry(id, run, status, amount, approval_group \\ nil, opts \\ []) do
     amount = Decimal.new(amount)
+    entry_date = Keyword.get(opts, :entry_date, ~D[2026-06-15])
 
     %{
       id: id,
@@ -533,9 +584,9 @@ defmodule Backfill.LedgerCI.TransitionPlannerTest do
       policy_id: run.id,
       canonical_document_id: @document_id,
       canonical_document_version_id: run.canonical_document_version_id,
-      entry_date: ~D[2026-06-15],
-      effective_date: ~D[2026-06-15],
-      posting_period: "2026-06",
+      entry_date: entry_date,
+      effective_date: entry_date,
+      posting_period: entry_date |> Date.to_iso8601() |> String.slice(0, 7),
       status: status,
       approval_set_id: approval_group,
       reverses_entry_id: Keyword.get(opts, :reverses_entry_id),

@@ -35,7 +35,7 @@ defmodule Backfill.Policies.Execution do
 
   @doc "Attaches the posting dates and policy lineage used by both persistence and drift replay."
   def journal_entry_attributes(entry, run, version) do
-    effective_date = version.effective_date || version.document_date
+    effective_date = effective_date(version)
 
     Map.merge(entry, %{
       tenant_id: run.tenant_id,
@@ -48,6 +48,9 @@ defmodule Backfill.Policies.Execution do
       posting_period: PostingPeriod.for_date(effective_date)
     })
   end
+
+  @doc "Returns the effective date of the entries a version posts."
+  def effective_date(version), do: version.effective_date || version.document_date
 
   defp execute(module, canonical_version, tenant, posting_mode, config) do
     with {:ok, policy_output} <- module.execute(canonical_version, config),

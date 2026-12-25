@@ -1,5 +1,12 @@
 # API changelog
 
+## Unreleased
+
+- In `/v1/proposal_batches`, a signed-in person can add an invoice or payment
+  without `evidence`. A supplied file is checked as before. `GET /v1/book` lists
+  `batch_files_optional` when the server supports this. API clients submitting to
+  `POST /v1/proposals` must still include one file.
+
 ## Backfill 0.5.0
 
 ### Proposals and restricted keys

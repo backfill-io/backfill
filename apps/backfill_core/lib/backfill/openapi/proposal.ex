@@ -58,7 +58,14 @@ defmodule Backfill.OpenAPI.Proposal do
 
   def batch_submissions do
     Enum.map(submissions(), fn schema ->
-      schema = update_in(schema["properties"], &Map.delete(&1, "batch_id"))
+      schema =
+        schema
+        |> update_in(["properties"], &Map.delete(&1, "batch_id"))
+        |> update_in(["required"], &List.delete(&1, "evidence"))
+        |> update_in(
+          ["properties", "evidence", "description"],
+          &("Optional. " <> &1 <> " Omit it when there is no original file.")
+        )
 
       if schema["properties"]["action"]["enum"] == ["record_payment"] do
         put_in(

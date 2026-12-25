@@ -1712,7 +1712,7 @@ export interface Components {
       account_ids?: never;
       action: "import_invoice";
       draft_key?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "application/pdf";
         filename: string;
@@ -1744,7 +1744,7 @@ export interface Components {
       account_ids?: never;
       action: "record_payment";
       draft_key?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "image/png" | "image/jpeg";
         filename: string;

@@ -2,7 +2,7 @@
 
 defmodule Backfill.FinancialProposals.Deposit do
   @moduledoc """
-  Validates a screenshot-backed receipt against an existing invoice or the
+  Validates a proposed receipt against an existing invoice or the
   submitting client's proposed invoice. A link never approves its target.
   """
   import Ecto.Query

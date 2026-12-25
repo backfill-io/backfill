@@ -50,10 +50,14 @@ defmodule Backfill.FinancialProposals.External do
     end
   end
 
-  @doc "Prepare a private operator draft with the same evidence and duplicate checks as API intake."
+  @doc """
+  Prepare a private operator draft with the same duplicate checks as API intake.
+  The person who stages it also reviews it, so the source file is optional. A
+  supplied file is validated and bound exactly like API evidence.
+  """
   def stage_operator(actor, params, key) do
     with :ok <- FinancialProposals.can_write(actor, :operator),
-         {:ok, request} <- decode(params, actor, key) do
+         {:ok, request} <- decode_operator(params, actor, key) do
       prepare(actor, %{request | key: key})
     end
   end
@@ -76,6 +80,15 @@ defmodule Backfill.FinancialProposals.External do
 
   defp valid_key(_), do: {:error, :idempotency_key_required}
 
+  defp decode_operator(params, actor, key) when is_map_key(params, "evidence"),
+    do: decode(params, actor, key)
+
+  defp decode_operator(%{"action" => action, "payload" => payload} = params, actor, key)
+       when map_size(params) == 2 and is_map(payload) and is_map_key(@actions, action),
+       do: {:ok, request(actor, key, action, nil, payload, nil)}
+
+  defp decode_operator(_, _, _), do: {:error, :invalid_proposal}
+
   defp decode(
          %{"action" => action, "payload" => payload, "evidence" => evidence} = params,
          actor,
@@ -88,15 +101,7 @@ defmodule Backfill.FinancialProposals.External do
     with true <- Map.drop(params, ~w(action payload evidence batch_id)) == %{},
          true <- not Map.has_key?(params, "batch_id") or valid_batch?(batch),
          {:ok, file} <- Evidence.decode(kind, evidence) do
-      {:ok,
-       %{
-         kind: kind,
-         batch_id: batch,
-         payload: payload,
-         file: file,
-         key: "api:" <> FinancialProposals.digest({actor.api_client_id, key}),
-         digest: FinancialProposals.digest({action, batch, payload, Map.delete(file, :bytes)})
-       }}
+      {:ok, request(actor, key, action, batch, payload, file)}
     else
       false -> {:error, :invalid_proposal}
       error -> error
@@ -104,6 +109,19 @@ defmodule Backfill.FinancialProposals.External do
   end
 
   defp decode(_, _, _), do: {:error, :invalid_proposal}
+
+  defp request(actor, key, action, batch, payload, file) do
+    source = if file, do: Map.delete(file, :bytes)
+
+    %{
+      kind: @actions[action],
+      batch_id: batch,
+      payload: payload,
+      file: file,
+      key: "api:" <> FinancialProposals.digest({actor.api_client_id, key}),
+      digest: FinancialProposals.digest({action, batch, payload, source})
+    }
+  end
 
   defp valid_batch?(batch) do
     is_binary(batch) and String.length(batch) in 1..120 and String.trim(batch) != "" and
@@ -128,9 +146,9 @@ defmodule Backfill.FinancialProposals.External do
              actor.tenant.id,
              %{request | payload: payload},
              identity,
-             request.file.sha256
+             request.file && request.file.sha256
            ) do
-      ref = Evidence.reference(request.file)
+      ref = request.file && Evidence.reference(request.file)
 
       attrs = %{
         tenant_id: actor.tenant.id,
@@ -143,7 +161,7 @@ defmodule Backfill.FinancialProposals.External do
         evidence: %{
           "input_digest" => request.digest,
           "identity" => identity,
-          "attachments" => [ref]
+          "attachments" => List.wrap(ref)
         }
       }
 
@@ -159,7 +177,7 @@ defmodule Backfill.FinancialProposals.External do
       |> Map.merge(%{origin: :operator, proposed_by_id: id})
 
     with {:ok, proposal} <- Finance.create_proposal(attrs, FinancialProposals.opts(actor)),
-         :ok <- Evidence.store(actor, ref, file) do
+         :ok <- if(file, do: Evidence.store(actor, ref, file), else: :ok) do
       {:ok, proposal}
     end
   end
@@ -223,6 +241,8 @@ defmodule Backfill.FinancialProposals.External do
       :ok
     end
   end
+
+  defp same_event(_, %{kind: :invoice_import}, same_identity, nil), do: same_identity
 
   # A single PDF represents one issued invoice even if extraction misreads the number.
   defp same_event(tenant_id, %{kind: :invoice_import}, same_identity, file_hash) do

@@ -957,6 +957,85 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     refute Map.has_key?(remote, "customer_name")
   end
 
+  test "a reviewer can enter an invoice and its payment without original files", ctx do
+    actor = ctx.reviewer
+    {:ok, batch} = Workspace.create(actor, %{"title" => "No files"}, "new")
+    invoice = Map.drop(request(ctx, :invoice), ["batch_id", "evidence"])
+    assert {:ok, batch} = change(actor, batch, [invoice], "invoice")
+    assert [%{evidence: nil, id: invoice_id}] = batch.items
+    assert {:error, :invalid_evidence} = Workspace.evidence(actor, batch.id, invoice_id)
+
+    receipt =
+      payment_request(ctx, %{"invoice_proposal_id" => invoice_id}, "2026-11-10")
+      |> Map.delete("evidence")
+      |> put_in(["payload", "amount"], "100.00")
+
+    assert {:ok, batch} = change(actor, batch, [receipt], "receipt")
+
+    # The invoice number and the deposit still identify each document.
+    again = put_in(invoice, ["payload", "document_number"], "studio-17")
+    assert {:error, :duplicate_invoice} = change(actor, batch, [again], "same-number")
+    scanned = Map.delete(request(ctx, :invoice), "batch_id")
+    assert {:error, :duplicate_invoice} = change(actor, batch, [scanned], "same-with-a-file")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
+    renamed = put_in(receipt, ["payload", "reference"], "Another reference")
+    assert {:error, :duplicate_payment} = change(actor, batch, [renamed], "same-deposit")
+
+    # Two invoices without files share nothing except the missing file.
+    other = put_in(invoice, ["payload", "document_number"], "STUDIO-18")
+    assert {:ok, batch} = change(actor, batch, [other], "second-invoice")
+
+    command = preview!(actor, batch, Enum.map(batch.items, & &1.id))
+    assert {:ok, result} = Workspace.execute(actor, batch.id, command, "approve")
+    assert Enum.all?(result.items, &(&1.status == "applied"))
+
+    invoices = Finance.list_canonical_invoices!(ctx.opts)
+    assert Enum.sort(Enum.map(invoices, & &1.document_number)) == ["STUDIO-17", "STUDIO-18"]
+    assert Enum.all?(invoices, &is_nil(&1.attachment_filename))
+    assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+    assert Repo.all(from(a in Attachment, where: a.tenant_id == ^ctx.tenant.id)) == []
+    assert Path.wildcard(ctx.tmp_dir <> "/**/*") |> Enum.filter(&File.regular?/1) == []
+  end
+
+  test "submitted drafts still need a file, and a missing one never counts as optional", ctx do
+    for kind <- [:invoice, :payment] do
+      command = request(ctx, kind)
+      without = Map.delete(command, "evidence")
+      assert {:error, :invalid_proposal} = submit(ctx.client, without)
+      assert {:error, :invalid_evidence} = submit(ctx.client, Map.put(command, "evidence", []))
+    end
+
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Files"}, "files")
+
+    invoice =
+      request(ctx, :invoice)
+      |> Map.delete("batch_id")
+      |> put_in(["payload", "document_number"], "STUDIO-19")
+      |> rescan()
+
+    empty = Map.put(invoice, "evidence", [])
+    assert {:error, :invalid_evidence} = change(ctx.reviewer, batch, [empty], "empty")
+    extra = invoice |> Map.delete("evidence") |> Map.put("note", "unknown")
+    assert {:error, :invalid_proposal} = change(ctx.reviewer, batch, [extra], "extra")
+
+    # A draft staged with a file cannot lose the record of it and still post.
+    assert {:ok, %{items: [%{id: id}]} = batch} = change(ctx.reviewer, batch, [invoice], "stage")
+    draft = Finance.get_proposal!(id, ctx.opts)
+    evidence = Map.delete(draft.evidence, "attachments")
+    Repo.update_all(from(p in Proposal, where: p.id == ^id), set: [evidence: evidence])
+    selection = %{"revision" => batch.revision, "ids" => [id]}
+    assert {:error, _} = Workspace.preview(ctx.reviewer, batch.id, selection)
+  end
+
+  defp change(actor, batch, changes, key) do
+    Workspace.changes(
+      actor,
+      batch.id,
+      %{"revision" => batch.revision, "changes" => changes},
+      key
+    )
+  end
+
   defp private_invoice(ctx) do
     request = request(ctx, :invoice)
     {_, batch} = claim!(ctx.reviewer, [Map.delete(request, "batch_id")])

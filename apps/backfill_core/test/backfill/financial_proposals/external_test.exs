@@ -1119,8 +1119,13 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     )
   end
 
-  defp set_item!(item, changes),
-    do: {1, _} = Repo.update_all(from(i in Item, where: i.id == ^item.id), set: changes)
+  defp set_item!(item, changes), do: update_record!(Item, item, changes)
+
+  # Tenant isolation hides the record from an update outside its tenant.
+  defp update_record!(resource, record, changes) do
+    query = from(r in resource, where: r.id == ^record.id)
+    {1, _} = Repo.with_tenant(record.tenant_id, fn -> Repo.update_all(query, set: changes) end)
+  end
 
   defp item_line(ctx, item, description, quantity, price, amount) do
     %{
@@ -1178,7 +1183,7 @@ defmodule Backfill.FinancialProposals.ExternalTest do
 
   defp lose_file!(draft) do
     evidence = Map.delete(draft.evidence, "attachments")
-    Repo.update_all(from(p in Proposal, where: p.id == ^draft.id), set: [evidence: evidence])
+    update_record!(Proposal, draft, evidence: evidence)
   end
 
   defp change(actor, batch, changes, key) do

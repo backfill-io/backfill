@@ -3,7 +3,7 @@
 defmodule Backfill.Ledger.UnresolvedCurrencyError do
   @moduledoc "Raised when a financial total would include unclassified journal rows."
 
-  defexception [:tenant_id, :start_date, :end_date, :entry_count]
+  defexception [:tenant_id, :start_date, :end_date, :entry_count, :account_id]
 
   @impl true
   def message(error) do

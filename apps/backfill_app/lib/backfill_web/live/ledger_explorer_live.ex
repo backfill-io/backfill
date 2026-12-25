@@ -17,6 +17,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
   alias Backfill.Ledger.PeriodLock
   alias Backfill.SavedViews.DatasetFilters
   alias BackfillWeb.Helpers.DimensionLoader
+  alias BackfillWeb.LedgerExplorerLive.CurrencyReview
   alias BackfillWeb.LedgerExplorerLive.Data
   alias BackfillWeb.LedgerExplorerLive.EntryForm
   alias BackfillWeb.LedgerExplorerLive.PolicyReview
@@ -44,6 +45,8 @@ defmodule BackfillWeb.LedgerExplorerLive do
       |> assign(:selected_entry, nil)
       |> assign(:selected_entry_source, nil)
       |> assign(:policy_review, nil)
+      |> assign(:currency_review, nil)
+      |> assign(:currency_notice, nil)
       |> assign(:last_csv_export, nil)
       |> assign(DatasetFilters.ledger_entries(%{}))
       |> assign(:trial_balance_as_of, Date.utc_today())
@@ -139,6 +142,7 @@ defmodule BackfillWeb.LedgerExplorerLive do
     |> Data.maybe_select_entry(entry_id)
     |> apply_action_params(params)
     |> Data.load_entries()
+    |> CurrencyReview.load()
   end
 
   defp apply_action_params(%{assigns: %{live_action: :new}} = socket, params) do
@@ -241,6 +245,9 @@ defmodule BackfillWeb.LedgerExplorerLive do
   @impl true
   def handle_event("approve_policy_draft", params, socket),
     do: PolicyReview.approve(socket, params)
+
+  @impl true
+  def handle_event("confirm_currency", _params, socket), do: CurrencyReview.confirm(socket)
 
   @impl true
   def handle_event("update_memo", params, socket),

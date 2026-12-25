@@ -40,7 +40,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     import_job_id: :import_job_id,
     search: :search,
     functional_currency: :functional_currency,
-    transaction_currency: :transaction_currency
+    transaction_currency: :transaction_currency,
+    currency_status: :currency_status
   ]
 
   # ============================================================================
@@ -308,7 +309,8 @@ defmodule BackfillWeb.LedgerExplorerLive.Data do
     |> assign(:total_pages, ceil(total_count / @per_page))
   end
 
-  defp entry_query_options(socket) do
+  @doc "The current list filters and sort order, without a page."
+  def entry_query_options(socket) do
     Map.take(socket.assigns, [:sort_by, :sort_order | Keyword.keys(@entry_params)])
   end
 

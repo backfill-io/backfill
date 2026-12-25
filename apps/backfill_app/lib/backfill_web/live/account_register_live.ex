@@ -53,6 +53,7 @@ defmodule BackfillWeb.AccountRegisterLive do
       |> assign(:account, nil)
       |> assign(:show_balance, false)
       |> assign(:register, nil)
+      |> assign(:currency_notice, nil)
       |> assign(:grouped_transactions, [])
       |> assign(:last_csv_export, nil)
       |> assign(:saved_views, [])

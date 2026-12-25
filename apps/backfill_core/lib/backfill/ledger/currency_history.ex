@@ -25,6 +25,7 @@ defmodule Backfill.Ledger.CurrencyHistory do
         entry.currency_conversion_status IS NULL
         OR entry.currency_conversion_status = 'legacy_unresolved'
       )
+      AND ($ENTRY_IDS::uuid[] IS NULL OR entry.id = ANY($ENTRY_IDS::uuid[]))
   ),
   candidate_routes AS (
     SELECT entry.id AS entry_id,
@@ -171,6 +172,48 @@ defmodule Backfill.Ledger.CurrencyHistory do
   )
   """
 
+  @categories_cte """
+  , line_snapshots AS (
+    SELECT entry.id AS entry_id,
+           COALESCE(
+             JSONB_AGG(TO_JSONB(line) ORDER BY line.id)
+               FILTER (WHERE line.id IS NOT NULL),
+             '[]'::jsonb
+           ) AS lines
+    FROM target_entries AS entry
+    LEFT JOIN finance_journal_entry_lines AS line
+      ON line.tenant_id = entry.tenant_id
+     AND line.journal_entry_id = entry.id
+    GROUP BY entry.id
+  ),
+  plan_rows AS (
+    SELECT entry.id::text AS id,
+           TO_JSONB(entry) AS entry,
+           line_snapshots.lines,
+           COALESCE(line_stats.line_count, 0) AS line_count,
+           COALESCE(line_stats.valued_line_count, 0) AS valued_line_count,
+           COALESCE(candidate_summary.candidate_count, 0) AS candidate_count,
+           candidate_summary.candidate_currency,
+           COALESCE(candidate_summary.evidence_routes, ARRAY[]::text[]) AS evidence_routes
+    FROM target_entries AS entry
+    JOIN line_snapshots ON line_snapshots.entry_id = entry.id
+    LEFT JOIN line_stats ON line_stats.entry_id = entry.id
+    LEFT JOIN candidate_summary ON candidate_summary.entry_id = entry.id
+  ),
+  categorized_rows AS (
+    SELECT plan_rows.*,
+           CASE
+             WHEN candidate_count > 1 THEN 'conflicting_evidence'
+             WHEN candidate_count = 1 AND candidate_currency <> $2 THEN 'known_foreign'
+             WHEN line_count = 0 OR valued_line_count > 0 THEN 'other_unresolved'
+             WHEN candidate_count = 1 AND candidate_currency = $2 THEN 'provable_same'
+             WHEN candidate_count = 0 AND entry->>'currency' IS NULL THEN 'attestable'
+             ELSE 'other_unresolved'
+           END AS category
+    FROM plan_rows
+  )
+  """
+
   @type plan :: %{
           schema_version: pos_integer(),
           tenant_id: Ecto.UUID.t(),
@@ -184,14 +227,53 @@ defmodule Backfill.Ledger.CurrencyHistory do
           target_digest: String.t()
         }
 
-  @doc "Returns an aggregate, content-addressed plan without changing journal data."
-  @spec plan_tenant!(Ecto.UUID.t()) :: plan()
-  def plan_tenant!(tenant_id) do
+  @type category ::
+          :provable_same
+          | :attestable
+          | :known_foreign
+          | :conflicting_evidence
+          | :other_unresolved
+  @categories Map.new(
+                ~w(provable_same attestable known_foreign conflicting_evidence other_unresolved)a,
+                &{Atom.to_string(&1), &1}
+              )
+
+  @doc """
+  Returns an aggregate, content-addressed plan without changing journal data.
+
+  Pass entry IDs to plan only those entries.
+  """
+  @spec plan_tenant!(Ecto.UUID.t(), [Ecto.UUID.t()] | nil) :: plan()
+  def plan_tenant!(tenant_id, entry_ids \\ nil) do
     tenant_id = validate_tenant_id!(tenant_id)
 
     Repo.with_tenant(tenant_id, fn ->
       functional_currency = functional_currency!(tenant_id)
-      plan_in_context!(tenant_id, functional_currency)
+      plan_in_context!(tenant_id, functional_currency, entry_ids)
+    end)
+  end
+
+  @doc "Explains, for each given entry awaiting classification, whether it can be classified."
+  @spec categorize_entries(Ecto.UUID.t(), [Ecto.UUID.t()]) :: %{
+          Ecto.UUID.t() => %{category: category(), evidence_currency: String.t() | nil}
+        }
+  def categorize_entries(tenant_id, entry_ids) do
+    tenant_id = validate_tenant_id!(tenant_id)
+
+    sql =
+      evidence_cte("$3") <>
+        @categories_cte <> "SELECT id, category, candidate_currency FROM categorized_rows"
+
+    Repo.with_tenant(tenant_id, fn ->
+      params = [
+        Ecto.UUID.dump!(tenant_id),
+        functional_currency!(tenant_id),
+        dump_ids(entry_ids)
+      ]
+
+      for [id, category, currency] <- Repo.query!(sql, params).rows, into: %{} do
+        {id, %{category: @categories[category], evidence_currency: currency}}
+      end
     end)
   end
 
@@ -203,30 +285,33 @@ defmodule Backfill.Ledger.CurrencyHistory do
   callers must provide `:attested_currency`, `:expected_attestable_count`,
   `:expected_plan_digest`, and `:attestation_ref`. The attested currency must equal
   the tenant's functional currency because this operation never invents an FX rate.
+
+  Pass `:entry_ids` to classify only those entries, using a plan made for the same IDs.
   """
   @spec classify_tenant!(Ecto.UUID.t(), keyword()) :: map()
   def classify_tenant!(tenant_id, opts) do
     tenant_id = validate_tenant_id!(tenant_id)
+    entry_ids = Keyword.get(opts, :entry_ids)
 
     Repo.with_tenant(tenant_id, fn ->
       Repo.advisory_xact_lock("currency_history_classification", tenant_id)
-      lock_targets!(tenant_id)
+      lock_targets!(tenant_id, entry_ids)
 
       functional_currency = functional_currency!(tenant_id)
-      plan = plan_in_context!(tenant_id, functional_currency)
+      plan = plan_in_context!(tenant_id, functional_currency, entry_ids)
       validate_expected_plan!(plan, opts)
       validate_no_blockers!(plan)
       attestation = validate_attestation!(plan, opts)
 
       resolved_entries =
-        resolve_same_currency!(tenant_id, functional_currency, plan.target_digest)
+        resolve_same_currency!(tenant_id, functional_currency, plan.target_digest, entry_ids)
 
       attested_entries =
-        attest_unproven!(tenant_id, functional_currency, plan, attestation)
+        attest_unproven!(tenant_id, functional_currency, plan, attestation, entry_ids)
 
       resolve_same_currency_lines!(tenant_id, plan.target_digest)
 
-      remaining = plan_in_context!(tenant_id, functional_currency).target_count
+      remaining = plan_in_context!(tenant_id, functional_currency, entry_ids).target_count
 
       if remaining != 0 do
         raise "historical-currency classification left #{remaining} target entries; rolling back"
@@ -252,49 +337,16 @@ defmodule Backfill.Ledger.CurrencyHistory do
     end
   end
 
-  defp plan_in_context!(tenant_id, functional_currency) do
+  defp evidence_cte(entry_ids), do: String.replace(@evidence_cte, "$ENTRY_IDS", entry_ids)
+
+  defp dump_ids(nil), do: nil
+  defp dump_ids(ids), do: Enum.map(ids, &Ecto.UUID.dump!/1)
+
+  defp plan_in_context!(tenant_id, functional_currency, entry_ids) do
     sql =
-      @evidence_cte <>
+      evidence_cte("$3") <>
+        @categories_cte <>
         """
-        , line_snapshots AS (
-          SELECT entry.id AS entry_id,
-                 COALESCE(
-                   JSONB_AGG(TO_JSONB(line) ORDER BY line.id)
-                     FILTER (WHERE line.id IS NOT NULL),
-                   '[]'::jsonb
-                 ) AS lines
-          FROM target_entries AS entry
-          LEFT JOIN finance_journal_entry_lines AS line
-            ON line.tenant_id = entry.tenant_id
-           AND line.journal_entry_id = entry.id
-          GROUP BY entry.id
-        ),
-        plan_rows AS (
-          SELECT entry.id::text AS id,
-                 TO_JSONB(entry) AS entry,
-                 line_snapshots.lines,
-                 COALESCE(line_stats.line_count, 0) AS line_count,
-                 COALESCE(line_stats.valued_line_count, 0) AS valued_line_count,
-                 COALESCE(candidate_summary.candidate_count, 0) AS candidate_count,
-                 candidate_summary.candidate_currency,
-                 COALESCE(candidate_summary.evidence_routes, ARRAY[]::text[]) AS evidence_routes
-          FROM target_entries AS entry
-          JOIN line_snapshots ON line_snapshots.entry_id = entry.id
-          LEFT JOIN line_stats ON line_stats.entry_id = entry.id
-          LEFT JOIN candidate_summary ON candidate_summary.entry_id = entry.id
-        ),
-        categorized_rows AS (
-          SELECT plan_rows.*,
-                 CASE
-                   WHEN candidate_count > 1 THEN 'conflicting_evidence'
-                   WHEN candidate_count = 1 AND candidate_currency <> $2 THEN 'known_foreign'
-                   WHEN line_count = 0 OR valued_line_count > 0 THEN 'other_unresolved'
-                   WHEN candidate_count = 1 AND candidate_currency = $2 THEN 'provable_same'
-                   WHEN candidate_count = 0 AND entry->>'currency' IS NULL THEN 'attestable'
-                   ELSE 'other_unresolved'
-                 END AS category
-          FROM plan_rows
-        )
         SELECT COUNT(*)::bigint AS target_count,
                COUNT(*) FILTER (WHERE category = 'provable_same')::bigint
                  AS provable_same_currency_count,
@@ -330,7 +382,11 @@ defmodule Backfill.Ledger.CurrencyHistory do
         target_digest
       ]
     ] =
-      Repo.query!(sql, [Ecto.UUID.dump!(tenant_id), functional_currency]).rows
+      Repo.query!(sql, [
+        Ecto.UUID.dump!(tenant_id),
+        functional_currency,
+        dump_ids(entry_ids)
+      ]).rows
 
     %{
       schema_version: 1,
@@ -419,8 +475,8 @@ defmodule Backfill.Ledger.CurrencyHistory do
     raise ArgumentError, "attested_currency is required for unproven history"
   end
 
-  defp lock_targets!(tenant_id) do
-    dumped_tenant_id = Ecto.UUID.dump!(tenant_id)
+  defp lock_targets!(tenant_id, entry_ids) do
+    params = [Ecto.UUID.dump!(tenant_id), dump_ids(entry_ids)]
 
     Repo.query!(
       """
@@ -432,10 +488,11 @@ defmodule Backfill.Ledger.CurrencyHistory do
           currency_conversion_status IS NULL
           OR currency_conversion_status = 'legacy_unresolved'
         )
+        AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
       ORDER BY id
       FOR UPDATE
       """,
-      [dumped_tenant_id]
+      params
     )
 
     Repo.query!(
@@ -451,16 +508,17 @@ defmodule Backfill.Ledger.CurrencyHistory do
           entry.currency_conversion_status IS NULL
           OR entry.currency_conversion_status = 'legacy_unresolved'
         )
+        AND ($2::uuid[] IS NULL OR entry.id = ANY($2::uuid[]))
       ORDER BY line.id
       FOR UPDATE OF line
       """,
-      [dumped_tenant_id]
+      params
     )
   end
 
-  defp resolve_same_currency!(tenant_id, functional_currency, plan_digest) do
+  defp resolve_same_currency!(tenant_id, functional_currency, plan_digest, entry_ids) do
     sql =
-      @evidence_cte <>
+      evidence_cte("$4") <>
         """
         UPDATE finance_journal_entries AS entry
         SET currency = candidate_summary.candidate_currency,
@@ -486,14 +544,19 @@ defmodule Backfill.Ledger.CurrencyHistory do
           AND candidate_summary.candidate_currency = $2
         """
 
-    Repo.query!(sql, [Ecto.UUID.dump!(tenant_id), functional_currency, plan_digest]).num_rows
+    Repo.query!(sql, [
+      Ecto.UUID.dump!(tenant_id),
+      functional_currency,
+      plan_digest,
+      dump_ids(entry_ids)
+    ]).num_rows
   end
 
-  defp attest_unproven!(_tenant_id, _functional_currency, _plan, nil), do: 0
+  defp attest_unproven!(_tenant_id, _functional_currency, _plan, nil, _entry_ids), do: 0
 
-  defp attest_unproven!(tenant_id, functional_currency, plan, attestation) do
+  defp attest_unproven!(tenant_id, functional_currency, plan, attestation, entry_ids) do
     sql =
-      @evidence_cte <>
+      evidence_cte("$6") <>
         """
         UPDATE finance_journal_entries AS entry
         SET currency = $2::text,
@@ -532,7 +595,8 @@ defmodule Backfill.Ledger.CurrencyHistory do
         functional_currency,
         attestation.ref,
         attestation.expected_count,
-        attestation.plan_digest
+        attestation.plan_digest,
+        dump_ids(entry_ids)
       ]).num_rows
 
     if count != plan.attestable_count do

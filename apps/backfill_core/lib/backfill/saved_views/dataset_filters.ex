@@ -18,9 +18,13 @@ defmodule Backfill.SavedViews.DatasetFilters do
       search: text_filter(params, ["search"]),
       functional_currency:
         text_filter(params, ["functional_currency", "functional_currency_filter"]),
-      transaction_currency: text_filter(params, ["transaction_currency", "currency_filter"])
+      transaction_currency: text_filter(params, ["transaction_currency", "currency_filter"]),
+      currency_status: currency_status(params["currency_status"])
     }
   end
+
+  defp currency_status("unresolved"), do: "unresolved"
+  defp currency_status(_), do: nil
 
   defp text_filter(params, keys) do
     case filter_value(params, keys) do

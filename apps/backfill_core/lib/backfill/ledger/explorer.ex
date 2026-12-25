@@ -6,6 +6,7 @@ defmodule Backfill.Ledger.Explorer do
 
   alias Backfill.Csv.ExportFile
   alias Backfill.Domains.Ledger
+  alias Backfill.Ledger.CurrencyResolution
   alias Backfill.Ledger.Queries.AccountBalance
   alias Backfill.Ledger.Reports.TrialBalance
   alias Backfill.Permissions
@@ -26,6 +27,15 @@ defmodule Backfill.Ledger.Explorer do
         |> load_lines(tenant_id, actor)
 
       {entries, Repo.aggregate(base, :count)}
+    end)
+  end
+
+  @doc "Returns the ID of every entry matching the filters."
+  def entry_ids(tenant_id, actor, filters) do
+    Permissions.authorize_tenant!(actor, tenant_id, "finance:read")
+
+    Repo.with_tenant(tenant_id, fn ->
+      tenant_id |> entry_query(filters) |> select([e], e.id) |> Repo.all()
     end)
   end
 
@@ -101,7 +111,13 @@ defmodule Backfill.Ledger.Explorer do
     |> filter_by_memo(filters[:search])
     |> filter_by_functional_currency(filters[:functional_currency])
     |> filter_by_transaction_currency(filters[:transaction_currency])
+    |> filter_by_currency_status(filters[:currency_status])
   end
+
+  defp filter_by_currency_status(query, "unresolved"),
+    do: CurrencyResolution.filter_unresolved(query)
+
+  defp filter_by_currency_status(query, _status), do: query
 
   defp filter_by_memo(query, search) when is_binary(search) and search != "" do
     where(query, [entry], ilike(entry.memo, ^"%#{search}%"))

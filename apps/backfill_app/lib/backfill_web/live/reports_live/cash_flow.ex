@@ -339,7 +339,7 @@ defmodule BackfillWeb.ReportsLive.CashFlow do
         <div :if={@cash_flow_error} id="cash-flow-classification-error" role="alert" class="alert alert-warning">
           {@cash_flow_error}
         </div>
-        <ReportComponents.currency_notice entry_count={@currency_notice} />
+        <ReportComponents.currency_notice notice={@currency_notice} />
         <.cash_flow_report
           :if={!@cash_flow_error and !@currency_notice}
           report={@cash_flow_report}

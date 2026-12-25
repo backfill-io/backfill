@@ -189,7 +189,7 @@ defmodule BackfillWeb.ReportsLive.SalesTaxLiability do
       </FilterPanel.filter_panel>
 
       <div class="flex-1 overflow-y-auto p-6">
-        <ReportComponents.currency_notice entry_count={@currency_notice} />
+        <ReportComponents.currency_notice notice={@currency_notice} />
         <SalesTaxLiabilityComponents.tax_report
           :if={!@currency_notice}
           report={@report}

@@ -1,15 +1,39 @@
 # API changelog
 
-## Unreleased
+## Backfill 0.5.1
 
-- `evidence` is optional for invoices and payments, both in `POST /v1/proposals`
-  and in `/v1/proposal_batches`. Omit the field when there is no original file.
-  A supplied file is checked as before, and the reviewer sees when there is none.
+### Proposals
+
+- `evidence` is optional for invoices and payments submitted through
+  `POST /v1/proposals` or staged with `POST /v1/proposal_batches/{id}/changes`.
+  Omit the field when there is no original file. Sending `[]` or `null`
+  still fails validation. Reviewers see when a proposal has no file.
   `GET /v1/book` lists `batch_files_optional` when the server supports this.
 - Invoice lines in proposals accept an optional `item_id`, the ID of an active
   product or service from `GET /v1/items` that is sold to customers. The created
   invoice is linked to it, and the reviewer sees its name. `item_names` in a
   proposal batch lists those names. `GET /v1/book` lists `invoice_line_items`.
+- If an invoice lacks a required reporting dimension, the Finance Inbox
+  leaves both the invoice proposal and any linked payment proposal open.
+
+### Invoices and payments
+
+- With `receivables:write`, `POST /v1/invoices` keeps the supplied
+  `document_number` on a draft and defaults to `invoice_id` if omitted.
+  Reusing a source ID or invoice number returns `409 conflict`, even for
+  simultaneous requests. Invoice number comparisons ignore case and
+  surrounding spaces. Retrying the same request with the same
+  `Idempotency-Key` within 24 hours still returns the original result.
+- `GET /v1/invoices/{id}/settlement` returns zero for `balance_due` on
+  invoices marked paid. `amount_paid` still reflects recorded payments.
+- `POST /v1/payments` rejects a completed customer payment with
+  `422 period_closed` if the payment date or any initial allocation date
+  falls in a closed period. Each allocation uses `allocated_at`, then
+  `settled_at`, then `occurred_at`. Later changes take effect when accepted.
+- Keys with `receivables:write` can now send top-level `dimensions` on
+  completed customer payments with `POST /v1/payments`. Missing required
+  dimensions or invalid values return `422 validation_error`. Dimensions
+  inside individual allocations remain outside this scope.
 
 ## Backfill 0.5.0
 

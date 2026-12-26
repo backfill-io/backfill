@@ -7,7 +7,7 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
   import Backfill.TenantsFixtures
 
   alias Backfill.{Actor, ApiClients, Permissions}
-  alias Backfill.Domains.Finance
+  alias Backfill.Domains.{Finance, Ledger}
   alias Backfill.Resources.Finance.{Account, BankAccount, BankTransaction}
 
   setup do
@@ -111,17 +111,7 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
     assert %{"data" => %{"status" => "approved"}} =
              auth(client) |> get(path) |> json_response(200)
 
-    payment = %{
-      "status" => "completed",
-      "amount" => "100.00",
-      "currency" => "USD",
-      "customer_id" => ctx.customer,
-      "deposit_to_account_id" => ctx.chart["cash"],
-      "occurred_at" => "2026-01-20T12:00:00Z",
-      "allocations" => [
-        %{"invoice_id" => id, "amount" => "100", "allocated_at" => "2026-01-20T12:00:00Z"}
-      ]
-    }
+    payment = payment(ctx, id)
 
     request(client, "/v1/payments", %{payment | "allocations" => []}) |> json_response(403)
 
@@ -131,6 +121,64 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
     end
 
     request(client, "/v1/payments", payment) |> json_response(201)
+  end
+
+  test "a receivables key can record a payment with a required reporting dimension", ctx do
+    client = operator(ctx, "receivables:write")
+
+    %{"id" => id, "data" => %{"updated_at" => ts}} =
+      request(client, "/v1/invoices", invoice(ctx)) |> json_response(201)
+
+    request(client, "/v1/invoices/#{id}/post", %{"expected_updated_at" => ts})
+    |> json_response(200)
+
+    opts = [tenant: ctx.tenant.id, authorize?: false]
+
+    region =
+      Ledger.create_dimension_definition!(
+        %{
+          tenant_id: ctx.tenant.id,
+          key: "region",
+          label: "Region",
+          type: :enum,
+          config: %{"use_value_set" => true},
+          required_scopes: ["payment"]
+        },
+        opts
+      )
+
+    Ledger.create_dimension_value!(
+      %{
+        tenant_id: ctx.tenant.id,
+        dimension_definition_id: region.id,
+        value: "west",
+        label: "West"
+      },
+      opts
+    )
+
+    payment = payment(ctx, id)
+    invalid = Map.put(payment, "dimensions", %{"region" => "unknown"})
+
+    for body <- [payment, invalid] do
+      assert %{"code" => "validation_error"} =
+               request(client, "/v1/payments", body) |> json_response(422)
+    end
+
+    valid = Map.put(payment, "dimensions", %{"region" => "west"})
+    [allocation] = payment["allocations"]
+    nested = Map.put(allocation, "dimensions", valid["dimensions"])
+    request(client, "/v1/payments", %{valid | "allocations" => [nested]}) |> json_response(403)
+    request(client, "/v1/payments", Map.put(valid, "metadata", %{})) |> json_response(403)
+    assert Finance.list_canonical_payments!(opts) == []
+    assert Finance.get_canonical_invoice!(id, opts).payment_status == :unpaid
+
+    %{"id" => payment_id} = request(client, "/v1/payments", valid) |> json_response(201)
+
+    assert %{"data" => %{"dimensions" => %{"region" => "west"}}} =
+             auth(client) |> get("/v1/payments/#{payment_id}") |> json_response(200)
+
+    assert Finance.get_canonical_invoice!(id, opts).payment_status == :paid
   end
 
   test "journal creation does not allow period overrides, reversal targets, or replay after revocation",
@@ -258,6 +306,20 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
           "amount" => "100.00",
           "account_id" => ctx.chart["revenue"]
         }
+      ]
+    }
+  end
+
+  defp payment(ctx, id) do
+    %{
+      "status" => "completed",
+      "amount" => "100.00",
+      "currency" => "USD",
+      "customer_id" => ctx.customer,
+      "deposit_to_account_id" => ctx.chart["cash"],
+      "occurred_at" => "2026-01-20T12:00:00Z",
+      "allocations" => [
+        %{"invoice_id" => id, "amount" => "100", "allocated_at" => "2026-01-20T12:00:00Z"}
       ]
     }
   end

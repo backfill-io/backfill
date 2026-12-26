@@ -77,7 +77,7 @@ defmodule BackfillWeb.Plugs.BookkeepingScope do
          actor
        ) do
     fields =
-      ~w(amount currency status customer_id occurred_at reference_number memo deposit_to_account_id allocations)
+      ~w(amount currency status customer_id occurred_at reference_number memo deposit_to_account_id allocations dimensions)
 
     only?(params, fields) and customer?(actor, customer) and
       rows?(allocations, ~w(invoice_id amount allocated_at)) and

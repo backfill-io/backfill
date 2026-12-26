@@ -231,6 +231,81 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     refute has_element?(view, "#{card} button[phx-click=approve_proposal]")
   end
 
+  test "the reviewer sees when an invoice or payment came without a file", ctx do
+    invoice = submit_command(ctx, "import_invoice", invoice_input(ctx))
+    payment = submit_command(ctx, "record_payment", deposit_input(ctx, invoice.id))
+
+    for {proposal, hint} <- [{invoice, "your own records"}, {payment, "your bank account"}] do
+      {:ok, view, _} = live(ctx.conn, "/inbox/#{proposal.result["task_id"]}?type=drafts")
+      card = "#inbox-detail-pane #proposal-#{proposal.id}"
+      assert has_element?(view, "#{card} [data-no-source-file]", "No file attached")
+      assert has_element?(view, "#{card} [data-no-source-file]", hint)
+    end
+
+    {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
+    view |> element("#inbox-table input[phx-click=select_all]") |> render_click()
+    view |> element("button[phx-click=review_selected]") |> render_click()
+    assert has_element?(view, "#proposal-review [data-no-source-file]", "your bank account")
+    view |> element("#approve-selected") |> render_click()
+    assert Finance.get_proposal!(invoice.id, ctx.opts).status == :complete
+    assert Finance.get_proposal!(payment.id, ctx.opts).status == :complete
+
+    with_file =
+      submit(
+        ctx,
+        "import_invoice",
+        Map.put(invoice_input(ctx), "document_number", "INV-16"),
+        "issued.pdf",
+        "application/pdf",
+        @pdf
+      )
+
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{with_file.result["task_id"]}?type=drafts")
+    refute has_element?(view, "[data-no-source-file]")
+  end
+
+  test "the reviewer sees the product, hours and rate on each invoice line", ctx do
+    item =
+      Finance.create_canonical_item!(
+        %{
+          tenant_id: ctx.reviewer.tenant.id,
+          canonical: %{
+            "source_system" => "manual",
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Design work",
+            "item_type" => "service",
+            "is_sold" => true,
+            "is_purchased" => false,
+            "revenue_account_id" => ctx.revenue.id
+          }
+        },
+        ctx.opts
+      )
+
+    line = %{
+      "item_id" => item.id,
+      "description" => "Logo sketches",
+      "quantity" => "3.4",
+      "unit_price" => "25.00",
+      "amount" => "85.00",
+      "account_id" => ctx.revenue.id
+    }
+
+    input = Map.put(invoice_input(ctx), "lines", [line])
+    invoice = submit_command(ctx, "import_invoice", input)
+    link = "a[href='/items/#{item.id}']"
+
+    {:ok, view, _} = live(ctx.conn, "/inbox/#{invoice.result["task_id"]}?type=drafts")
+    card = "#inbox-detail-pane #proposal-#{invoice.id}"
+    assert has_element?(view, "#{card} #{link}", "Design work")
+    assert has_element?(view, "#{card} td", "3.4")
+    view |> element("#{card} button[phx-click=approve_proposal]") |> render_click()
+
+    saved = Finance.get_proposal!(invoice.id, ctx.opts)
+    {:ok, view, _} = live(ctx.conn, "/invoices/#{saved.result["document_id"]}")
+    assert has_element?(view, link, "Design work")
+  end
+
   test "journal editor events cannot change or interrupt a payment review", ctx do
     payment = deposit(ctx, %{"invoice_id" => ctx.ar.first}, "40.00")
     {:ok, view, _} = live(ctx.conn, "/inbox/proposals/#{payment.id}")
@@ -429,15 +504,31 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     submit(ctx, "record_payment", input, "deposit.png", "image/png", @png)
   end
 
+  defp deposit_input(ctx, invoice_id) do
+    %{
+      "invoice_proposal_id" => invoice_id,
+      "payment_date" => "2026-11-13",
+      "deposit_account_id" => ctx.ar.cash,
+      "currency" => "USD",
+      "amount" => "85.00"
+    }
+  end
+
   defp submit(ctx, action, input, name, type, bytes) do
-    command = %{
-      "action" => action,
-      "batch_id" => "november-deposits",
-      "payload" => input,
+    submit_command(ctx, action, input, %{
       "evidence" => [
         %{"filename" => name, "content_type" => type, "base64_content" => Base.encode64(bytes)}
       ]
-    }
+    })
+  end
+
+  defp submit_command(ctx, action, input, evidence \\ %{}) do
+    command =
+      Map.merge(evidence, %{
+        "action" => action,
+        "batch_id" => "november-deposits",
+        "payload" => input
+      })
 
     assert {:ok, %{"id" => id}} =
              FinancialProposals.submit_external(ctx.client, command, Ecto.UUID.generate())

@@ -16,13 +16,13 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     UserManagement
   }
 
-  alias Backfill.Domains.{Finance, Inbox, Ledger}
+  alias Backfill.Domains.{Document, Finance, Inbox, Ledger}
   alias Backfill.FinancialProposals.Workspace
   alias Backfill.FinancialProposals.Workspace.Store.{Batch, Request}
   alias Backfill.Ledger.PolicyJournalApproval
   alias Backfill.Privacy.Deletion
   alias Backfill.Resources.{Attachment, CanonicalMutation, CanonicalVersion, DocumentEdge, Upload}
-  alias Backfill.Resources.Finance.Proposal
+  alias Backfill.Resources.Finance.{Item, Proposal}
   alias Backfill.Test.TenantRecords
   alias Backfill.Workers.{RunPoliciesWorker, TenantDeletionCleanupWorker}
 
@@ -955,6 +955,244 @@ defmodule Backfill.FinancialProposals.ExternalTest do
     refute Map.has_key?(remote, "evidence")
     refute Map.has_key?(remote, "customer_id")
     refute Map.has_key?(remote, "customer_name")
+  end
+
+  test "a reviewer can enter an invoice and its payment without original files", ctx do
+    actor = ctx.reviewer
+    {:ok, batch} = Workspace.create(actor, %{"title" => "No files"}, "new")
+    invoice = Map.drop(request(ctx, :invoice), ["batch_id", "evidence"])
+    assert {:ok, batch} = change(actor, batch, [invoice], "invoice")
+    assert [%{evidence: nil, id: invoice_id}] = batch.items
+    assert {:error, :invalid_evidence} = Workspace.evidence(actor, batch.id, invoice_id)
+
+    receipt =
+      payment_request(ctx, %{"invoice_proposal_id" => invoice_id}, "2026-11-10")
+      |> Map.delete("evidence")
+      |> put_in(["payload", "amount"], "100.00")
+
+    assert {:ok, batch} = change(actor, batch, [receipt], "receipt")
+
+    # The invoice number and the deposit still identify each document.
+    again = put_in(invoice, ["payload", "document_number"], "studio-17")
+    assert {:error, :duplicate_invoice} = change(actor, batch, [again], "same-number")
+    scanned = Map.delete(request(ctx, :invoice), "batch_id")
+    assert {:error, :duplicate_invoice} = change(actor, batch, [scanned], "same-with-a-file")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, request(ctx, :invoice))
+    renamed = put_in(receipt, ["payload", "reference"], "Another reference")
+    assert {:error, :duplicate_payment} = change(actor, batch, [renamed], "same-deposit")
+
+    # Two invoices without files share nothing except the missing file.
+    other = put_in(invoice, ["payload", "document_number"], "STUDIO-18")
+    assert {:ok, batch} = change(actor, batch, [other], "second-invoice")
+
+    command = preview!(actor, batch, Enum.map(batch.items, & &1.id))
+    assert {:ok, result} = Workspace.execute(actor, batch.id, command, "approve")
+    assert Enum.all?(result.items, &(&1.status == "applied"))
+
+    invoices = Finance.list_canonical_invoices!(ctx.opts)
+    assert Enum.sort(Enum.map(invoices, & &1.document_number)) == ["STUDIO-17", "STUDIO-18"]
+    assert Enum.all?(invoices, &is_nil(&1.attachment_filename))
+    assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+    assert Repo.all(from(a in Attachment, where: a.tenant_id == ^ctx.tenant.id)) == []
+    assert Path.wildcard(ctx.tmp_dir <> "/**/*") |> Enum.filter(&File.regular?/1) == []
+  end
+
+  test "a client can submit an invoice and its payment without original files", ctx do
+    command = Map.delete(request(ctx, :invoice), "evidence")
+    assert {:ok, receipt} = submit(ctx.client, command, "no-file")
+    assert {:ok, ^receipt} = submit(ctx.client, command, "no-file")
+
+    # A retry that adds a file is a different request for the same invoice.
+    scanned = request(ctx, :invoice)
+    assert {:error, :idempotency_conflict} = submit(ctx.client, scanned, "no-file")
+    assert {:error, :duplicate_invoice} = submit(ctx.client, scanned)
+    invoice = Finance.get_proposal!(receipt["id"], ctx.opts)
+
+    # Dismissing and reopening a draft works without a file to compare.
+    assert {:ok, _} = FinancialProposals.dismiss(ctx.reviewer, invoice.id)
+    task = Inbox.get_task!(invoice.result["task_id"], ctx.opts)
+    assert {:ok, _} = Inbox.reopen_task(task, ctx.opts)
+    assert_pending(ctx, invoice)
+
+    other = put_in(command, ["payload", "document_number"], "STUDIO-18")
+    assert {:ok, _} = submit(ctx.client, other)
+
+    payment =
+      payment_request(ctx, %{"invoice_proposal_id" => invoice.id}, "2026-11-10")
+      |> Map.delete("evidence")
+
+    draft = stage!(ctx, payment)
+    renamed = put_in(payment, ["payload", "reference"], "Another reference")
+    assert {:error, :duplicate_payment} = submit(ctx.client, renamed)
+
+    assert {:ok, %{status: :complete}} = approve(ctx, invoice)
+    assert {:ok, %{status: :complete}} = approve(ctx, draft)
+    assert [%{attachment_filename: nil}] = Finance.list_canonical_invoices!(ctx.opts)
+    assert [%{}] = Finance.list_canonical_payments!(ctx.opts)
+  end
+
+  test "an invoice keeps its products, hours and rates from draft to posted invoice", ctx do
+    item = item!(ctx, "Design work")
+
+    lines = [
+      item_line(ctx, item, "Page layout", "2.5", "80.00", "200.00"),
+      item_line(ctx, item, "Logo sketches", "3", "80.00", "240.00")
+    ]
+
+    command = invoice_with(ctx, lines, "440.00")
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Hours"}, "hours")
+    assert {:ok, batch} = change(ctx.reviewer, batch, [command], "stage")
+    names = %{item.id => "Design work"}
+    assert [%{id: id, item_names: ^names}] = batch.items
+
+    # Changing the revenue account keeps the product.
+    [shipping] = Ledger.get_account_by_slot!("shipping_income", ctx.opts)
+    accounts = [shipping.id, ctx.income]
+    edit = %{"action" => "set_invoice_accounts", "id" => id, "account_ids" => accounts}
+    assert {:ok, batch} = change(ctx.reviewer, batch, [edit], "accounts")
+    assert [%{item_names: ^names, payload: %{"lines" => [%{"item_id" => _} | _]}}] = batch.items
+
+    command = preview!(ctx.reviewer, batch, [id])
+
+    assert {:ok, %{items: [%{status: "applied"}]}} =
+             Workspace.execute(ctx.reviewer, batch.id, command, "approve")
+
+    [invoice] = Finance.list_canonical_invoices!(ctx.opts)
+    detail = Document.load_document_detail!(invoice.id, %{include_related?: false}, ctx.opts)
+
+    assert [{"Page layout", "2.5"}, {"Logo sketches", "3"}] ==
+             for(l <- detail.lines, do: {l.description, to_string(Decimal.normalize(l.quantity))})
+
+    for line <- detail.lines do
+      assert line.dimensions["product_id"] == item.id
+      assert Decimal.equal?(line.dimensions["unit_amount"], "80")
+    end
+  end
+
+  test "only active products that this company sells can be used", ctx do
+    item = item!(ctx, "Design work")
+    line = &item_line(ctx, &1, "Work", "1", "100.00", "100.00")
+    ok = invoice_with(ctx, [line.(item)], "100.00")
+
+    other = TenantsFixtures.tenant_fixture(%{with_default_chart: true})
+    {_, _, _, stranger} = AccountsFixtures.member_fixture(%{tenant: other})
+    other_opts = FinancialProposals.opts(stranger)
+    [income] = Ledger.get_account_by_slot!("revenue", other_opts)
+    foreign = item!(%{tenant: other, opts: other_opts, income: income.id}, "Foreign")
+
+    for id <- [foreign.id, Ecto.UUID.generate(), "Design work", "", nil, 7] do
+      bad = put_in(ok, ["payload", "lines", Access.at(0), "item_id"], id)
+      assert {:error, {:invalid_proposal, _}} = submit(ctx.client, bad)
+    end
+
+    draft = stage!(ctx, ok)
+
+    for {field, off, on} <- [{:active, false, true}, {:is_sold, false, true}] do
+      set_item!(item, [{field, off}])
+      assert {:error, :stale_proposal} = approve(ctx, draft)
+      set_item!(item, [{field, on}])
+    end
+
+    # The reviewer approved a name. A renamed product needs another look.
+    set_item!(item, name: "Hardware")
+    assert {:error, :stale_proposal} = approve(ctx, draft)
+    assert_pending(ctx, draft)
+    set_item!(item, name: "Design work")
+    assert {:ok, %{status: :complete}} = approve(ctx, draft)
+  end
+
+  defp item!(ctx, name) do
+    Finance.create_canonical_item!(
+      %{
+        tenant_id: ctx.tenant.id,
+        canonical: %{
+          "source_system" => "manual",
+          "source_id" => Ecto.UUID.generate(),
+          "name" => name,
+          "item_type" => "service",
+          "is_sold" => true,
+          "is_purchased" => false,
+          "revenue_account_id" => ctx.income
+        }
+      },
+      ctx.opts
+    )
+  end
+
+  defp set_item!(item, changes), do: update_record!(Item, item, changes)
+
+  # Tenant isolation hides the record from an update outside its tenant.
+  defp update_record!(resource, record, changes) do
+    query = from(r in resource, where: r.id == ^record.id)
+    {1, _} = Repo.with_tenant(record.tenant_id, fn -> Repo.update_all(query, set: changes) end)
+  end
+
+  defp item_line(ctx, item, description, quantity, price, amount) do
+    %{
+      "item_id" => item.id,
+      "account_id" => ctx.income,
+      "description" => description,
+      "quantity" => quantity,
+      "unit_price" => price,
+      "amount" => amount
+    }
+  end
+
+  defp invoice_with(ctx, lines, total) do
+    request(ctx, :invoice)
+    |> Map.drop(["batch_id", "evidence"])
+    |> update_in(["payload"], &Map.merge(&1, %{"lines" => lines, "total_amount" => total}))
+  end
+
+  test "an empty file list is refused, and a lost file never counts as optional", ctx do
+    for kind <- [:invoice, :payment] do
+      command = request(ctx, kind)
+      assert {:error, :invalid_evidence} = submit(ctx.client, Map.put(command, "evidence", []))
+    end
+
+    submitted =
+      request(ctx, :invoice)
+      |> put_in(["payload", "document_number"], "STUDIO-20")
+      |> rescan()
+      |> then(&stage!(ctx, &1))
+
+    lose_file!(submitted)
+    assert {:error, :invalid_evidence} = approve(ctx, submitted)
+    assert_pending(ctx, submitted)
+
+    {:ok, batch} = Workspace.create(ctx.reviewer, %{"title" => "Files"}, "files")
+
+    invoice =
+      request(ctx, :invoice)
+      |> Map.delete("batch_id")
+      |> put_in(["payload", "document_number"], "STUDIO-19")
+      |> rescan()
+      |> rescan()
+
+    empty = Map.put(invoice, "evidence", [])
+    assert {:error, :invalid_evidence} = change(ctx.reviewer, batch, [empty], "empty")
+    extra = invoice |> Map.delete("evidence") |> Map.put("note", "unknown")
+    assert {:error, :invalid_proposal} = change(ctx.reviewer, batch, [extra], "extra")
+
+    # A draft staged with a file cannot lose the record of it and still post.
+    assert {:ok, %{items: [%{id: id}]} = batch} = change(ctx.reviewer, batch, [invoice], "stage")
+    lose_file!(Finance.get_proposal!(id, ctx.opts))
+    selection = %{"revision" => batch.revision, "ids" => [id]}
+    assert {:error, _} = Workspace.preview(ctx.reviewer, batch.id, selection)
+  end
+
+  defp lose_file!(draft) do
+    evidence = Map.delete(draft.evidence, "attachments")
+    update_record!(Proposal, draft, evidence: evidence)
+  end
+
+  defp change(actor, batch, changes, key) do
+    Workspace.changes(
+      actor,
+      batch.id,
+      %{"revision" => batch.revision, "changes" => changes},
+      key
+    )
   end
 
   defp private_invoice(ctx) do

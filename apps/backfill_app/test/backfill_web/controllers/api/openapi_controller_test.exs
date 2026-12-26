@@ -453,6 +453,7 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
       }
 
       assert ExJsonSchema.Validator.valid_fragment?(root, schema, body)
+      assert ExJsonSchema.Validator.valid_fragment?(root, schema, Map.delete(body, "evidence"))
 
       for invalid <- [
             put_in(body, ["payload", "invoice_proposal_id"], @example_uuid),
@@ -465,6 +466,37 @@ defmodule BackfillWeb.Api.OpenAPIControllerTest do
           ] do
         refute ExJsonSchema.Validator.valid_fragment?(root, schema, invalid)
       end
+
+      line = %{"description" => "Work", "account_id" => @example_uuid, "amount" => "75.00"}
+      priced = Map.merge(line, %{"quantity" => "3", "unit_price" => "25.00"})
+
+      for {line, valid?} <- [
+            {line, true},
+            {Map.put(line, "item_id", @example_uuid), true},
+            {Map.put(priced, "item_id", @example_uuid), true},
+            {Map.put(line, "item_id", nil), false},
+            {Map.put(line, "product", "Work"), false}
+          ] do
+        invoice = %{
+          "action" => "import_invoice",
+          "payload" => %{
+            "customer_id" => @example_uuid,
+            "document_number" => "INV-42",
+            "document_date" => "2026-06-01",
+            "due_date" => "2026-06-30",
+            "currency" => "USD",
+            "total_amount" => "75.00",
+            "lines" => [line]
+          }
+        }
+
+        assert ExJsonSchema.Validator.valid_fragment?(root, schema, invoice) == valid?
+      end
+
+      change = %{"$ref" => "#/components/schemas/ProposalBatchChange"}
+      assert ExJsonSchema.Validator.valid_fragment?(root, change, body)
+      assert ExJsonSchema.Validator.valid_fragment?(root, change, Map.delete(body, "evidence"))
+      refute ExJsonSchema.Validator.valid_fragment?(root, change, Map.put(body, "evidence", []))
     end
 
     test "documents optional command identity on Expense and Invoice writes",

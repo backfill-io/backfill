@@ -14,7 +14,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Money.Currency
   alias Backfill.Policies.Config
-  alias Backfill.Resources.Finance.{Account, Customer, Invoice}
+  alias Backfill.Resources.Finance.{Account, Customer, Invoice, Item}
   alias Backfill.Resources.Tenant
 
   @header ~w(customer_id document_number document_date due_date currency total_amount)
@@ -138,21 +138,30 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   end
 
   defp add_line(line, digits, {items, sum}) do
-    with true <- is_map(line) and (fields?(line, @line) or fields?(line, @line ++ @pricing)),
+    with true <- is_map(line),
+         {item_id, fields} = Map.pop(line, "item_id"),
+         true <- fields?(fields, @line) or fields?(fields, @line ++ @pricing),
+         {:ok, item_ref} <- item_ref(line, item_id),
          true <- String.length(line["description"]) <= 2000,
          {:ok, account_id} <- uuid(line["account_id"]),
          {:ok, value} <- amount(line["amount"], digits),
          true <- matches_price?(line, value) do
-      item = %{
-        line
-        | "account_id" => account_id,
+      item =
+        Map.merge(fields, %{
+          "account_id" => account_id,
           "description" => String.trim(line["description"])
-      }
+        })
 
-      {:cont, {[item | items], Decimal.add(sum, value)}}
+      {:cont, {[Map.merge(item, item_ref) | items], Decimal.add(sum, value)}}
     else
       _ -> {:halt, :error}
     end
+  end
+
+  defp item_ref(line, _) when not is_map_key(line, "item_id"), do: {:ok, %{}}
+
+  defp item_ref(_, id) do
+    with {:ok, id} <- uuid(id), do: {:ok, %{"item_id" => id}}
   end
 
   defp matches_price?(%{"quantity" => quantity, "unit_price" => price}, amount) do
@@ -226,17 +235,58 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
       )
 
     with true <- not is_nil(customer) and customer.currency in [nil, payload["currency"]],
-         {:ok, accounts, names} <- posting_accounts(tenant_id, payload["lines"]) do
-      {:ok,
-       %{
-         "customer_name" => customer.name,
-         "invoice_number" => payload["document_number"],
-         "account_names" => names,
-         "references_digest" => FinancialProposals.digest({customer, accounts})
-       }}
+         {:ok, accounts, names} <- posting_accounts(tenant_id, payload["lines"]),
+         {:ok, items} <- sold_items(tenant_id, payload["lines"], lock: true) do
+      summary = %{
+        "customer_name" => customer.name,
+        "invoice_number" => payload["document_number"],
+        "account_names" => names,
+        "references_digest" => references_digest(customer, accounts, items)
+      }
+
+      # Drafts staged without items must keep matching their stored summary.
+      if items == [],
+        do: {:ok, summary},
+        else: {:ok, Map.put(summary, "item_names", Map.new(items, &{&1.id, &1.name}))}
     else
-      _ -> invalid("Check the customer, active revenue accounts, and invoice posting accounts.")
+      {:error, :invalid_item} ->
+        invalid("Use active products or services that this company sells.")
+
+      _ ->
+        invalid("Check the customer, active revenue accounts, and invoice posting accounts.")
     end
+  end
+
+  @doc "Bind the reviewed names. Invoices without items keep their original digest."
+  def references_digest(customer, accounts, []),
+    do: FinancialProposals.digest({customer, accounts})
+
+  def references_digest(customer, accounts, items),
+    do: FinancialProposals.digest({customer, accounts, items})
+
+  @doc "The active products and services on these lines, or an error if any is unavailable."
+  def sold_items(tenant_id, lines, opts \\ []) do
+    ids = for %{"item_id" => id} <- lines, uniq: true, do: id
+
+    query =
+      from(i in Item,
+        where: i.tenant_id == ^tenant_id and i.id in ^ids and i.active and i.is_sold,
+        order_by: i.id,
+        select: map(i, [:id, :name])
+      )
+
+    query = if opts[:lock], do: from(i in query, lock: "FOR SHARE"), else: query
+    items = if ids == [], do: [], else: Repo.all(query)
+    if length(items) == length(ids), do: {:ok, items}, else: {:error, :invalid_item}
+  end
+
+  @doc "Invoice lines in the shape that the canonical invoice and its policy read."
+  def document_lines(lines) do
+    Enum.map(lines, fn line ->
+      {item_id, line} = Map.pop(line, "item_id")
+      line = Map.put(line, "line_type", "line_item")
+      if item_id, do: Map.put(line, "product_id", item_id), else: line
+    end)
   end
 
   defp posting_accounts(tenant_id, lines) do
@@ -292,10 +342,10 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
     pending? = ApprovalSettings.requires_approval?(settings, "invoice")
 
     lines =
-      Enum.with_index(input["lines"], 1)
-      |> Enum.map(fn {line, index} ->
-        Map.merge(line, %{"line_type" => "line_item", "line_key" => "#{proposal.id}:#{index}"})
-      end)
+      input["lines"]
+      |> document_lines()
+      |> Enum.with_index(1)
+      |> Enum.map(fn {line, index} -> Map.put(line, "line_key", "#{proposal.id}:#{index}") end)
 
     payload =
       input

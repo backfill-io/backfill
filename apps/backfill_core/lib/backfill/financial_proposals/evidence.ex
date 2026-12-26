@@ -2,7 +2,8 @@
 
 defmodule Backfill.FinancialProposals.Evidence do
   @moduledoc """
-  Validates externally supplied source files and binds their bytes to a review.
+  Validates supplied source files and binds their bytes to a review. An invoice
+  or payment can be submitted without one.
   The original remains private to reviewers. Issued invoices receive a separate
   attachment so removing an attachment cannot destroy the source evidence.
   """
@@ -101,6 +102,12 @@ defmodule Backfill.FinancialProposals.Evidence do
       _ -> {:error, :invalid_evidence}
     end
   end
+
+  # Staging records an empty list when no file was supplied. Any other shape means
+  # the record of a file was lost.
+  def verify(%{origin: origin, evidence: %{"attachments" => []}}, _)
+      when origin in [:api, :operator],
+      do: {:ok, nil}
 
   def verify(%{origin: :api}, _), do: {:error, :invalid_evidence}
 

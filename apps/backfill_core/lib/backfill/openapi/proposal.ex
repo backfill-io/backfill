@@ -58,7 +58,9 @@ defmodule Backfill.OpenAPI.Proposal do
 
   def batch_submissions do
     Enum.map(submissions(), fn schema ->
-      schema = update_in(schema["properties"], &Map.delete(&1, "batch_id"))
+      schema =
+        schema
+        |> update_in(["properties"], &Map.delete(&1, "batch_id"))
 
       if schema["properties"]["action"]["enum"] == ["record_payment"] do
         put_in(
@@ -87,7 +89,9 @@ defmodule Backfill.OpenAPI.Proposal do
           "type" => "array",
           "minItems" => 1,
           "maxItems" => 1,
-          "description" => "One original invoice PDF or bank screenshot, up to 5 MB decoded.",
+          "description" =>
+            "Optional. One original invoice PDF or bank screenshot, up to 5 MB decoded. " <>
+              "Omit it when there is no original file.",
           "items" =>
             object(%{
               "filename" => %{
@@ -107,7 +111,7 @@ defmodule Backfill.OpenAPI.Proposal do
             })
         }
       },
-      ["batch_id"]
+      ["batch_id", "evidence"]
     )
   end
 
@@ -133,14 +137,16 @@ defmodule Backfill.OpenAPI.Proposal do
     line = %{
       "description" => %{"type" => "string", "minLength" => 1, "maxLength" => 2000},
       "account_id" => @uuid,
-      "amount" => @amount
+      "amount" => @amount,
+      "item_id" =>
+        Map.put(@uuid, "description", "Optional. An active product or service that is sold.")
     }
 
     %{
       "description" => "When provided, quantity times unit_price must equal amount.",
       "oneOf" => [
-        object(line),
-        object(Map.merge(line, %{"quantity" => @amount, "unit_price" => @amount}))
+        object(line, ["item_id"]),
+        object(Map.merge(line, %{"quantity" => @amount, "unit_price" => @amount}), ["item_id"])
       ]
     }
   end

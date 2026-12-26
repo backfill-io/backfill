@@ -1712,7 +1712,7 @@ export interface Components {
       account_ids?: never;
       action: "import_invoice";
       draft_key?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "application/pdf";
         filename: string;
@@ -1728,12 +1728,14 @@ export interface Components {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity?: never;
           unit_price?: never;
         } | {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity: string;
           unit_price: string;
         }>;
@@ -1744,7 +1746,7 @@ export interface Components {
       account_ids?: never;
       action: "record_payment";
       draft_key?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "image/png" | "image/jpeg";
         filename: string;
@@ -1874,6 +1876,7 @@ export interface Components {
         sha256: string;
       } | null;
       id: string;
+      item_names?: Record<string, string> | null;
       message?: string | null;
       original_accounts?: NonEmptyArray<string> | null;
       payload: Record<string, unknown>;
@@ -1917,7 +1920,7 @@ export interface Components {
     ProposalInput: {
       action: "import_invoice";
       batch_id?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "application/pdf";
         filename: string;
@@ -1932,12 +1935,14 @@ export interface Components {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity?: never;
           unit_price?: never;
         } | {
           account_id: string;
           amount: string;
           description: string;
+          item_id?: string;
           quantity: string;
           unit_price: string;
         }>;
@@ -1946,7 +1951,7 @@ export interface Components {
     } | {
       action: "record_payment";
       batch_id?: string;
-      evidence: [{
+      evidence?: [{
         base64_content: string;
         content_type: "image/png" | "image/jpeg";
         filename: string;

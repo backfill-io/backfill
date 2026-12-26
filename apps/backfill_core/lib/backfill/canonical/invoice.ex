@@ -123,6 +123,7 @@ defmodule Backfill.Canonical.Invoice do
     :source_system,
     :connection_id,
     :subsidiary_id,
+    :document_number,
 
     # Core fields
     :currency,
@@ -170,6 +171,7 @@ defmodule Backfill.Canonical.Invoice do
           source_system: String.t() | nil,
           connection_id: String.t() | nil,
           subsidiary_id: String.t() | nil,
+          document_number: String.t() | nil,
           currency: String.t() | nil,
           total_amount: Decimal.t() | nil,
           subtotal: Decimal.t() | nil,
@@ -225,6 +227,7 @@ defmodule Backfill.Canonical.Invoice do
       source_system: payload.source_system || "api",
       connection_id: Map.get(payload, :connection_id),
       subsidiary_id: Map.get(payload, :subsidiary_id),
+      document_number: Map.get(payload, :document_number),
       currency: payload.currency,
       total_amount: payload.total_amount,
       subtotal: rollups.subtotal,

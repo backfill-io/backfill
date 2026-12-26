@@ -14,6 +14,7 @@ defmodule Backfill.Provenance.Adapters.Invoice do
   alias Backfill.ApprovalSettings
   alias Backfill.Documents.{LinesPersistence, Versioning}
   alias Backfill.Domains.Finance
+  alias Backfill.Finance.InvoiceIdentity
   alias Backfill.Inbound.Finance.ReactorHelpers
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Platform.EntitySerializer
@@ -72,8 +73,25 @@ defmodule Backfill.Provenance.Adapters.Invoice do
 
   @impl true
   def prepare_dependencies(tenant, opts) do
-    with :ok <- SettlementValidation.lock_existing_target(Invoice, tenant.id, opts, :invoice_busy) do
+    with :ok <- check_create_identity(tenant.id, opts),
+         :ok <- SettlementValidation.lock_existing_target(Invoice, tenant.id, opts, :invoice_busy) do
       prepare_native_attestation(opts)
+    end
+  end
+
+  # Replays return before this point. The writer already holds the source
+  # locator lock, but two different source IDs can claim the same number.
+  defp check_create_identity(tenant_id, opts) do
+    if Backfill.BookkeepingAccess.active?(opts[:actor], :invoice_create) do
+      payload = Keyword.fetch!(opts, :provenance_payload)
+      number = payload["document_number"] || payload["id"]
+
+      case InvoiceIdentity.check_available(tenant_id, number, payload["source_id"]) do
+        :ok -> :ok
+        {:error, :duplicate_invoice} -> {:error, %{type: :duplicate_invoice}}
+      end
+    else
+      :ok
     end
   end
 

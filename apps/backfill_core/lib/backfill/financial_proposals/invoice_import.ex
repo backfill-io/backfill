@@ -8,6 +8,8 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
 
   import Ecto.Query
 
+  alias Backfill.Finance.InvoiceIdentity
+
   alias Backfill.{Actor, ApprovalSettings, FinancialProposals, Repo}
   alias Backfill.FinancialProposals.{InvoicePDF, Preview, Submitter}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
@@ -69,7 +71,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
     with {:ok, payload} <- normalize(input),
          {:ok, settings} <- posting_settings(tenant_id, payload),
          {:ok, summary} <- references(tenant_id, payload),
-         :ok <- available_number(tenant_id, payload["document_number"]) do
+         :ok <- InvoiceIdentity.check_available(tenant_id, payload["document_number"]) do
       {:ok, payload, summary, settings}
     end
   end
@@ -294,20 +296,6 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
     if map_size(names) == length(ids) and slots -- Enum.map(accounts, & &1.slot) == [],
       do: {:ok, accounts, names},
       else: :error
-  end
-
-  defp available_number(tenant_id, number) do
-    :ok = Repo.advisory_xact_lock(tenant_id, "invoice-import:" <> String.downcase(number))
-
-    duplicate =
-      from(i in Invoice,
-        where: i.tenant_id == ^tenant_id,
-        where:
-          fragment("lower(btrim(?)) = lower(?)", i.document_number, ^number) or
-            fragment("lower(btrim(?->>'document_number')) = lower(?)", i.metadata, ^number)
-      )
-
-    if Repo.exists?(duplicate), do: {:error, :duplicate_invoice}, else: :ok
   end
 
   # The canonical workflow also supports upserts by source identity. This

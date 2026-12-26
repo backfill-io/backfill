@@ -73,6 +73,46 @@ defmodule BackfillWeb.Api.BookkeepingScopeTest do
     end
   end
 
+  test "a restricted create keeps the invoice number distinct from the source ID", ctx do
+    client = operator(ctx, "receivables:write")
+    body = Map.put(invoice(ctx), "document_number", "INV-42")
+    key = Ecto.UUID.generate()
+
+    response = request(client, "/v1/invoices", body, key) |> json_response(201)
+    assert %{"id" => id, "data" => %{"document_number" => "INV-42"}} = response
+
+    assert %{"data" => %{"document_number" => "INV-42"}} =
+             auth(client) |> get("/v1/invoices/#{id}/settlement") |> json_response(200)
+
+    assert request(client, "/v1/invoices", body, key) |> json_response(201) == response
+
+    for duplicate <- [
+          Map.put(invoice(ctx), "document_number", "INV-42"),
+          Map.put(invoice(ctx), "document_number", " inv-42 "),
+          %{body | "document_number" => "INV-43"}
+        ] do
+      assert %{"code" => "conflict"} =
+               request(client, "/v1/invoices", duplicate) |> json_response(409)
+    end
+
+    assert %{"data" => [%{"id" => ^id}]} =
+             auth(client) |> get("/v1/invoices") |> json_response(200)
+  end
+
+  test "a restricted draft without a number uses the source ID for duplicate checks", ctx do
+    client = operator(ctx, "receivables:write")
+    body = invoice(ctx)
+    number = body["invoice_id"]
+
+    assert %{"data" => %{"document_number" => ^number}} =
+             request(client, "/v1/invoices", body) |> json_response(201)
+
+    duplicate = Map.put(invoice(ctx), "document_number", number)
+
+    assert %{"code" => "conflict"} =
+             request(client, "/v1/invoices", duplicate) |> json_response(409)
+  end
+
   test "only new draft invoices, draft PDFs and reviewed posting are permitted", ctx do
     client = operator(ctx, "receivables:write")
     body = invoice(ctx)

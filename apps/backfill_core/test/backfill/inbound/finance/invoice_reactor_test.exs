@@ -50,6 +50,19 @@ defmodule Backfill.Inbound.Finance.InvoiceReactorTest do
       assert length(lines) == 2
     end
 
+    test "keeps a supplied document number separate from the source identity", %{
+      connection: connection
+    } do
+      params = valid_payload(connection.id)
+      assert {:ok, original} = InvoiceReactor.canonical_payload(params)
+      refute Map.has_key?(original, "document_number")
+
+      numbered = Map.put(params, "document_number", "INV-42")
+      assert {:ok, canonical} = InvoiceReactor.canonical_payload(numbered)
+      assert canonical == Map.put(original, "document_number", "INV-42")
+      assert canonical["source_id"] == params["invoice_id"]
+    end
+
     test "is idempotent on identical payloads", %{tenant: tenant, connection: connection} do
       params = valid_payload(connection.id)
 

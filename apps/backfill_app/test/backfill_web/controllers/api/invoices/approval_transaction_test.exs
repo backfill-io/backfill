@@ -10,6 +10,7 @@ defmodule BackfillWeb.Api.Invoices.ApprovalTransactionTest do
   import Plug.Conn
 
   alias Backfill.{DataCase, Repo, TenantsFixtures}
+  alias Backfill.Domains.{Finance, Ledger}
   alias Ecto.Adapters.SQL.Sandbox
 
   @endpoint BackfillWeb.OpenAPIContract
@@ -61,6 +62,60 @@ defmodule BackfillWeb.Api.Invoices.ApprovalTransactionTest do
 
       assert read(approver, ctx.path)["status"] == "approved"
     end)
+  end
+
+  test "concurrent restricted drafts with different source IDs cannot claim one number", ctx do
+    opts = [tenant: ctx.tenant.id, authorize?: false]
+    [account] = Ledger.get_account_by_slot!("revenue", opts)
+
+    customer =
+      Finance.create_canonical_customer!(
+        %{
+          tenant_id: ctx.tenant.id,
+          canonical: %{
+            "source_system" => "test",
+            "source_id" => Ecto.UUID.generate(),
+            "name" => "Example customer",
+            "currency" => "USD"
+          }
+        },
+        opts
+      )
+
+    client = api_client_fixture(%{tenant: ctx.tenant, scopes: ~w(finance:read receivables:write)})
+
+    create = fn ->
+      request(client)
+      |> post("/v1/invoices", %{
+        "invoice_id" => Ecto.UUID.generate(),
+        "document_number" => "INV-42",
+        "customer_id" => customer.id,
+        "status" => "draft",
+        "currency" => "USD",
+        "total_amount" => "100.00",
+        "document_date" => "2026-01-01",
+        "issued_at" => "2026-01-01T12:00:00Z",
+        "lines" => [
+          %{
+            "line_ref" => "1",
+            "description" => "Service",
+            "amount" => "100.00",
+            "account_id" => account.id
+          }
+        ]
+      })
+    end
+
+    # Both requests must reach the same number lock before either can commit.
+    tasks =
+      Repo.with_tenant(ctx.tenant.id, fn ->
+        :ok = Repo.advisory_xact_lock(ctx.tenant.id, "invoice-import:inv-42")
+        [blocked_task(create), blocked_task(create)]
+      end)
+
+    [created, rejected] = tasks |> Task.await_many(10_000) |> Enum.sort_by(& &1.status)
+    assert %{"data" => %{"document_number" => "INV-42"}} = json_response(created, 201)
+    assert %{"code" => "conflict"} = json_response(rejected, 409)
   end
 
   test "a direct post waits for the committed policy and cannot bypass separate approval", ctx do

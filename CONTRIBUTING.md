@@ -296,7 +296,13 @@ live provider credentials.
 | `scripts/qualify_self_hosting.sh` | Exercises the supported installation and backup/restore commands |
 | `scripts/run_browser_tests.sh` | Starts the browser-test harness and runs Playwright checks |
 
-Credo retains its standard checks plus ExSlop and ExDNA. Accounting, currency,
+Credo runs its standard checks, ExSlop, ExDNA, and two local Ash checks. The
+Ash checks flag reads inside `Enum.map` or `Enum.reduce` callbacks (including
+one local helper call) and in-memory pagination of unbounded read results.
+BF002 checks that web-layer Ash calls and domain reads carry the acting user,
+including through shared options or an actor-scoped query or changeset.
+
+Accounting, currency,
 authorization, and tenant-isolation rules have their own focused checks; arbitrary
 counts of private helper functions are not release requirements.
 

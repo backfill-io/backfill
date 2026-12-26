@@ -5,7 +5,7 @@ defmodule Backfill.Harness.RuleRunner do
   Runs harness rules against files and collects findings.
   """
 
-  alias Backfill.Harness.{Diff, Finding}
+  alias Backfill.Harness.{BF002Baseline, Diff, Finding}
 
   @all_rules [
     Backfill.Harness.Rules.AuthorizeFalseInWeb,
@@ -42,6 +42,7 @@ defmodule Backfill.Harness.RuleRunner do
   Options:
   - `:only` — list of rule IDs to run (e.g., `["BF001", "BF003"]`)
   - `:severity` — minimum severity to return (`:warning` or `:error`)
+  - `:exclude_baseline` — omit existing BF002 call sites from the results
   - `:repo_root` — override repo root for file resolution (used by tests)
   """
   @spec run([String.t()], keyword()) :: [Finding.t()]
@@ -56,6 +57,7 @@ defmodule Backfill.Harness.RuleRunner do
     end)
     |> filter_severity(opts)
     |> sort_findings()
+    |> exclude_baseline(opts)
   end
 
   @doc """
@@ -79,6 +81,10 @@ defmodule Backfill.Harness.RuleRunner do
       nil -> @all_rules
       ids -> Enum.filter(@all_rules, fn rule -> rule.id() in ids end)
     end
+  end
+
+  defp exclude_baseline(findings, opts) do
+    if opts[:exclude_baseline], do: BF002Baseline.new_findings(findings), else: findings
   end
 
   defp run_rules_on_file(rules, file, contents) do

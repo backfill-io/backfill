@@ -9,7 +9,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   import Ecto.Query
 
   alias Backfill.{Actor, ApprovalSettings, FinancialProposals, Repo}
-  alias Backfill.FinancialProposals.{InvoicePDF, Submitter}
+  alias Backfill.FinancialProposals.{InvoicePDF, Preview, Submitter}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
   alias Backfill.Ledger.PeriodLock
   alias Backfill.Money.Currency
@@ -58,7 +58,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
          true <-
            is_map(proposal.result) and Map.take(proposal.result, Map.keys(summary)) == summary,
          false <- source_taken?(proposal.tenant_id, proposal.id) do
-      create_invoice(proposal, actor, settings)
+      create_invoice(proposal, %{actor | tenant: settings})
     else
       {:error, :duplicate_invoice} = duplicate -> duplicate
       _ -> {:error, :stale_proposal}
@@ -191,21 +191,7 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
   # Proposal-only clients may submit IDs for validation. These locked reads
   # supply the human review and must never be returned in the API receipt.
   defp posting_settings(tenant_id, payload) do
-    settings =
-      Repo.one(
-        from(t in Tenant,
-          where: t.id == ^tenant_id,
-          select:
-            struct(t, [
-              :id,
-              :books_closed_through,
-              :functional_currency,
-              :posting_mode,
-              :approval_settings
-            ]),
-          lock: "FOR SHARE"
-        )
-      )
+    settings = Repo.one(from(t in Tenant, where: t.id == ^tenant_id, lock: "FOR SHARE"))
 
     if not is_nil(settings) and settings.functional_currency == payload["currency"] and
          PeriodLock.status(settings, Date.from_iso8601!(payload["document_date"])) == :open do
@@ -287,9 +273,9 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
 
   defp source_id(proposal_id), do: "invoice-import:#{proposal_id}"
 
-  defp create_invoice(proposal, actor, settings) do
+  defp create_invoice(proposal, actor) do
     input = proposal.payload
-    pending? = ApprovalSettings.requires_approval?(settings, "invoice")
+    pending? = ApprovalSettings.requires_approval?(actor.tenant, "invoice")
 
     lines =
       Enum.with_index(input["lines"], 1)
@@ -319,7 +305,8 @@ defmodule Backfill.FinancialProposals.InvoiceImport do
 
     opts = FinancialProposals.workflow_opts(actor, :create, proposal.command_key, nil, __MODULE__)
 
-    with {:ok, result} <- InvoiceWorkflow.process(actor.tenant, payload, opts) do
+    with :ok <- Preview.Ledger.check_invoice(actor.tenant, proposal),
+         {:ok, result} <- InvoiceWorkflow.process(actor.tenant, payload, opts) do
       {:ok,
        %{
          "document_id" => result.document_id,

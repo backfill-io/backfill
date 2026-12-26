@@ -215,6 +215,41 @@ defmodule BackfillWeb.FinancialProposals.BatchReviewTest do
     assert Decimal.equal?(recorded.amount, "85")
   end
 
+  test "Inbox explains a missing invoice dimension and keeps the linked payment open", ctx do
+    invoice = issued_invoice(ctx)
+    payment = deposit(ctx, %{"invoice_proposal_id" => invoice.id}, "85.00")
+    {:ok, view, _} = live(ctx.conn, "/inbox?type=drafts")
+    view |> element("#inbox-table input[phx-click=select_all]") |> render_click()
+    view |> element("button[phx-click=review_selected]") |> render_click()
+
+    tenant_id = ctx.reviewer.tenant.id
+
+    Ledger.create_dimension_definition!(
+      %{tenant_id: tenant_id, key: "region", label: "Region", required_scopes: ["invoice"]},
+      tenant: tenant_id,
+      authorize?: false
+    )
+
+    view |> element("#approve-selected") |> render_click()
+
+    assert has_element?(
+             view,
+             "#proposal-error-#{invoice.id}",
+             FinancialProposals.error_message(:invalid_dimensions)
+           )
+
+    assert has_element?(
+             view,
+             "#proposal-error-#{payment.id}",
+             FinancialProposals.error_message(:invoice_not_ready)
+           )
+
+    for proposal <- [invoice, payment] do
+      assert Finance.get_proposal!(proposal.id, ctx.opts).status == :draft
+      assert Inbox.get_task!(proposal.result["task_id"], ctx.opts).status == :open
+    end
+  end
+
   test "the single Inbox review displays the issued invoice, source and final record", ctx do
     invoice = issued_invoice(ctx)
     {:ok, view, _} = live(ctx.conn, "/inbox/#{invoice.result["task_id"]}?type=drafts")

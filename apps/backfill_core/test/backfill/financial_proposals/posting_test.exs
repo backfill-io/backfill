@@ -700,6 +700,56 @@ defmodule Backfill.FinancialProposals.PostingTest do
     Workspace.changes(ctx.actor, batch.id, body, Ecto.UUID.generate())
   end
 
+  @tag tenant_settings: %{posting_mode: :require_approval}
+  test "Inbox checks invoice dimensions even when company approval is still required", ctx do
+    {:ok, invoice} =
+      FinancialProposals.submit_external(ctx.client, invoice_request(ctx), "freight")
+
+    tasks = [invoice["inbox_task_id"]]
+    {:ok, [draft]} = FinancialProposals.preview_selected(ctx.actor, tasks)
+    required = require_invoice_region(ctx)
+
+    assert {:error, :invalid_dimensions} =
+             FinancialProposals.approve(ctx.actor, draft.id, draft.digest)
+
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+    assert jobs(ctx) == []
+
+    Ledger.deactivate_dimension_definition!(required, tenant: ctx.tenant_id, authorize?: false)
+    assert {:ok, imported} = FinancialProposals.approve(ctx.actor, draft.id, draft.digest)
+    assert imported.result["posting"] == "pending_approval"
+    assert [%{approval_status: :pending_approval}] = Finance.list_canonical_invoices!(ctx.opts)
+  end
+
+  test "Inbox holds an invoice and its linked payment when invoice dimensions change after review",
+       ctx do
+    {:ok, invoice} =
+      FinancialProposals.submit_external(ctx.client, invoice_request(ctx), "freight")
+
+    request = payment_request(ctx, invoice["id"])
+    {:ok, payment} = FinancialProposals.submit_external(ctx.client, request, "deposit")
+    tasks = [invoice["inbox_task_id"], payment["inbox_task_id"]]
+    {:ok, [issued, deposit]} = FinancialProposals.preview_selected(ctx.actor, tasks)
+    selection = [{issued.id, issued.digest}, {deposit.id, deposit.digest}]
+    required = require_invoice_region(ctx)
+
+    assert [{_, {:error, :invalid_dimensions}}, {_, {:error, :invoice_not_ready}}] =
+             FinancialProposals.approve_selected(ctx.actor, selection)
+
+    assert Finance.list_canonical_invoices!(ctx.opts) == []
+    assert Finance.list_canonical_payments!(ctx.opts) == []
+    assert TenantRecords.count(ctx.tenant_id, CanonicalVersion) == 0
+    assert TenantRecords.count(ctx.tenant_id, CanonicalMutation) == 0
+    assert jobs(ctx) == []
+    assert {:ok, [_, _]} = FinancialProposals.preview_selected(ctx.actor, tasks)
+
+    Ledger.deactivate_dimension_definition!(required, tenant: ctx.tenant_id, authorize?: false)
+    ids = approve(ctx, selection)
+    assert_paid(ctx, ids)
+    for job <- jobs(ctx), do: assert(:ok = RunPoliciesWorker.perform(job))
+    assert_ledger(ctx, ids)
+  end
+
   for order <- [:asc, :desc] do
     test "linked invoice and payment post once with #{order} job order and retries", ctx do
       invoice_request = invoice_request(ctx)

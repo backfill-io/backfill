@@ -57,15 +57,24 @@ defmodule Backfill.FinancialProposals.Preview.Ledger do
     end
   end
 
+  @doc "Check the invoice policy before importing an invoice that may have linked receipts."
+  def check_invoice(tenant, %{kind: :invoice_import, payload: input} = proposal) do
+    check_policy(tenant, proposal, input["document_date"], :invalid_invoice_policy)
+  end
+
   @doc "Check the payment policy for an Inbox receipt without requiring a Workspace selection."
   def check_payment(tenant, %{kind: :payment, payload: input} = proposal) do
-    with {:ok, date} <- Date.from_iso8601(input["payment_date"]),
+    check_policy(tenant, proposal, input["payment_date"], :invalid_payment)
+  end
+
+  defp check_policy(tenant, proposal, date_text, fallback) do
+    with {:ok, date} <- Date.from_iso8601(date_text),
          {:ok, _, _, forecast, _} <- prepare(tenant, proposal, date),
          {:ok, _lines} <- forecast.() do
       :ok
     else
       {:error, :invalid_dimensions} = error -> error
-      _ -> {:error, :invalid_payment}
+      _ -> {:error, fallback}
     end
   end
 

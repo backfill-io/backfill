@@ -47,6 +47,13 @@ These errors are JSON even when the requested page format is CSV.
 | 500 | `server_error` | Yes | Unexpected server failure. |
 | 500 | `workflow_crashed` | Yes | A workflow raised unexpectedly. |
 
+For a completed customer payment, both the payment date and each initial
+allocation date must be in an open period. The allocation date comes from
+`allocations[].allocated_at`, then `settled_at`, then `occurred_at`. If any
+date used falls in a closed period, the API rejects the entire payment with
+`422 period_closed`. Later changes to allocations take effect when
+accepted.
+
 ## Retry Guidance
 
 Retry:

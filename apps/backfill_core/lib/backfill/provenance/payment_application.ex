@@ -23,6 +23,7 @@ defmodule Backfill.Provenance.PaymentApplication do
   alias Backfill.Finance.PaymentReceipts
   alias Backfill.Inbound.Finance.{InvoiceReactor, ReactorHelpers}
   alias Backfill.Ledger.PeriodLock
+  alias Backfill.Ledger.Reports.AgingHistory
   alias Backfill.Policies.PaymentPack
 
   alias Backfill.Provenance.{
@@ -164,6 +165,7 @@ defmodule Backfill.Provenance.PaymentApplication do
          :ok <- validate_active_edge_amounts(incoming),
          {:ok, plans} <-
            build_plans(payment, existing, desired, invoices, heads, incoming),
+         :ok <- check_allocation_periods(settings, root_mutation, plans),
          {:ok, notifications, children} <-
            reconcile_plans(
              plans,
@@ -204,9 +206,39 @@ defmodule Backfill.Provenance.PaymentApplication do
   defp check_posting_period(%Tenant{}, %Payment{status: :completed, occurred_at: nil}),
     do: {:error, :payment_occurred_at_missing}
 
-  defp check_posting_period(%Tenant{} = settings, %Payment{status: :completed} = payment) do
-    date = DateTime.to_date(payment.occurred_at)
+  defp check_posting_period(%Tenant{} = settings, %Payment{status: :completed} = payment),
+    do: check_period(settings, DateTime.to_date(payment.occurred_at))
 
+  defp check_posting_period(_settings, _payment), do: :ok
+
+  # Aging dates initial allocations individually. Later changes and withdrawals
+  # take effect on acceptance, even when the payload retains an older date.
+  defp check_allocation_periods(
+         %Tenant{books_closed_through: %Date{}} = settings,
+         root,
+         [_ | _] = plans
+       ) do
+    accepted = DateTime.to_date(root.accepted_at)
+
+    earliest =
+      if is_nil(root.expected_base_version_id) and root.operation not in [:void, :tombstone] do
+        payload = root.command["payload"]
+
+        plans
+        |> Enum.map(
+          &AgingHistory.initial_allocation_date(&1.requested.allocation, payload, accepted)
+        )
+        |> Enum.min(Date)
+      else
+        accepted
+      end
+
+    check_period(settings, earliest)
+  end
+
+  defp check_allocation_periods(_settings, _root, _plans), do: :ok
+
+  defp check_period(settings, date) do
     case PeriodLock.status(settings, date) do
       :open ->
         :ok
@@ -218,8 +250,6 @@ defmodule Backfill.Provenance.PaymentApplication do
         error
     end
   end
-
-  defp check_posting_period(_settings, _payment), do: :ok
 
   # Validate the effective post-hook payload inside the same transaction as the
   # receipt and allocations. Imports, pending payments and voids retain their own rules.

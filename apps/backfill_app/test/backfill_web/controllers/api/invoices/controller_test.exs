@@ -263,6 +263,34 @@ defmodule BackfillWeb.Api.Invoices.ControllerTest do
       |> json_response(403)
     end
 
+    test "marking a draft paid clears the collectible balance without increasing the amount paid" do
+      client = api_client_fixture()
+
+      partial = %{
+        "payment_status" => "partially_paid",
+        "amount_paid" => "40",
+        "balance_due" => "60"
+      }
+
+      for {attrs, paid, due} <- [{%{}, "0", "100"}, {partial, "40", "60"}] do
+        path = "/v1/invoices/" <> create_api_invoice!(client, "draft", attrs)
+
+        settlement = fn ->
+          build_conn() |> bearer_auth(client) |> get(path <> "/settlement") |> json_response(200)
+        end
+
+        assert %{"data" => before} = settlement.()
+        assert Decimal.equal?(before["balance_due"], due)
+        assert Decimal.equal?(before["amount_paid"], paid)
+
+        build_conn() |> bearer_auth(client) |> post(path <> "/mark_paid") |> json_response(200)
+
+        assert %{"data" => %{"payment_status" => "paid"} = after_mark} = settlement.()
+        assert Decimal.equal?(after_mark["balance_due"], "0")
+        assert Decimal.equal?(after_mark["amount_paid"], paid)
+      end
+    end
+
     test "refuses to combine submission and approval when company policy separates them" do
       tenant = Backfill.TenantsFixtures.tenant_fixture(%{approval_settings: %{"invoice" => true}})
       client = api_client_fixture(%{tenant: tenant})

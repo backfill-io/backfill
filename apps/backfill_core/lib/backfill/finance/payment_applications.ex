@@ -58,6 +58,10 @@ defmodule Backfill.Finance.PaymentApplications do
     end
   end
 
+  # An empty canonical list explicitly leaves all cash unapplied. Only older
+  # records without a list need references from metadata or the payment header.
+  defp payload_references(_payment, %{"allocations" => []}), do: []
+
   defp payload_references(payment, payload) do
     metadata = payload["metadata"] || payment.metadata || %{}
     allocations = if is_map(metadata), do: metadata["allocations"], else: :invalid
@@ -68,7 +72,7 @@ defmodule Backfill.Finance.PaymentApplications do
       [_ | _] = rows ->
         Enum.map(rows, &payload_reference(&1, allocations, Atom.to_string(field)))
 
-      empty when empty in [nil, [], %{}] ->
+      empty when empty in [nil, %{}] ->
         legacy_references(Map.get(payment, field), payment.amount, allocations)
 
       _ ->

@@ -492,6 +492,26 @@ defmodule BackfillWeb.Canonical.PaymentLiveAllocationsTest do
     assert has_element?(customer, "#ar-balance-USD [data-balance=net]", "$50.25")
   end
 
+  test "an empty allocation list overrides stale metadata but still respects settlements", ctx do
+    target = invoice(ctx)
+
+    receipt =
+      payment(ctx, %{
+        "allocations" => [],
+        "metadata" => %{"allocations" => %{target.id => "25"}}
+      })
+
+    {:ok, detail, _} = live(ctx.conn, ~p"/payments/#{receipt.id}")
+    refute linked?(detail, target)
+    assert has_element?(detail, "#payment-unapplied", "$25.00")
+    assert has_element?(detail, "#payment-unapplied-#{receipt.id}", "$25.00 unapplied")
+
+    edge(ctx, receipt, target, "active", "10")
+    {:ok, settled, _} = live(ctx.conn, ~p"/payments/#{receipt.id}")
+    assert linked?(settled, target)
+    assert has_element?(settled, "#payment-unapplied", "$15.00")
+  end
+
   test "current settlements override the old invoice link when showing unused cash", ctx do
     previous = invoice(ctx)
     current = invoice(ctx)

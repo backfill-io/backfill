@@ -12,6 +12,7 @@ defmodule Backfill.Policies.SettlementPostingTest do
 
   alias Backfill.{AccountsFixtures, Actor, Repo, TenantsFixtures}
   alias Backfill.Domains.{Finance, Ledger, Platform}
+  alias Backfill.Ledger.Queries.{CustomerBalance, VendorBalance}
 
   alias Backfill.Inbound.Finance.{
     BillPaymentWorkflow,
@@ -240,6 +241,53 @@ defmodule Backfill.Policies.SettlementPostingTest do
         refute Repo.exists?(from(t in InboxTask, where: t.task_type == :import_error))
       end)
     end
+  end
+
+  test "empty canonical allocations keep a receipt unapplied despite legacy metadata", ctx do
+    receipt = %{
+      "customer_id" => ctx.customer.id,
+      "deposit_to_account_id" => ctx.cash,
+      "occurred_at" => "2026-02-10T00:00:00Z"
+    }
+
+    unapplied_payment!(ctx, PaymentWorkflow, Payment, receipt)
+    balance = CustomerBalance.balance(ctx.tenant.id, ctx.customer.id)
+    assert Decimal.eq?(balance.unapplied_payments, "40")
+    assert Decimal.eq?(balance.net_balance, "-40")
+  end
+
+  test "empty canonical allocations keep a vendor payment unapplied despite legacy metadata",
+       ctx do
+    payment = %{
+      "vendor_id" => ctx.vendor.id,
+      "approval_status" => "approved",
+      "payment_date" => "2026-02-10",
+      "payment_method" => "ach"
+    }
+
+    unapplied_payment!(ctx, BillPaymentWorkflow, BillPayment, payment)
+    balance = VendorBalance.balance(ctx.tenant.id, ctx.vendor.id)
+    assert Decimal.eq?(balance.unapplied_payments, "40")
+    assert Decimal.eq?(balance.net_balance, "-40")
+  end
+
+  defp unapplied_payment!(ctx, workflow, resource, fields) do
+    payload =
+      Map.merge(fields, %{
+        "amount" => "40",
+        "currency" => "USD",
+        "status" => "completed",
+        "allocations" => [],
+        "metadata" => %{"allocations" => %{"legacy" => "40"}}
+      })
+
+    payment =
+      submit!(ctx, workflow, resource, payload, ~D[2026-02-10], atomic_payment_application?: true)
+
+    drain!(ctx)
+    [version] = versions(ctx, payment)
+    assert version.payload["allocations"] == []
+    assert version.payload["metadata"]["allocations"] == %{"legacy" => "40"}
   end
 
   defp assert_skipped!(version) do

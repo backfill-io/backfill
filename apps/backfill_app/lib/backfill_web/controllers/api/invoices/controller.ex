@@ -274,7 +274,12 @@ defmodule BackfillWeb.Api.Invoices.Controller do
 
       {:ok, invoice} ->
         paid = invoice.amount_paid || Decimal.new(0)
-        due = invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
+
+        # Marking a draft paid closes its balance without recording a receipt.
+        due =
+          if invoice.payment_status == :paid,
+            do: Decimal.new(0),
+            else: invoice.balance_due || Decimal.sub(invoice.total_amount, paid)
 
         json(conn, %{
           "object" => "invoice_settlement",

@@ -22,6 +22,7 @@ defmodule Backfill.Policies.SettlementPostingTest do
     VendorCreditWorkflow
   }
 
+  alias Backfill.Ledger.Reports.AgingHistory
   alias Backfill.Policies.Engine
   alias Backfill.Resources.{CanonicalVersion, QuarantineRecord}
 
@@ -102,6 +103,68 @@ defmodule Backfill.Policies.SettlementPostingTest do
       cash: account.("cash"),
       offset: %{invoice: account.("revenue"), vendor_bill: account.("expense")}
     }
+  end
+
+  test "one backdated allocation rejects the whole receipt and preserves closing balances", ctx do
+    first = document!(ctx, :invoice)
+    second = document!(ctx, :invoice)
+    close!(ctx)
+
+    payload =
+      february_receipt(ctx, "completed", "60", [
+        %{"invoice_id" => first.id, "amount" => "20", "allocated_at" => "2026-02-10T00:00:00Z"},
+        %{"invoice_id" => second.id, "amount" => "40", "allocated_at" => "2026-01-31T00:00:00Z"}
+      ])
+
+    opts = options(ctx, :create, ~D[2026-02-10])
+
+    assert {:error, {:processing_failed, %{detail: %{type: :period_closed, entry_date: @cutoff}}}} =
+             PaymentWorkflow.process(ctx.tenant, payload, opts)
+
+    assert Finance.list_canonical_payments!(tenant: ctx.tenant.id, authorize?: false) == []
+    assert [_] = versions(ctx, first)
+    assert [_] = versions(ctx, second)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      {snapshots, _} = AgingHistory.open_documents(ctx.tenant.id, :invoice, @cutoff)
+      assert length(snapshots) == 2
+      assert Enum.all?(snapshots, &Decimal.equal?(&1.balance_due, "100"))
+    end)
+  end
+
+  test "a pending allocation first affects aging when confirmed in an open period", ctx do
+    invoice = document!(ctx, :invoice)
+    close!(ctx)
+
+    payload =
+      february_receipt(ctx, "pending", "40", [
+        %{"invoice_id" => invoice.id, "amount" => "40", "allocated_at" => "2026-01-31T00:00:00Z"}
+      ])
+
+    payment = submit!(ctx, PaymentWorkflow, Payment, payload, ~D[2026-02-10])
+    assert [_] = versions(ctx, invoice)
+    opts = options(ctx, :complete, ~D[2026-02-11], target_document_id: payment.id)
+    assert {:ok, %{status: :completed}} = PaymentWorkflow.confirm(ctx.tenant, payment, opts)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      for {date, due} <- [{@cutoff, "100"}, {~D[2026-02-10], "100"}, {~D[2026-02-11], "60"}] do
+        assert {[snapshot], _} = AgingHistory.open_documents(ctx.tenant.id, :invoice, date)
+        assert Decimal.equal?(snapshot.balance_due, due)
+      end
+    end)
+  end
+
+  test "a withdrawal cannot change aging on its closed acceptance date", ctx do
+    invoice = document!(ctx, :invoice)
+    payment = payment!(ctx, :invoice, invoice, "40", ~D[2026-02-10])
+    close!(ctx)
+    opts = options(ctx, :void, @cutoff, target_document_id: payment.id)
+
+    assert {:error, {:processing_failed, %{detail: %{type: :period_closed, entry_date: @cutoff}}}} =
+             PaymentWorkflow.perform_action(ctx.tenant, payment, :void, opts)
+
+    assert fetch!(ctx, Payment, payment.id).status == :completed
+    assert Decimal.equal?(fetch!(ctx, Invoice, invoice.id).balance_due, "60")
   end
 
   for kind <- [:invoice, :vendor_bill] do
@@ -361,6 +424,18 @@ defmodule Backfill.Policies.SettlementPostingTest do
           "taxable_amount" => amount
         }
       ]
+    }
+  end
+
+  defp february_receipt(ctx, status, amount, allocations) do
+    %{
+      "amount" => amount,
+      "currency" => "USD",
+      "status" => status,
+      "customer_id" => ctx.customer.id,
+      "deposit_to_account_id" => ctx.cash,
+      "occurred_at" => "2026-02-10T00:00:00Z",
+      "allocations" => allocations
     }
   end
 

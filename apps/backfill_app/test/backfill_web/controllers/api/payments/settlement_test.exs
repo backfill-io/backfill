@@ -9,6 +9,7 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
   alias Backfill.ApiClientsFixtures
   alias Backfill.Domains.{Finance, Platform}
   alias Backfill.Inbound.Finance.InvoiceWorkflow
+  alias Backfill.Ledger.Reports.AgingHistory
   alias Backfill.Repo
   alias Backfill.Resources.{CanonicalVersion, DocumentEdge}
   alias Backfill.Resources.Finance.{Account, Invoice, Payment}
@@ -196,6 +197,35 @@ defmodule BackfillWeb.Api.Payments.SettlementTest do
     response = create_payment(ctx, ctx.payload, Ecto.UUID.generate())
     assert %{"data" => %{"status" => "completed"}} = json_response(response, 201)
     assert_invoice_balance(ctx, "100", "0", :paid)
+  end
+
+  test "an open payment cannot settle in a closed period via allocated_at or settled_at", ctx do
+    close_books(ctx)
+    [allocation] = ctx.payload["allocations"]
+    payload = Map.put(ctx.payload, "occurred_at", "2026-01-21T00:00:00Z")
+
+    implicit =
+      payload
+      |> Map.put("settled_at", allocation["allocated_at"])
+      |> Map.put("allocations", [Map.delete(allocation, "allocated_at")])
+
+    for request <- [payload, implicit] do
+      response = create_payment(ctx, request, Ecto.UUID.generate())
+      assert %{"code" => "period_closed"} = json_response(response, 422)
+      assert_invoice_balance(ctx, "0", "100", :unpaid)
+      assert Finance.list_canonical_payments!(tenant: ctx.tenant.id, authorize?: false) == []
+    end
+
+    # The explicit allocation date takes precedence over the settlement date in aging.
+    open = Map.put(allocation, "allocated_at", payload["occurred_at"])
+    response = create_payment(ctx, Map.put(implicit, "allocations", [open]), Ecto.UUID.generate())
+    assert %{"data" => %{"status" => "completed"}} = json_response(response, 201)
+    assert_invoice_balance(ctx, "100", "0", :paid)
+
+    Repo.with_tenant(ctx.tenant.id, fn ->
+      assert {[invoice], _} = AgingHistory.open_documents(ctx.tenant.id, :invoice, ~D[2026-01-20])
+      assert Decimal.equal?(invoice.balance_due, "100")
+    end)
   end
 
   test "a pending payment cannot be confirmed after its period closes", ctx do

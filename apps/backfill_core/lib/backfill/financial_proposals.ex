@@ -555,7 +555,11 @@ defmodule Backfill.FinancialProposals do
 
   def error_message(:invalid_dimensions),
     do:
-      "The journal needs valid reporting dimensions. Check the company’s dimension requirements before recording the payment."
+      "The journal needs valid reporting dimensions. Check the company’s dimension requirements before approving this proposal."
+
+  def error_message(:invalid_invoice_policy),
+    do:
+      "The invoice journal could not be prepared. Check the invoice posting policy and accounts."
 
   def error_message(:invalid_selection),
     do: "Select up to 100 open invoice and payment proposals."

@@ -51,7 +51,7 @@ defmodule BackfillCore.MixProject do
       {:ecto_sql, "~> 3.13"},
       {:postgrex, "~> 0.23.1"},
       {:jason, "~> 1.2"},
-      {:ash, "~> 3.42.1"},
+      {:ash, "~> 3.43.0"},
       {:ash_postgres, "~> 2.16"},
       {:decimal, "~> 3.1.2"},
       {:picosat_elixir, "~> 0.2", runtime: false},

@@ -1,6 +1,8 @@
 # API changelog
 
-## Backfill 0.5.1
+## Backfill 0.5.2
+
+These changes apply to upgrades from 0.5.0. Backfill 0.5.1 was never published.
 
 ### Proposals
 

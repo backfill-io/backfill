@@ -55,7 +55,7 @@ defmodule BackfillCore.MixProject do
       {:ash_postgres, "~> 2.16"},
       {:decimal, "~> 3.1.2"},
       {:picosat_elixir, "~> 0.2", runtime: false},
-      {:ash_state_machine, "~> 0.2"},
+      {:ash_state_machine, "~> 0.3.1"},
       {:reactor, "~> 1.0"},
       {:oban, "2.24.3"},
       {:oban_met, "~> 1.1"},

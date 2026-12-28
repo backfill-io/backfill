@@ -157,25 +157,29 @@ defmodule Backfill.Resources.PolicyRun do
     update :run do
       accept([])
       require_atomic?(false)
-      change(transition_state(:running))
+      change(get_and_lock_for_update())
+      change(transition_state(:running, recheck?: true))
     end
 
     update :complete do
       accept([:journal_entry_id])
       require_atomic?(false)
-      change(transition_state(:completed))
+      change(get_and_lock_for_update())
+      change(transition_state(:completed, recheck?: true))
     end
 
     update :fail do
       accept([:error])
       require_atomic?(false)
-      change(transition_state(:failed))
+      change(get_and_lock_for_update())
+      change(transition_state(:failed, recheck?: true))
     end
 
     update :reverse do
       accept([:reversal_entry_id])
       require_atomic?(false)
-      change(transition_state(:reversed))
+      change(get_and_lock_for_update())
+      change(transition_state(:reversed, recheck?: true))
     end
 
     update :await_reversal do
@@ -185,21 +189,24 @@ defmodule Backfill.Resources.PolicyRun do
 
       accept([])
       require_atomic?(false)
-      change(transition_state(:pending_reversal))
+      change(get_and_lock_for_update())
+      change(transition_state(:pending_reversal, recheck?: true))
     end
 
     update :complete_reversal do
       description("Transition from pending_reversal to reversed when approval set is approved")
       accept([:reversal_entry_id])
       require_atomic?(false)
-      change(transition_state(:reversed))
+      change(get_and_lock_for_update())
+      change(transition_state(:reversed, recheck?: true))
     end
 
     update :supersede do
       description("Mark as superseded when a newer version arrives before completion/approval")
       accept([])
       require_atomic?(false)
-      change(transition_state(:superseded))
+      change(get_and_lock_for_update())
+      change(transition_state(:superseded, recheck?: true))
     end
   end
 end

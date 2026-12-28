@@ -8,10 +8,12 @@ defmodule Backfill.Domain.PointInTimeTest do
   """
   use Backfill.DataCase, async: true
 
+  import Backfill.FinanceFixtures
   import Backfill.TenantsFixtures, only: [tenant_fixture: 0]
 
-  alias Backfill.Domains.Document
-  import Backfill.FinanceFixtures
+  alias Backfill.{AccountsFixtures, Actor}
+  alias Backfill.Domains.{Document, Finance}
+  alias Backfill.Inbound.Finance.ExpenseWorkflow
   alias Backfill.Resources.CanonicalVersion
 
   describe "list_document_versions/1" do
@@ -71,6 +73,90 @@ defmodule Backfill.Domain.PointInTimeTest do
   end
 
   describe "get_document_version_at/2" do
+    test "a backdated expense and its edit each appear at their own acceptance time" do
+      {user, tenant, membership} = AccountsFixtures.user_with_tenant_fixture()
+      actor = Actor.new(user, tenant, membership)
+      opts = [tenant: tenant.id, actor: actor, authorize?: true]
+      created_at = ~U[2026-02-01 12:00:00.000000Z]
+      edited_at = ~U[2026-02-02 12:00:00.000000Z]
+
+      payload = %{
+        "amount" => "100.00",
+        "currency" => "USD",
+        "document_date" => "2026-01-01",
+        "effective_date" => "2026-01-01",
+        "expense_date" => "2026-01-01",
+        "source_system" => "test",
+        "status" => "draft"
+      }
+
+      assert {:ok, created} =
+               ExpenseWorkflow.process(tenant, payload,
+                 actor: actor,
+                 actor_provenance: [
+                   surface: :api,
+                   action: :create,
+                   idempotency_key: "create",
+                   accepted_at: created_at
+                 ]
+               )
+
+      expense = Finance.get_expense!(created.document_id, opts)
+
+      update =
+        Map.merge(payload, %{
+          "expense_id" => expense.source_id,
+          "source_id" => expense.source_id,
+          "connection_id" => expense.connection_id,
+          "amount" => "150.00"
+        })
+
+      assert {:ok, edited} =
+               ExpenseWorkflow.process(tenant, update,
+                 actor: actor,
+                 actor_provenance: [
+                   surface: :api,
+                   action: :update,
+                   idempotency_key: "edit",
+                   target_document_id: expense.id,
+                   accepted_at: edited_at
+                 ]
+               )
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{}]}} =
+               Document.get_document_version_at(
+                 expense.id,
+                 DateTime.add(created_at, -1, :microsecond),
+                 opts
+               )
+
+      assert {:ok, original} = Document.get_document_version_at(expense.id, created_at, opts)
+      assert {:ok, revised} = Document.get_document_version_at(expense.id, edited_at, opts)
+      assert original.id == created.document_version_id
+      assert revised.id == edited.document_version_id
+      assert revised.parent_version_id == original.id
+      assert revised.recorded_at == original.recorded_at
+    end
+
+    test "prefers the highest eligible sequence even when dates and insertion order disagree" do
+      tenant = tenant_fixture()
+      invoice = create_invoice(tenant.id)
+      cutoff = ~U[2024-01-04 00:00:00Z]
+
+      {:ok, newest} =
+        create_version(tenant.id, invoice.id, ~U[2024-01-01 10:00:00Z], "150.00", true, 2)
+
+      {:ok, _} =
+        create_version(tenant.id, invoice.id, ~U[2024-01-02 10:00:00Z], "100.00", false, 1)
+
+      {:ok, _} = create_version(tenant.id, invoice.id, ~U[2024-01-03 10:00:00Z], "50.00", false)
+
+      assert {:ok, version} =
+               Document.get_document_version_at(invoice.id, cutoff, tenant: tenant.id)
+
+      assert version.id == newest.id
+    end
+
     test "returns the version that was current at the specified time" do
       tenant = tenant_fixture()
       invoice = create_invoice(tenant.id)
@@ -149,7 +235,7 @@ defmodule Backfill.Domain.PointInTimeTest do
     )
   end
 
-  defp create_version(tenant_id, document_id, recorded_at, amount, latest) do
+  defp create_version(tenant_id, document_id, recorded_at, amount, latest, sequence \\ nil) do
     payload_hash = :crypto.hash(:sha256, "#{document_id}-#{recorded_at}") |> Base.encode16()
 
     CanonicalVersion
@@ -161,6 +247,7 @@ defmodule Backfill.Domain.PointInTimeTest do
       total_amount: Decimal.new(amount),
       document_date: Date.utc_today(),
       recorded_at: recorded_at,
+      version_sequence: sequence,
       payload_hash: payload_hash,
       payload: %{"amount" => amount},
       latest: latest,

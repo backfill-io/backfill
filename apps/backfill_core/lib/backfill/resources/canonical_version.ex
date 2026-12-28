@@ -215,12 +215,35 @@ defmodule Backfill.Resources.CanonicalVersion do
     end
 
     read :get_at_time do
-      description("Get the version of a document as it was at a specific time")
+      description(
+        "Get the last version accepted by the cutoff, using recorded_at for legacy versions"
+      )
+
       argument(:document_id, :uuid, allow_nil?: false)
       argument(:as_of, :utc_datetime_usec, allow_nil?: false)
 
-      filter(expr(document_id == ^arg(:document_id) and recorded_at <= ^arg(:as_of)))
-      prepare(build(sort: [recorded_at: :desc], limit: 1))
+      # Edits can retain the original accounting date in recorded_at. Only versions
+      # without a mutation use that timestamp as a proxy for acceptance.
+      filter(
+        expr(
+          document_id == ^arg(:document_id) and
+            ((is_nil(mutation_id) and recorded_at <= ^arg(:as_of)) or
+               exists(mutation, accepted_at <= ^arg(:as_of)))
+        )
+      )
+
+      prepare(
+        build(
+          sort: [
+            version_sequence: :desc_nils_last,
+            recorded_at: :desc,
+            inserted_at: :desc,
+            id: :desc
+          ],
+          limit: 1
+        )
+      )
+
       get?(true)
     end
 

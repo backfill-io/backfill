@@ -9,6 +9,7 @@ defmodule Backfill.Types.Secret do
   """
 
   def storage_type(_), do: :binary
+  def storage_stability(_), do: :runtime
 
   def cast_input(value, _) when is_binary(value), do: {:ok, value}
   def cast_input(_, _), do: :error

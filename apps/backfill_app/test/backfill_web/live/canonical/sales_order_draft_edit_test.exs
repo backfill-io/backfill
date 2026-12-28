@@ -33,10 +33,10 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
   } do
     original = Document.get_latest_document_version!(order.id, opts)
     path = ~p"/sales-orders/#{order.id}"
-    {:ok, detail, _} = live(conn, path)
+    detail = open_order(conn, path)
     assert has_element?(detail, ~s(a[href="#{path}/edit"]), "Edit draft")
 
-    {:ok, edit, _} = live(conn, path <> "/edit")
+    edit = open_order(conn, path <> "/edit")
     assert has_element?(edit, ~s(#sales-order-draft input[value="SO-1"]))
     assert has_element?(edit, ~s(#sales-order-draft input[value="2026-04-24"]))
 
@@ -129,7 +129,7 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
         opts
       )
 
-    {:ok, edit, _} = live(conn, "/sales-orders/#{order.id}/edit")
+    edit = open_order(conn, "/sales-orders/#{order.id}/edit")
     edit |> form("#sales-order-draft", sales_order: %{issued_at: "2026-04-30"}) |> render_submit()
     assert_redirect(edit, ~p"/sales-orders/#{order.id}")
 
@@ -147,8 +147,8 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     opts: opts
   } do
     path = "/sales-orders/#{order.id}/edit"
-    {:ok, first, _} = live(conn, path)
-    {:ok, second, _} = live(conn, path)
+    first = open_order(conn, path)
+    second = open_order(conn, path)
 
     submit_number(first, "SO-2")
     assert_redirect(first, ~p"/sales-orders/#{order.id}")
@@ -163,7 +163,7 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     opts: opts
   } do
     for {status, approval_status} <- [{:open, :draft}, {:draft, :approved}] do
-      {:ok, edit, _} = live(conn, "/sales-orders/#{order.id}/edit")
+      edit = open_order(conn, "/sales-orders/#{order.id}/edit")
 
       Ash.update!(
         order,
@@ -173,7 +173,7 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
 
       assert submit_number(edit, "SO-2") =~ "Could not save"
 
-      {:ok, locked, _} = live(conn, "/sales-orders/#{order.id}/edit")
+      locked = open_order(conn, "/sales-orders/#{order.id}/edit")
       refute has_element?(locked, "#sales-order-draft")
       assert Procurement.get_canonical_sales_order!(order.id, opts).document_number == "SO-1"
 
@@ -192,11 +192,11 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     for attrs <- [%{role: :viewer, tenant: tenant}, %{}] do
       {user, company, membership} = AccountsFixtures.user_with_tenant_fixture(attrs)
       conn = log_in_user(build_conn(), user, company, membership)
-      {:ok, detail, _} = live(conn, ~p"/sales-orders/#{order.id}")
+      detail = open_order(conn, ~p"/sales-orders/#{order.id}")
       refute has_element?(detail, ~s(a[href*="duplicate_from="]))
       assert_duplicate_unavailable(conn, order.id)
 
-      {:ok, edit, _} = live(conn, "/sales-orders/#{order.id}/edit")
+      edit = open_order(conn, "/sales-orders/#{order.id}/edit")
       refute has_element?(edit, "#sales-order-draft")
 
       render_submit(edit, "save_draft", %{
@@ -212,6 +212,13 @@ defmodule BackfillWeb.Canonical.SalesOrderDraftEditTest do
     for id <- ["malformed", Ecto.UUID.generate()] do
       assert_duplicate_unavailable(conn, id)
     end
+  end
+
+  defp open_order(conn, path) do
+    {:ok, view, _} = live(conn, path)
+    # Shell navigation shares the sandbox connection with the next mount or write.
+    render_async(view, 5_000)
+    view
   end
 
   defp assert_duplicate_unavailable(conn, id) do

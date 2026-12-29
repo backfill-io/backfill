@@ -16,6 +16,7 @@ defmodule Backfill.Types.EncryptedPayload do
   use Ash.Type
 
   def storage_type(_), do: :binary
+  def storage_stability(_), do: :runtime
 
   def cast_input(value, _) when is_map(value), do: {:ok, value}
 

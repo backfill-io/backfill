@@ -6,7 +6,7 @@ defmodule Backfill.Harness.Finding do
   """
 
   @enforce_keys [:rule, :severity, :file, :line, :message]
-  defstruct [:rule, :severity, :file, :line, :message, :suggestion]
+  defstruct [:rule, :severity, :file, :line, :message, :suggestion, :baseline_key]
 
   @type t :: %__MODULE__{
           rule: String.t(),
@@ -14,6 +14,7 @@ defmodule Backfill.Harness.Finding do
           file: String.t(),
           line: pos_integer(),
           message: String.t(),
-          suggestion: String.t() | nil
+          suggestion: String.t() | nil,
+          baseline_key: String.t() | nil
         }
 end

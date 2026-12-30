@@ -30,6 +30,7 @@
           "apps/*/src/",
           "apps/*/test/",
           "apps/*/web/",
+          "scripts/credo/",
           "packages/connector-sdk/mix.exs",
           "packages/connector-sdk/lib/",
           "packages/connector-sdk/test/",
@@ -56,7 +57,16 @@
       # If you create your own checks, you must specify the source files for
       # them here, so they can be loaded by Credo before running the analysis.
       #
-      requires: [],
+      requires:
+        for(
+          {module, file} <- [
+            {Backfill.Harness.AshCalls, "ash_calls"},
+            {Backfill.Harness.AshFlow, "ash_flow"}
+          ],
+          not Code.ensure_loaded?(module),
+          do: Path.join(__DIR__, "apps/backfill_core/lib/backfill/harness/#{file}.ex")
+        ) ++
+          [Path.join(__DIR__, "scripts/credo/*.ex")],
       #
       # If you want to enforce a style guide and need a more traditional linting
       # experience, you can change `strict` to `true` below:
@@ -183,6 +193,8 @@
           #
           {ExSlop.Check.Warning.BlanketRescue, []},
           {ExSlop.Check.Warning.GenserverAsKvStore, []},
+          {Backfill.Credo.Warning.AshQueryInEnum, []},
+          {Backfill.Credo.Warning.AshInMemoryPagination, []},
           {ExSlop.Check.Warning.QueryInEnumMap, []},
           {ExSlop.Check.Warning.RepoAllThenFilter, []},
           {ExSlop.Check.Warning.RescueWithoutReraise, []},

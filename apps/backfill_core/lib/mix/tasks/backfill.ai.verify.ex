@@ -15,6 +15,7 @@ defmodule Mix.Tasks.Backfill.Ai.Verify do
 
   - `--json` — Output JSONL instead of human-readable text
   - `--only` — Comma-separated list of rule IDs to run
+  - `--include-baseline` — Include previously recorded BF002 warnings in output and exit status
   - `--fail-on` — Minimum severity to cause non-zero exit (default: `error`)
   """
   use Mix.Task
@@ -26,7 +27,7 @@ defmodule Mix.Tasks.Backfill.Ai.Verify do
   def run(args) do
     {opts, _rest} =
       OptionParser.parse!(args,
-        strict: [json: :boolean, only: :string, fail_on: :string]
+        strict: [json: :boolean, only: :string, fail_on: :string, include_baseline: :boolean]
       )
 
     json? = Keyword.get(opts, :json, false)
@@ -39,7 +40,7 @@ defmodule Mix.Tasks.Backfill.Ai.Verify do
       end
 
     start = System.monotonic_time(:millisecond)
-    findings = RuleRunner.run_all(runner_opts)
+    findings = RuleRunner.run_all([exclude_baseline: !opts[:include_baseline]] ++ runner_opts)
     elapsed = (System.monotonic_time(:millisecond) - start) / 1000
 
     if json? do
